@@ -24,6 +24,7 @@ use crate::workers::driver::{
 use crate::workers::worktree::{
     capture_git_status_diff, check_issue_delivery, is_issue_worktree, prepare_worktree,
 };
+use std::collections::BTreeSet;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 
@@ -315,6 +316,25 @@ where
                     assignment_id,
                     ..
                 } => {
+                    if matches!(eff.kind, EffectKind::DeliverInputs { .. }) {
+                        let mut eng = self.engine.lock().unwrap();
+                        let issue_state = eng
+                            .state
+                            .tickets
+                            .get(ticket_id)
+                            .filter(|t| t.github_issue().is_some())
+                            .map(|t| t.latest_assignment().map(|a| a.status));
+                        if let Some(status) = issue_state {
+                            if status == Some(AssignmentStatus::Running) {
+                                eng.state.effects.push(eff);
+                                self.store.save_engine_state(&eng.state, now)?;
+                                break;
+                            }
+                            eng.resume_issue_for_unread_inputs(ticket_id, now);
+                            self.store.save_engine_state(&eng.state, now)?;
+                            continue;
+                        }
+                    }
                     let launch_prep = {
                         let mut eng = self.engine.lock().unwrap();
                         let cfg = self.config.lock().unwrap();
@@ -327,9 +347,12 @@ where
                             if let Some(assign) =
                                 ticket.assignments.iter().find(|a| &a.id == assignment_id)
                                 && (ticket.github_issue().is_none()
-                                    || (ticket.is_open() && assign.status == AssignmentStatus::Pending))
+                                    || (ticket.is_open()
+                                        && assign.status == AssignmentStatus::Pending))
                             {
                                 let priority = infer_launch_priority(ticket);
+                                let prompt_input_ids: BTreeSet<String> =
+                                    ticket.inputs.iter().map(|inp| inp.id.clone()).collect();
                                 let prompt = build_worker_prompt_with_memory(
                                     ticket,
                                     assign,
@@ -349,17 +372,17 @@ where
                                     cfg.repositories.get(repo).cloned()
                                 } else {
                                     ticket
-                                    .repo
-                                    .as_ref()
-                                    .and_then(|r| cfg.repositories.get(r))
-                                    .or_else(|| {
-                                        cfg.default_repo
-                                            .as_ref()
-                                            .and_then(|r| cfg.repositories.get(r))
-                                    })
-                                    .or_else(|| cfg.repositories.get("xdlkc/nexus"))
-                                    .or_else(|| cfg.repositories.values().next())
-                                    .cloned()
+                                        .repo
+                                        .as_ref()
+                                        .and_then(|r| cfg.repositories.get(r))
+                                        .or_else(|| {
+                                            cfg.default_repo
+                                                .as_ref()
+                                                .and_then(|r| cfg.repositories.get(r))
+                                        })
+                                        .or_else(|| cfg.repositories.get("xdlkc/nexus"))
+                                        .or_else(|| cfg.repositories.values().next())
+                                        .cloned()
                                 };
                                 let reaction_msg_id = ticket
                                     .inputs
@@ -403,12 +426,12 @@ where
                                         }
                                         _ => None,
                                     });
-                                let reply_channel_for_progress =
-                                    ticket.channels.first().cloned();
+                                let reply_channel_for_progress = ticket.channels.first().cloned();
                                 Some((
                                     priority,
                                     ticket.short_name.clone(),
                                     assign.clone(),
+                                    prompt_input_ids,
                                     prompt,
                                     repo_checkout,
                                     github_issue,
@@ -432,6 +455,7 @@ where
                         priority,
                         short_name,
                         assign,
+                        prompt_input_ids,
                         prompt,
                         repo_checkout,
                         github_issue,
@@ -480,30 +504,48 @@ where
 
                     let wt_path = Path::new(&assign.worktree_dir);
                     let prepared = (github_issue.is_none()
-                        || repo_checkout.as_ref().is_some_and(|repo| repo.join(".git").exists()))
-                        && prepare_worktree(repo_checkout.as_deref(), wt_path, &short_name).await.is_ok();
+                        || repo_checkout
+                            .as_ref()
+                            .is_some_and(|repo| repo.join(".git").exists()))
+                        && prepare_worktree(repo_checkout.as_deref(), wt_path, &short_name)
+                            .await
+                            .is_ok();
                     let branch = format!("agent/{short_name}");
                     if let Some((repo, _)) = &github_issue {
                         let valid = prepared
                             && is_issue_worktree(wt_path, repo_checkout.as_deref(), &branch).await;
                         let mut eng = self.engine.lock().unwrap();
-                        let current = eng.state.tickets.get_mut(ticket_id)
+                        let current = eng
+                            .state
+                            .tickets
+                            .get_mut(ticket_id)
                             .filter(|ticket| ticket.is_open())
                             .and_then(|ticket| ticket.latest_assignment_mut())
-                            .filter(|assignment| assignment.id == *assignment_id
-                                && assignment.status == AssignmentStatus::Pending);
+                            .filter(|assignment| {
+                                assignment.id == *assignment_id
+                                    && assignment.status == AssignmentStatus::Pending
+                            });
                         if let Some(assignment) = current {
                             if !valid {
-                                let _ = eng.record_worker_report(
+                                let empty_consumed = BTreeSet::new();
+                                let _ = eng.record_worker_report_for_inputs(
                                     ticket_id, ReportStatus::Blocked,
                                     format!("Cannot prepare `{branch}` for `{repo}`. Check the configured checkout and preserved worktree before retrying."),
-                                    None, None, None, now,
+                                    None, None, None, Some(&empty_consumed), now,
                                 );
+                                eng.state.effects.retain(|queued| match &queued.kind {
+                                    EffectKind::LaunchAssignment { ticket_id: tid, .. }
+                                    | EffectKind::DeliverInputs { ticket_id: tid, .. } => {
+                                        tid != ticket_id
+                                    }
+                                    _ => true,
+                                });
                                 self.store.save_engine_state(&eng.state, now)?;
                                 self.slots.release(assignment_id);
                                 continue;
                             }
                             assignment.status = AssignmentStatus::Running;
+                            self.store.save_engine_state(&eng.state, now)?;
                         } else {
                             self.slots.release(assignment_id);
                             continue;
@@ -529,10 +571,11 @@ where
                                 let mut eng = progress_engine.lock().unwrap();
                                 if let Some(ticket) = eng.state.tickets.get(&progress_ticket_id)
                                     && ticket.github_issue().is_some()
-                                    && (!ticket.is_open() || !ticket.latest_assignment().is_some_and(|assignment| {
-                                        assignment.id == progress_assignment_id
-                                            && assignment.status == AssignmentStatus::Running
-                                    }))
+                                    && (!ticket.is_open()
+                                        || !ticket.latest_assignment().is_some_and(|assignment| {
+                                            assignment.id == progress_assignment_id
+                                                && assignment.status == AssignmentStatus::Running
+                                        }))
                                 {
                                     continue;
                                 }
@@ -620,12 +663,19 @@ where
                         });
                         let reported = {
                             let eng = self.engine.lock().unwrap();
-                            let Some(current) = eng.state.tickets.get(ticket_id)
+                            let Some(current) = eng
+                                .state
+                                .tickets
+                                .get(ticket_id)
                                 .filter(|ticket| ticket.is_open())
                                 .and_then(|ticket| ticket.latest_assignment())
-                                .filter(|assignment| assignment.id == *assignment_id
-                                    && assignment.status == AssignmentStatus::Running)
-                            else { continue };
+                                .filter(|assignment| {
+                                    assignment.id == *assignment_id
+                                        && assignment.status == AssignmentStatus::Running
+                                })
+                            else {
+                                continue;
+                            };
                             current.pending_report.clone()
                         };
                         if let Some(report) = reported {
@@ -635,11 +685,15 @@ where
                             out.pull_request_thread_key = None;
                             out.pull_request_url = report.pull_request_url;
                         }
-                        let problem = issue_delivery_problem(wt_path, gh_bin, repo, &branch, &mut out).await;
+                        let problem =
+                            issue_delivery_problem(wt_path, gh_bin, repo, &branch, &mut out).await;
                         let continuation = if let Some(problem) = problem {
                             out.status = ReportStatus::Blocked;
                             out.question = None;
-                            out.summary = format!("GitHub issue not delivered: {problem}.\n\n{}", out.summary);
+                            out.summary = format!(
+                                "GitHub issue not delivered: {problem}.\n\n{}",
+                                out.summary
+                            );
                             Some(capture_git_status_diff(wt_path).await)
                         } else {
                             None
@@ -657,23 +711,35 @@ where
                                 .get(ticket_id)
                                 .filter(|ticket| ticket.is_open())
                                 .and_then(|ticket| ticket.latest_assignment())
-                                .is_some_and(|assignment| assignment.id == *assignment_id
-                                    && assignment.status != AssignmentStatus::Ended);
-                            let continued = still_current && continuation.as_ref().is_some_and(|git_status| {
-                                eng.continue_issue_assignment(
-                                    ticket_id, assignment_id, &worker_out.summary, git_status, &done_at,
-                                )
-                            });
+                                .is_some_and(|assignment| {
+                                    assignment.id == *assignment_id
+                                        && assignment.status != AssignmentStatus::Ended
+                                });
+                            let continued = still_current
+                                && continuation.as_ref().is_some_and(|git_status| {
+                                    eng.continue_issue_assignment(
+                                        ticket_id,
+                                        assignment_id,
+                                        &worker_out.summary,
+                                        git_status,
+                                        &prompt_input_ids,
+                                        &done_at,
+                                    )
+                                });
                             if still_current && !continued {
-                                let _ = eng.record_worker_report(
+                                let _ = eng.record_worker_report_for_inputs(
                                     ticket_id,
                                     worker_out.status,
                                     worker_out.summary,
                                     worker_out.question,
                                     worker_out.pull_request_thread_key,
                                     worker_out.pull_request_url,
+                                    Some(&prompt_input_ids),
                                     &done_at,
                                 );
+                                if github_issue.is_some() {
+                                    eng.resume_issue_for_unread_inputs(ticket_id, &done_at);
+                                }
                             }
                             summary.launched_assignments += 1;
                             self.store.save_engine_state(&eng.state, &done_at)?;
@@ -754,13 +820,21 @@ async fn issue_delivery_problem(
     let reported_pr = out.pull_request_thread_key.take().is_some() || reported_url.is_some();
     if out.status == ReportStatus::Dropped
         || (out.status == ReportStatus::Waiting
-            && out.question.as_ref().is_some_and(|question| !question.trim().is_empty()))
+            && out
+                .question
+                .as_ref()
+                .is_some_and(|question| !question.trim().is_empty()))
     {
         return None;
     }
 
     match check_issue_delivery(worktree, gh_bin, repo, branch, reported_pr).await {
         Ok(Some((thread, url))) => {
+            if let Some(summary) = out.summary.trim().strip_prefix("Read-only: ")
+                && !summary.trim().is_empty()
+            {
+                out.summary = summary.to_owned();
+            }
             if let Some(reported_url) = reported_url.filter(|reported| reported != &url) {
                 out.summary = out.summary.replace(&reported_url, &url);
             }
@@ -785,17 +859,16 @@ async fn issue_delivery_problem(
                 Some("no pull request was published and no completed read-only result was reported")
             }
         }
-        Ok(None) => Some("the worker stopped without a finished result or a specific question for a person"),
+        Ok(None) => {
+            Some("the worker stopped without a finished result or a specific question for a person")
+        }
         Err(problem) => Some(problem),
     }
 }
 
 /// Infers the target repository (`owner/repo`) for a Ticket from its GitHub channels,
 /// subscribed threads, title/inputs text, or `cfg.default_repo`.
-pub fn infer_ticket_repo(
-    ticket: &crate::core::model::Ticket,
-    cfg: &NexusConfig,
-) -> Option<String> {
+pub fn infer_ticket_repo(ticket: &crate::core::model::Ticket, cfg: &NexusConfig) -> Option<String> {
     let channel_repo = ticket.channels.iter().find_map(|ch| match ch {
         crate::core::model::ChannelAddress::GithubIssueComment { repo, .. }
         | crate::core::model::ChannelAddress::GithubReviewReply { repo, .. } => Some(repo.clone()),

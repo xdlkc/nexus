@@ -40,6 +40,13 @@ fn an_interrupted_issue_can_resume_from_a_follow_up_after_restart() {
         at: NOW.to_owned(),
     });
     let worktree = current.worktree_dir.clone();
+    let mut pre_crash_follow_up = engine.state.triggers["issue-8"].clone();
+    pre_crash_follow_up.id = "pre-crash-follow-up".to_owned();
+    pre_crash_follow_up.external_id = "pre-crash-follow-up".to_owned();
+    pre_crash_follow_up.text = "Follow-up sent right before daemon crash".to_owned();
+    engine.receive_trigger(pre_crash_follow_up, AdmissionStrength::Explicit);
+    assert!(!engine.state.effects.is_empty());
+
     let store = Arc::new(SqliteStore::open(Path::new(":memory:")).unwrap());
     store.save_engine_state(&engine.state, NOW).unwrap();
     let engine = Arc::new(Mutex::new(Engine::from_state(
@@ -57,7 +64,12 @@ fn an_interrupted_issue_can_resume_from_a_follow_up_after_restart() {
     )
     .unwrap();
     let mut engine = engine.lock().unwrap();
-    let ticket = &store.load_engine_state().unwrap().unwrap().tickets[&ticket_id];
+    let persisted = store.load_engine_state().unwrap().unwrap();
+    assert!(
+        persisted.effects.is_empty(),
+        "pre-crash DeliverInputs must not auto-launch into an interrupted worktree"
+    );
+    let ticket = &persisted.tickets[&ticket_id];
     let recovered = ticket.latest_assignment().unwrap();
     assert!(ticket.is_open());
     assert!(ticket.follows.is_empty());
@@ -67,6 +79,7 @@ fn an_interrupted_issue_can_resume_from_a_follow_up_after_restart() {
         ReportStatus::Blocked
     );
     assert!(recovered.pending_report.is_none());
+    assert!(ticket.inputs.iter().all(|inp| !inp.read_by_worker));
 
     let mut follow_up = engine.state.triggers["issue-8"].clone();
     follow_up.id = "follow-up".to_owned();
@@ -205,6 +218,172 @@ fn accept_issue(cfg: &NexusConfig) -> (Engine, String) {
     (engine, ticket_id)
 }
 
+fn setup_issue_repo_and_mock_gh(
+    scratch: &Path,
+    has_origin_main: bool,
+    stale_pr: bool,
+) -> NexusConfig {
+    let _ = std::fs::remove_dir_all(scratch);
+    let checkout = scratch.join("repo");
+    std::fs::create_dir_all(&checkout).unwrap();
+    git(&checkout, &["init", "-q", "-b", "main"]);
+    git(
+        &checkout,
+        &[
+            "-c",
+            "user.name=Nexus",
+            "-c",
+            "user.email=nexus@example.com",
+            "commit",
+            "--allow-empty",
+            "-qm",
+            "base",
+        ],
+    );
+    if has_origin_main {
+        git(
+            &checkout,
+            &["update-ref", "refs/remotes/origin/main", "HEAD"],
+        );
+    }
+
+    let mut cfg = NexusConfig::default_with_state_dir(scratch.to_path_buf());
+    cfg.repositories.insert("acme/widget".to_owned(), checkout);
+    cfg.github.gh_bin = scratch.join("mock-gh");
+    let oid = if stale_pr {
+        "old-commit"
+    } else {
+        "$(git rev-parse HEAD)"
+    };
+    std::fs::write(
+        &cfg.github.gh_bin,
+        format!(
+            "#!/bin/sh\nif [ \"$1 $2\" = \"pr list\" ]; then\n  printf '[{{\"url\":\"https://github.com/acme/widget/pull/12\",\"state\":\"OPEN\",\"headRefOid\":\"%s\"}}]\\n' \"{oid}\"\nfi\n"
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&cfg.github.gh_bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+    cfg
+}
+
+struct ConcurrentFollowUpWorker {
+    first_turn_mode: &'static str,
+    api_base: String,
+    ticket_id: String,
+    source_id: String,
+    launches: Mutex<Vec<String>>,
+}
+
+impl LlmClient for ConcurrentFollowUpWorker {
+    async fn complete(
+        &self,
+        request: &LlmCompletionRequest,
+    ) -> anyhow::Result<LlmCompletionResponse> {
+        let launch_num = {
+            let mut launches = self.launches.lock().unwrap();
+            if request.messages.len() == 2 {
+                launches.push(request.messages[1].content.clone());
+            }
+            launches.len()
+        };
+
+        if request.messages.len() == 2 && launch_num == 1 {
+            let client = reqwest::Client::new();
+            for (idx, text) in [
+                (1, "Also document the logout redirect"),
+                (2, "And verify empty token handling"),
+            ] {
+                let resp = client
+                    .post(format!("{}/api/triggers", self.api_base))
+                    .json(&Trigger {
+                        id: format!("follow-{idx}"),
+                        source_id: self.source_id.clone(),
+                        source_kind: SourceKindId::Github,
+                        external_id: format!("comment-{idx}"),
+                        thread_key: "github:issue:acme/widget#8".to_owned(),
+                        actor_id: "alice".to_owned(),
+                        actor_is_bot: false,
+                        addressed_agent: idx == 1,
+                        text: text.to_owned(),
+                        reply_to_trigger_id: None,
+                        inline_target: None,
+                        reply_channel: Some(ChannelAddress::GithubIssueComment {
+                            source_id: self.source_id.clone(),
+                            repo: "acme/widget".to_owned(),
+                            number: 8,
+                        }),
+                        at: "2026-11-18T04:01:00Z".to_owned(),
+                        meta: BTreeMap::new(),
+                    })
+                    .send()
+                    .await?;
+                assert_eq!(resp.status(), reqwest::StatusCode::OK);
+            }
+            let asg_id = format!("asg-{}-1", self.ticket_id);
+            let prog_resp = client
+                .post(format!("{}/api/worker/report", self.api_base))
+                .json(&serde_json::json!({
+                    "ticket_id": self.ticket_id,
+                    "assignment_id": asg_id,
+                    "status": "progress",
+                    "summary": "Inspecting login handler"
+                }))
+                .send()
+                .await?;
+            assert_eq!(prog_resp.status(), reqwest::StatusCode::OK);
+
+            let command = if self.first_turn_mode == "publish" {
+                "printf 'v1\n' > fix.txt && git add fix.txt && git -c user.name=Nexus -c user.email=nexus@example.com commit -qm 'initial fix'"
+            } else {
+                "git status --short"
+            };
+            return Ok(LlmCompletionResponse {
+                content: String::new(),
+                tool_calls: vec![LlmToolCall {
+                    id: "cmd-1".to_owned(),
+                    name: "run_command".to_owned(),
+                    arguments: serde_json::json!({ "command": command }),
+                }],
+            });
+        }
+
+        if request.messages.len() == 2 && launch_num == 2 {
+            return Ok(LlmCompletionResponse {
+                content: String::new(),
+                tool_calls: vec![LlmToolCall {
+                    id: "cmd-2".to_owned(),
+                    name: "run_command".to_owned(),
+                    arguments: serde_json::json!({
+                        "command": "printf 'v2\n' > fix.txt && git add fix.txt && git -c user.name=Nexus -c user.email=nexus@example.com commit -qm 'apply follow-ups'"
+                    }),
+                }],
+            });
+        }
+
+        let report_args = if launch_num == 1 && self.first_turn_mode == "read_only" {
+            serde_json::json!({
+                "status": "ready",
+                "summary": "Read-only: Login crash root cause documented."
+            })
+        } else {
+            serde_json::json!({
+                "status": "ready",
+                "summary": "Published PR with requested changes",
+                "pull_request_url": "https://github.com/acme/widget/pull/12"
+            })
+        };
+
+        Ok(LlmCompletionResponse {
+            content: String::new(),
+            tool_calls: vec![LlmToolCall {
+                id: "rep".to_owned(),
+                name: "worker_report".to_owned(),
+                arguments: report_args,
+            }],
+        })
+    }
+}
+
 #[tokio::test]
 async fn github_issue_continues_unpublished_work_and_reports_only_the_verified_pr() {
     for mode in [
@@ -217,44 +396,7 @@ async fn github_issue_continues_unpublished_work_and_reports_only_the_verified_p
     ] {
         let scratch =
             std::env::temp_dir().join(format!("nexus-issue-{}-{mode}", std::process::id()));
-        let checkout = scratch.join("repo");
-        std::fs::create_dir_all(&checkout).unwrap();
-        git(&checkout, &["init", "-q", "-b", "main"]);
-        git(
-            &checkout,
-            &[
-                "-c",
-                "user.name=Nexus",
-                "-c",
-                "user.email=nexus@example.com",
-                "commit",
-                "--allow-empty",
-                "-qm",
-                "base",
-            ],
-        );
-        if mode != "no_base" {
-            git(
-                &checkout,
-                &["update-ref", "refs/remotes/origin/main", "HEAD"],
-            );
-        }
-
-        let mut cfg = NexusConfig::default_with_state_dir(scratch.clone());
-        cfg.repositories.insert("acme/widget".to_owned(), checkout);
-        cfg.github.gh_bin = scratch.join("mock-gh");
-        let oid = if mode == "stale_pr" {
-            "old-commit"
-        } else {
-            "$(git rev-parse HEAD)"
-        };
-        std::fs::write(&cfg.github.gh_bin, format!(r#"#!/bin/sh
-if [ "$1 $2" = "pr list" ]; then
-  printf '[{{"url":"https://github.com/acme/widget/pull/12","state":"OPEN","headRefOid":"%s"}}]\n' "{oid}"
-fi
-"#)).unwrap();
-        std::fs::set_permissions(&cfg.github.gh_bin, std::fs::Permissions::from_mode(0o755))
-            .unwrap();
+        let cfg = setup_issue_repo_and_mock_gh(&scratch, mode != "no_base", mode == "stale_pr");
         let store = Arc::new(SqliteStore::open(&scratch.join("nexus.db")).unwrap());
         let (engine, ticket_id) = accept_issue(&cfg);
         let engine = Arc::new(Mutex::new(engine));
@@ -409,4 +551,198 @@ async fn github_issue_defers_reports_only_from_the_current_attempt() {
         assert!(ticket.follows.is_empty());
     }
     server.abort();
+}
+
+#[tokio::test]
+async fn github_issue_preserves_follow_ups_received_while_worker_is_running() {
+    for first_turn_mode in ["publish", "read_only"] {
+        let scratch = std::env::temp_dir().join(format!(
+            "nexus-issue-running-followup-{}-{first_turn_mode}",
+            std::process::id()
+        ));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+
+        let mut cfg = setup_issue_repo_and_mock_gh(&scratch, true, false);
+        cfg.http_addr = addr.to_string();
+        cfg.allowed_actors.insert("alice".to_owned());
+
+        let store = Arc::new(SqliteStore::open(&scratch.join("nexus.db")).unwrap());
+        let (mut engine, ticket_id) = accept_issue(&cfg);
+        engine.state.accept_mode = Some(nexus::core::model::AcceptMode::Auto);
+        let engine = Arc::new(Mutex::new(engine));
+        let config = Arc::new(Mutex::new(cfg.clone()));
+
+        let router = build_http_router(SharedAppState {
+            engine: Arc::clone(&engine),
+            store: Arc::clone(&store),
+            config: Arc::clone(&config),
+        });
+        let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+
+        let mut runtime = NexusRuntime::new(
+            Arc::clone(&engine),
+            store,
+            config,
+            HeuristicJevClassifier,
+            ConcurrentFollowUpWorker {
+                first_turn_mode,
+                api_base: format!("http://{addr}"),
+                ticket_id: ticket_id.clone(),
+                source_id: cfg.github.source_id.clone(),
+                launches: Mutex::new(Vec::new()),
+            },
+        )
+        .unwrap();
+
+        runtime
+            .drain_effects(&mut RuntimeTickSummary::default(), NOW)
+            .await
+            .unwrap();
+
+        {
+            let engine = engine.lock().unwrap();
+            let ticket = &engine.state.tickets[&ticket_id];
+            let launches = runtime.llm.launches.lock().unwrap();
+            assert_eq!(
+                launches.len(),
+                2,
+                "expected follow-up assignment to launch in mode {first_turn_mode}"
+            );
+            let second_prompt = &launches[1];
+            let unread_section = second_prompt
+                .split("## Unread Ticket Inputs")
+                .nth(1)
+                .expect("second assignment prompt must have Unread Ticket Inputs section");
+            assert!(unread_section.contains("Also document the logout redirect"));
+            assert!(unread_section.contains("And verify empty token handling"));
+            assert!(
+                !unread_section.contains("Fix the login crash"),
+                "initial issue input should be marked read and moved to Prior Ticket History"
+            );
+            assert_eq!(ticket.assignments.len(), 2);
+            assert_eq!(
+                ticket.assignments[0].worktree_dir,
+                ticket.assignments[1].worktree_dir
+            );
+            assert!(ticket.inputs.iter().all(|inp| inp.read_by_worker));
+            assert!(ticket.is_open());
+            assert_eq!(
+                ticket
+                    .latest_assignment()
+                    .unwrap()
+                    .latest_report
+                    .as_ref()
+                    .unwrap()
+                    .pull_request_url
+                    .as_deref(),
+                Some("https://github.com/acme/widget/pull/12")
+            );
+        }
+
+        server.abort();
+        drop(runtime);
+        drop(engine);
+        std::fs::remove_dir_all(scratch).unwrap();
+    }
+}
+
+#[tokio::test]
+async fn pre_launch_follow_up_preserves_continuation_cap_and_broken_checkout_blocks_once() {
+    // 1. Pre-launch follow-up + unpublished work must still cap at 2 launches (1 continuation).
+    let scratch =
+        std::env::temp_dir().join(format!("nexus-issue-prelaunch-cap-{}", std::process::id()));
+    let cfg = setup_issue_repo_and_mock_gh(&scratch, true, false);
+    let store = Arc::new(SqliteStore::open(&scratch.join("nexus.db")).unwrap());
+    let (mut engine, ticket_id) = accept_issue(&cfg);
+    let mut pre_launch = engine.state.triggers["issue-8"].clone();
+    pre_launch.id = "pre-launch-follow".to_owned();
+    pre_launch.external_id = "pre-launch-follow".to_owned();
+    pre_launch.text = "Include edge-case test".to_owned();
+    engine.receive_trigger(pre_launch, AdmissionStrength::Explicit);
+
+    let engine = Arc::new(Mutex::new(engine));
+    let mut runtime = NexusRuntime::new(
+        Arc::clone(&engine),
+        store,
+        Arc::new(Mutex::new(cfg)),
+        HeuristicJevClassifier,
+        IssueWorker {
+            mode: "unpublished",
+            launches: Mutex::new(Vec::new()),
+        },
+    )
+    .unwrap();
+    runtime
+        .drain_effects(&mut RuntimeTickSummary::default(), NOW)
+        .await
+        .unwrap();
+    {
+        let eng = engine.lock().unwrap();
+        let launches = runtime.llm.launches.lock().unwrap();
+        assert_eq!(
+            launches.len(),
+            2,
+            "pre-launch follow-up must not grant a 3rd launch"
+        );
+        assert_eq!(eng.state.tickets[&ticket_id].assignments.len(), 2);
+    }
+    drop(runtime);
+    drop(engine);
+    std::fs::remove_dir_all(scratch).unwrap();
+
+    // 2. Broken checkout (!valid) with queued DeliverInputs blocks once and keeps inputs unread.
+    let scratch_bad = std::env::temp_dir().join(format!(
+        "nexus-issue-broken-checkout-{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&scratch_bad);
+    std::fs::create_dir_all(&scratch_bad).unwrap();
+    let cfg_bad = NexusConfig::default_with_state_dir(scratch_bad.clone());
+    let store_bad = Arc::new(SqliteStore::open(&scratch_bad.join("nexus.db")).unwrap());
+    let (mut engine_bad, bad_ticket_id) = accept_issue(&cfg_bad);
+    let mut follow = engine_bad.state.triggers["issue-8"].clone();
+    follow.id = "queued-before-fail".to_owned();
+    follow.external_id = "queued-before-fail".to_owned();
+    engine_bad.receive_trigger(follow, AdmissionStrength::Explicit);
+
+    let engine_bad = Arc::new(Mutex::new(engine_bad));
+    let mut runtime_bad = NexusRuntime::new(
+        Arc::clone(&engine_bad),
+        store_bad,
+        Arc::new(Mutex::new(cfg_bad)),
+        HeuristicJevClassifier,
+        IssueWorker {
+            mode: "publish",
+            launches: Mutex::new(Vec::new()),
+        },
+    )
+    .unwrap();
+    runtime_bad
+        .drain_effects(&mut RuntimeTickSummary::default(), NOW)
+        .await
+        .unwrap();
+    {
+        let eng = engine_bad.lock().unwrap();
+        let ticket = &eng.state.tickets[&bad_ticket_id];
+        assert_eq!(
+            ticket.assignments.len(),
+            1,
+            "must not re-launch immediately into broken checkout"
+        );
+        assert_eq!(
+            ticket
+                .latest_assignment()
+                .unwrap()
+                .latest_report
+                .as_ref()
+                .unwrap()
+                .status,
+            ReportStatus::Blocked
+        );
+        assert!(ticket.inputs.iter().all(|inp| !inp.read_by_worker));
+    }
+    drop(runtime_bad);
+    drop(engine_bad);
+    std::fs::remove_dir_all(scratch_bad).unwrap();
 }

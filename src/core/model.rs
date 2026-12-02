@@ -122,7 +122,10 @@ impl PartialExecutionTarget {
     pub fn apply_to(&self, base: &ExecutionTarget) -> ExecutionTarget {
         ExecutionTarget {
             harness: self.harness.unwrap_or(base.harness),
-            provider: self.provider.clone().unwrap_or_else(|| base.provider.clone()),
+            provider: self
+                .provider
+                .clone()
+                .unwrap_or_else(|| base.provider.clone()),
             model: self.model.clone().unwrap_or_else(|| base.model.clone()),
             think_effort: self.think_effort.unwrap_or(base.think_effort),
         }
@@ -206,10 +209,7 @@ pub enum ChannelAddress {
 
 impl ChannelAddress {
     pub fn is_low_noise_im(&self) -> bool {
-        matches!(
-            self,
-            Self::FeishuTopic { .. } | Self::GenericIm { .. }
-        )
+        matches!(self, Self::FeishuTopic { .. } | Self::GenericIm { .. })
     }
 }
 
@@ -504,7 +504,10 @@ pub struct Ticket {
 
 impl Ticket {
     pub fn github_issue(&self) -> Option<(&str, u64)> {
-        let (repo, number) = self.origin_thread_key.strip_prefix("github:issue:")?.split_once('#')?;
+        let (repo, number) = self
+            .origin_thread_key
+            .strip_prefix("github:issue:")?
+            .split_once('#')?;
         Some((repo, number.parse().ok()?))
     }
 
@@ -524,6 +527,43 @@ impl Ticket {
         self.latest_assignment()
             .map(|a| a.target.clone())
             .unwrap_or_else(|| TaskKind::QuickCode.default_target())
+    }
+
+    /// Returns `true` when `inp` is an unread, non-handed-back input belonging to an owning subscription.
+    pub fn is_subscribed_unread_input(&self, inp: &TicketInput) -> bool {
+        if inp.read_by_worker || inp.handed_back_reason.is_some() {
+            return false;
+        }
+        match &inp.kind {
+            TicketInputKind::Handoff { .. } | TicketInputKind::PolicyChanged { .. } => false,
+            TicketInputKind::RouterNote { .. } => true,
+            TicketInputKind::TriggerFanOut { thread_key, .. } => {
+                self.subscriptions.contains(thread_key)
+            }
+        }
+    }
+
+    /// Appends a fresh `Pending` assignment preserving the ticket's current target and worktree.
+    pub fn push_pending_assignment(&mut self, worktree_root: &str, now: &str) -> String {
+        let target = self.current_target();
+        let worktree_dir = self
+            .latest_assignment()
+            .map(|a| a.worktree_dir.clone())
+            .unwrap_or_else(|| format!("{worktree_root}/{}", self.short_name));
+        let assign_id = format!("asg-{}-{}", self.id, self.assignments.len() + 1);
+        self.assignments.push(Assignment {
+            id: assign_id.clone(),
+            ticket_id: self.id.clone(),
+            target,
+            status: AssignmentStatus::Pending,
+            worktree_dir,
+            started_at: now.to_owned(),
+            ended_at: None,
+            latest_report: None,
+            automatic_continuation: false,
+            pending_report: None,
+        });
+        assign_id
     }
 
     /// Computes the Ticket's current lifecycle stage according to 001-domain.md priority rules.

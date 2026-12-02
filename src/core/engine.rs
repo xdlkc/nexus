@@ -17,8 +17,13 @@ use std::collections::{BTreeMap, BTreeSet};
 pub enum IntakeDisposition {
     Duplicate,
     FilteredOut,
-    FannedOutToTickets { ticket_ids: Vec<String> },
-    QueuedForEval { thread_key: String, batch_size: usize },
+    FannedOutToTickets {
+        ticket_ids: Vec<String>,
+    },
+    QueuedForEval {
+        thread_key: String,
+        batch_size: usize,
+    },
 }
 
 /// Complete serializable state of the Engine (persisted in SQLite or memory).
@@ -65,9 +70,27 @@ impl Engine {
         id
     }
 
-    fn enqueue_effect(&mut self, key: impl Into<String>, kind: EffectKind, now: &str) {
+    fn enqueue_effect(&mut self, key: impl Into<String>, mut kind: EffectKind, now: &str) {
         let key_str = key.into();
         if let Some(existing) = self.state.effects.iter_mut().find(|e| e.key == key_str) {
+            if let (
+                EffectKind::DeliverInputs {
+                    input_ids: existing_ids,
+                    ..
+                },
+                EffectKind::DeliverInputs {
+                    input_ids: new_ids, ..
+                },
+            ) = (&mut existing.kind, &mut kind)
+            {
+                let mut merged = std::mem::take(existing_ids);
+                for id in new_ids.drain(..) {
+                    if !merged.contains(&id) {
+                        merged.push(id);
+                    }
+                }
+                *new_ids = merged;
+            }
             existing.kind = kind;
             return;
         }
@@ -134,18 +157,14 @@ impl Engine {
 
         let mut owned_by_tickets = Vec::new();
 
+        let worktree_root = self.state.worktree_root.clone();
         // 1. Fan out to active/resumable ownership subscriptions.
         for ticket_id in subscribed_ids {
             let can_deliver = match self.state.tickets.get(&ticket_id) {
                 Some(t) if t.is_open() => true,
                 Some(t) => {
                     // Ended ticket: only a human message resumes it, provided a person did not manually stop it.
-                    from_person
-                        && !t
-                            .ended
-                            .as_ref()
-                            .map(|e| e.by_person_stop)
-                            .unwrap_or(false)
+                    from_person && !t.ended.as_ref().map(|e| e.by_person_stop).unwrap_or(false)
                 }
                 None => false,
             };
@@ -158,17 +177,18 @@ impl Engine {
             // switch the Ticket's execution target automatically!
             if from_person
                 && let Some(partial) = trigger.inline_target.clone()
-                    && !partial.is_empty() {
-                        let base = self.state.tickets[&ticket_id].current_target();
-                        let new_target = partial.apply_to(&base);
-                        let _ = self.switch_execution_target(
-                            &ticket_id,
-                            new_target,
-                            "Inline target directive on follow-up message",
-                            "",
-                            &now,
-                        );
-                    }
+                && !partial.is_empty()
+            {
+                let base = self.state.tickets[&ticket_id].current_target();
+                let new_target = partial.apply_to(&base);
+                let _ = self.switch_execution_target(
+                    &ticket_id,
+                    new_target,
+                    "Inline target directive on follow-up message",
+                    "",
+                    &now,
+                );
+            }
 
             let input_id = self.next_id("inp");
             let mut resumed_assignment_to_launch: Option<String> = None;
@@ -179,9 +199,10 @@ impl Engine {
                     ticket.ended = None;
                 }
                 if let Some(ch) = &trigger.reply_channel
-                    && !ticket.channels.contains(ch) {
-                        ticket.channels.push(ch.clone());
-                    }
+                    && !ticket.channels.contains(ch)
+                {
+                    ticket.channels.push(ch.clone());
+                }
                 ticket.inputs.push(TicketInput {
                     id: input_id.clone(),
                     kind: TicketInputKind::TriggerFanOut {
@@ -200,24 +221,7 @@ impl Engine {
                     Some(a) => a.status == AssignmentStatus::Ended,
                 };
                 if need_new_assignment {
-                    let target = ticket.current_target();
-                    let worktree_dir = ticket
-                        .latest_assignment()
-                        .map(|a| a.worktree_dir.clone())
-                        .unwrap_or_else(|| format!("{}/{}", self.state.worktree_root, ticket.short_name));
-                    let assign_id = format!("asg-{}-{}", ticket.id, ticket.assignments.len() + 1);
-                    ticket.assignments.push(Assignment {
-                        id: assign_id.clone(),
-                        ticket_id: ticket.id.clone(),
-                        target,
-                        status: AssignmentStatus::Pending,
-                        worktree_dir,
-                        started_at: now.clone(),
-                        ended_at: None,
-                        latest_report: None,
-                        automatic_continuation: false,
-                        pending_report: None,
-                    });
+                    let assign_id = ticket.push_pending_assignment(&worktree_root, &now);
                     resumed_assignment_to_launch = Some(assign_id);
                 } else if let Some(a) = ticket.latest_assignment() {
                     running_assignment_id = Some(a.id.clone());
@@ -346,9 +350,9 @@ impl Engine {
                 .as_ref()
                 .map(ChannelAddress::is_low_noise_im)
                 .unwrap_or(false)
-            {
-                validate_im_word_limit(ack_text)?;
-            }
+        {
+            validate_im_word_limit(ack_text)?;
+        }
 
         let ticket_id = self.next_id("tkt");
         let short_name = format!("work-{}", &ticket_id["tkt-".len()..]);
@@ -563,18 +567,27 @@ impl Engine {
         assignment_id: &str,
         summary: &str,
         git_status: &str,
+        consumed_input_ids: &BTreeSet<String>,
         now: &str,
     ) -> bool {
-        let Some(ticket) = self.state.tickets.get_mut(ticket_id)
+        let Some(ticket) = self
+            .state
+            .tickets
+            .get_mut(ticket_id)
             .filter(|ticket| ticket.is_open() && ticket.github_issue().is_some())
         else {
             return false;
         };
-        let Some(assignment) = ticket.latest_assignment_mut()
-            .filter(|assignment| assignment.id == assignment_id
+        let has_new_human_followup = ticket.inputs.iter().any(|inp| {
+            inp.from_person
+                && ticket.is_subscribed_unread_input(inp)
+                && !consumed_input_ids.contains(&inp.id)
+        });
+        let Some(assignment) = ticket.latest_assignment_mut().filter(|assignment| {
+            assignment.id == assignment_id
                 && assignment.status == AssignmentStatus::Running
-                && !assignment.automatic_continuation)
-        else {
+                && (!assignment.automatic_continuation || has_new_human_followup)
+        }) else {
             return false;
         };
         assignment.latest_report = Some(AssignmentReport {
@@ -587,28 +600,117 @@ impl Engine {
         let target = assignment.target.clone();
         assignment.pending_report = None;
         if let Ok(next_id) = self.switch_execution_target(
-            ticket_id, target, "Finish unpublished GitHub issue work", git_status, now,
-        ) && let Some(next) = self.state.tickets.get_mut(ticket_id).and_then(Ticket::latest_assignment_mut)
+            ticket_id,
+            target,
+            "Finish unpublished GitHub issue work",
+            git_status,
+            now,
+        ) && let Some(next) = self
+            .state
+            .tickets
+            .get_mut(ticket_id)
+            .and_then(Ticket::latest_assignment_mut)
             && next.id == next_id
         {
-            next.automatic_continuation = true;
+            next.automatic_continuation = !has_new_human_followup;
             return true;
         }
         false
     }
 
+    /// Ensures unread follow-ups that arrived while a GitHub issue worker was running
+    /// spawn or schedule a `Pending` assignment once the running attempt has finished.
+    pub fn resume_issue_for_unread_inputs(&mut self, ticket_id: &str, now: &str) -> Option<String> {
+        let worktree_root = self.state.worktree_root.clone();
+        let pending_existing = {
+            let ticket = self.state.tickets.get_mut(ticket_id)?;
+            if ticket.github_issue().is_none()
+                || ticket.ended.as_ref().is_some_and(|end| end.by_person_stop)
+            {
+                return None;
+            }
+            let inputs_since_handoff = match ticket
+                .inputs
+                .iter()
+                .rposition(|inp| matches!(inp.kind, TicketInputKind::Handoff { .. }))
+            {
+                Some(idx) => &ticket.inputs[idx + 1..],
+                None => &ticket.inputs[..],
+            };
+            let has_post_handoff_human = inputs_since_handoff
+                .iter()
+                .any(|inp| inp.from_person && ticket.is_subscribed_unread_input(inp));
+            if let Some(latest) = ticket.latest_assignment_mut() {
+                match latest.status {
+                    AssignmentStatus::Pending => {
+                        if has_post_handoff_human {
+                            latest.automatic_continuation = false;
+                        }
+                        Some(latest.id.clone())
+                    }
+                    AssignmentStatus::Running => return None,
+                    AssignmentStatus::Ended => None,
+                }
+            } else {
+                None
+            }
+        };
+
+        if let Some(pending_id) = pending_existing {
+            self.enqueue_effect(
+                format!("launch:{ticket_id}"),
+                EffectKind::LaunchAssignment {
+                    ticket_id: ticket_id.to_owned(),
+                    assignment_id: pending_id.clone(),
+                },
+                now,
+            );
+            return Some(pending_id);
+        }
+
+        let new_assign_id = {
+            let ticket = self.state.tickets.get_mut(ticket_id)?;
+            let is_open = ticket.is_open();
+            let should_resume = ticket
+                .inputs
+                .iter()
+                .any(|inp| ticket.is_subscribed_unread_input(inp) && (is_open || inp.from_person));
+            if !should_resume {
+                return None;
+            }
+            if ticket.ended.is_some() {
+                ticket.ended = None;
+            }
+            ticket.push_pending_assignment(&worktree_root, now)
+        };
+
+        self.enqueue_effect(
+            format!("launch:{ticket_id}"),
+            EffectKind::LaunchAssignment {
+                ticket_id: ticket_id.to_owned(),
+                assignment_id: new_assign_id.clone(),
+            },
+            now,
+        );
+        Some(new_assign_id)
+    }
+
     pub fn recover_interrupted_issue_assignments(&mut self, now: &str) -> bool {
-        let mut recovered = false;
-        for ticket in self.state.tickets.values_mut() {
+        let mut recovered_tickets = BTreeSet::new();
+        for (ticket_id, ticket) in &mut self.state.tickets {
             if !ticket.is_open() || ticket.github_issue().is_none() {
                 continue;
             }
-            let Some(assignment) = ticket.latest_assignment_mut()
+            let Some(assignment) = ticket
+                .latest_assignment_mut()
                 .filter(|assignment| assignment.status == AssignmentStatus::Running)
             else {
                 continue;
             };
-            let last_report = assignment.pending_report.take().or_else(|| assignment.latest_report.take());
+            let last_report = assignment
+                .pending_report
+                .take()
+                .or_else(|| assignment.latest_report.take());
             let mut summary = "Nexus restarted before this assignment could be verified. Check that the previous worker has stopped before resuming this worktree.".to_owned();
             if let Some(report) = last_report {
                 summary.push_str(&format!("\n\nLast unverified report: {}", report.summary));
@@ -622,9 +724,18 @@ impl Engine {
                 pull_request_url: None,
                 at: now.to_owned(),
             });
-            recovered = true;
+            recovered_tickets.insert(ticket_id.clone());
         }
-        recovered
+        if !recovered_tickets.is_empty() {
+            self.state.effects.retain(|eff| match &eff.kind {
+                EffectKind::LaunchAssignment { ticket_id, .. }
+                | EffectKind::DeliverInputs { ticket_id, .. } => {
+                    !recovered_tickets.contains(ticket_id)
+                }
+                _ => true,
+            });
+        }
+        !recovered_tickets.is_empty()
     }
 
     /// Stops an open Ticket on human request and withdraws its Mandate.
@@ -660,9 +771,39 @@ impl Engine {
         pull_request_url: Option<String>,
         now: &str,
     ) -> Result<(), String> {
+        self.record_worker_report_for_inputs(
+            ticket_id,
+            status,
+            summary,
+            question,
+            pull_request_thread_key,
+            pull_request_url,
+            None,
+            now,
+        )
+    }
+
+    /// Records a Worker's structured Report while marking only `consumed_input_ids` (if provided)
+    /// as read when transitioning out of `Running`, preserving follow-ups that arrived mid-flight.
+    #[allow(clippy::too_many_arguments)]
+    pub fn record_worker_report_for_inputs(
+        &mut self,
+        ticket_id: &str,
+        status: ReportStatus,
+        summary: impl Into<String>,
+        question: Option<String>,
+        pull_request_thread_key: Option<String>,
+        pull_request_url: Option<String>,
+        consumed_input_ids: Option<&BTreeSet<String>>,
+        now: &str,
+    ) -> Result<(), String> {
         let summary_str = summary.into();
         let issue_progress = status == ReportStatus::Progress
-            && self.state.tickets.get(ticket_id).is_some_and(|ticket| ticket.github_issue().is_some());
+            && self
+                .state
+                .tickets
+                .get(ticket_id)
+                .is_some_and(|ticket| ticket.github_issue().is_some());
         let (pull_request_thread_key, pull_request_url, question) = if issue_progress {
             (None, None, None)
         } else {
@@ -682,8 +823,12 @@ impl Engine {
                 .get_mut(ticket_id)
                 .ok_or_else(|| format!("Ticket {ticket_id} not found"))?;
 
-            for inp in &mut ticket.inputs {
-                inp.read_by_worker = true;
+            if status != ReportStatus::Progress {
+                for inp in &mut ticket.inputs {
+                    if consumed_input_ids.is_none_or(|ids| ids.contains(&inp.id)) {
+                        inp.read_by_worker = true;
+                    }
+                }
             }
 
             if let Some(assign) = ticket.latest_assignment_mut() {
@@ -784,10 +929,12 @@ impl Engine {
             if let TicketInputKind::TriggerFanOut {
                 trigger_id: tid, ..
             } = &inp.kind
-                && tid == trigger_id && inp.handed_back_reason.is_none() {
-                    inp.handed_back_reason = Some(reason.to_owned());
-                    found = true;
-                }
+                && tid == trigger_id
+                && inp.handed_back_reason.is_none()
+            {
+                inp.handed_back_reason = Some(reason.to_owned());
+                found = true;
+            }
         }
         if !found {
             return Ok(false);
@@ -870,6 +1017,7 @@ impl Engine {
             thread.closed_outcome = Some(close_record.clone());
         }
 
+        let worktree_root = self.state.worktree_root.clone();
         let ticket_ids: Vec<String> = self.state.tickets.keys().cloned().collect();
         for tid in ticket_ids {
             let mut completed_notice: Option<(ChannelAddress, String)> = None;
@@ -905,27 +1053,7 @@ impl Engine {
                             handed_back_reason: None,
                             at: now.to_owned(),
                         });
-                        let target = ticket.current_target();
-                        let worktree_dir = ticket
-                            .latest_assignment()
-                            .map(|a| a.worktree_dir.clone())
-                            .unwrap_or_else(|| {
-                                format!("{}/{}", self.state.worktree_root, ticket.short_name)
-                            });
-                        let assign_id =
-                            format!("asg-{}-{}", ticket.id, ticket.assignments.len() + 1);
-                        ticket.assignments.push(Assignment {
-                            id: assign_id.clone(),
-                            ticket_id: ticket.id.clone(),
-                            target,
-                            status: AssignmentStatus::Pending,
-                            worktree_dir,
-                            started_at: now.to_owned(),
-                            ended_at: None,
-                            latest_report: None,
-                            automatic_continuation: false,
-                            pending_report: None,
-                        });
+                        let assign_id = ticket.push_pending_assignment(&worktree_root, now);
                         resumed_assignment_to_launch = Some(assign_id);
                     } else {
                         ticket.ended = Some(TicketEnd {
@@ -1078,9 +1206,10 @@ impl Engine {
             .ok_or_else(|| format!("Ticket {ticket_id} not found"))?;
         ticket.subscriptions.insert(trigger.thread_key.clone());
         if let Some(ch) = &trigger.reply_channel
-            && !ticket.channels.contains(ch) {
-                ticket.channels.push(ch.clone());
-            }
+            && !ticket.channels.contains(ch)
+        {
+            ticket.channels.push(ch.clone());
+        }
         ticket.inputs.push(TicketInput {
             id: input_id.clone(),
             kind: TicketInputKind::TriggerFanOut {
@@ -1094,10 +1223,12 @@ impl Engine {
             at: now.to_owned(),
         });
 
-        let running_assign = ticket.latest_assignment().map(|a| a.id.clone());
-        let resume_issue_target = (ticket.github_issue().is_some()
-            && ticket.is_open()
-            && !trigger.actor_is_bot)
+        let is_github_issue = ticket.github_issue().is_some();
+        let deliverable_assign_id = ticket
+            .latest_assignment()
+            .filter(|a| !is_github_issue || a.status != AssignmentStatus::Ended)
+            .map(|a| a.id.clone());
+        let resume_issue_target = (is_github_issue && ticket.is_open() && !trigger.actor_is_bot)
             .then(|| ticket.latest_assignment())
             .flatten()
             .filter(|assignment| assignment.status == AssignmentStatus::Ended)
@@ -1125,8 +1256,14 @@ impl Engine {
         );
 
         if let Some(target) = resume_issue_target {
-            self.switch_execution_target(ticket_id, target, "Human follow-up on an idle issue", "", now)?;
-        } else if let Some(assign_id) = running_assign {
+            self.switch_execution_target(
+                ticket_id,
+                target,
+                "Human follow-up on an idle issue",
+                "",
+                now,
+            )?;
+        } else if let Some(assign_id) = deliverable_assign_id {
             self.enqueue_effect(
                 format!("deliver:{ticket_id}"),
                 EffectKind::DeliverInputs {
