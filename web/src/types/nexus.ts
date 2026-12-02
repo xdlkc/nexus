@@ -1,5 +1,5 @@
 export type AcceptMode = 'off' | 'observe' | 'auto';
-export type HarnessKind = 'codex' | 'claude-code' | 'pi-native' | 'pi-rpc' | 'opencode';
+export type HarnessKind = 'codex' | 'claude-code' | 'pi-native' | 'pi-rpc' | 'opencode' | 'agy';
 export type ThinkEffort = 'off' | 'minimal' | 'low' | 'medium' | 'high' | 'xhigh';
 export type TicketPhase = 'reproducing' | 'fixing' | 'awaiting_review' | 'awaiting_info' | 'blocked';
 export type ReportStatus = 'progress' | 'ready' | 'waiting' | 'blocked' | 'failed' | 'dropped';

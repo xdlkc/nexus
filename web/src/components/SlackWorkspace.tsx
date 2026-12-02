@@ -1009,7 +1009,7 @@ export const SlackWorkspace: React.FC<SlackWorkspaceProps> = ({
                 </span>
               </div>
               <div className="flex flex-wrap gap-1 pt-0.5">
-                {['codex', 'claude-code', 'pi-native', 'opencode'].map((h) => (
+                {['codex', 'claude-code', 'pi-native', 'opencode', 'agy'].map((h) => (
                   <span
                     key={h}
                     className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-slate-800/80 text-slate-400"
@@ -1435,7 +1435,7 @@ export const SlackWorkspace: React.FC<SlackWorkspaceProps> = ({
                   className="bg-[#070a10] border border-slate-700 rounded-lg px-2 py-1 text-slate-200 focus:outline-none"
                 >
                   <option value="">自动路由 (Jev 默认)</option>
-                  {(['codex', 'claude-code', 'pi-native', 'pi-rpc', 'opencode'] as HarnessKind[]).map(
+                  {(['codex', 'claude-code', 'pi-native', 'pi-rpc', 'opencode', 'agy'] as HarnessKind[]).map(
                     (h) => (
                       <option key={h} value={h}>
                         {h}

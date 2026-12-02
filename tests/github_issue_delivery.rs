@@ -14,8 +14,98 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use std::process::Command;
 use std::sync::{Arc, Mutex};
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 const NOW: &str = "2026-11-18T04:00:00Z";
+
+#[test]
+fn an_unsupported_issue_worker_automatically_resumes_on_configured_target_once() {
+    use nexus::core::model::AcceptMode;
+    let mut cfg = NexusConfig::default_with_state_dir("/tmp/nexus-model-recovery".into());
+    cfg.github.repos.push("acme/widget".to_owned());
+    let (mut engine, ticket_id) = accept_issue(&cfg);
+    engine.state.accept_mode = Some(AcceptMode::Auto);
+    let preferred = ExecutionTarget {
+        harness: HarnessKind::Codex,
+        provider: "openai".to_owned(),
+        model: "available".to_owned(),
+        think_effort: ThinkEffort::High,
+    };
+    let fail = |engine: &mut Engine| engine.record_worker_report(
+        &ticket_id, ReportStatus::Blocked, "API Error: 400 UNKNOWN_MODEL",
+        None, None, None, NOW,
+    ).unwrap();
+    fail(&mut engine);
+    engine.state.effects.clear();
+    assert!(engine.recover_github_issue_model_failures(&cfg.github.repos, &preferred, NOW));
+    let ticket = &engine.state.tickets[&ticket_id];
+    assert_eq!(ticket.assignments.len(), 2);
+    assert_eq!(ticket.current_target(), preferred);
+    assert_eq!(ticket.assignments[0].worktree_dir, ticket.assignments[1].worktree_dir);
+    fail(&mut engine);
+    assert!(!engine.recover_github_issue_model_failures(&cfg.github.repos, &preferred, NOW));
+}
+
+#[tokio::test]
+async fn watched_issue_eval_recovers_after_losing_its_effect_and_retries_with_backoff() {
+    use nexus::core::model::AcceptMode;
+    use nexus::router::jev::{ClassifierContext, ClassifierResult, JevClassifier};
+
+    struct UncertainJev;
+    impl JevClassifier for UncertainJev {
+        async fn classify(&self, _: &ClassifierContext) -> anyhow::Result<ClassifierResult> {
+            Ok(ClassifierResult { model: "test".to_owned(), answers: BTreeMap::new() })
+        }
+    }
+    struct UnavailableRouter(AtomicUsize);
+    impl LlmClient for UnavailableRouter {
+        async fn complete(&self, _: &LlmCompletionRequest) -> anyhow::Result<LlmCompletionResponse> {
+            if self.0.fetch_add(1, Ordering::Relaxed) < 6 {
+                anyhow::bail!("router temporarily unavailable");
+            }
+            Ok(LlmCompletionResponse {
+                content: String::new(),
+                tool_calls: vec![LlmToolCall {
+                    id: "test-route".to_owned(),
+                    name: "orchestrator_route".to_owned(),
+                    arguments: serde_json::json!({"action":"ignore","reason":"test issue evaluated"}),
+                }],
+            })
+        }
+    }
+    let scratch = std::env::temp_dir().join(format!("nexus-eval-recovery-{}", std::process::id()));
+    let mut cfg = NexusConfig::default_with_state_dir(scratch.clone());
+    cfg.github.repos.push("acme/widget".to_owned());
+    let trigger = accept_issue(&cfg).0.state.triggers["issue-8"].clone();
+    let mut engine = Engine::new(cfg.worktree_root.to_string_lossy());
+    engine.state.accept_mode = Some(AcceptMode::Auto);
+    engine.receive_trigger(trigger, AdmissionStrength::Explicit);
+    engine.state.effects.clear();
+    let store = Arc::new(SqliteStore::open_in_memory().unwrap());
+    let engine = Arc::new(Mutex::new(engine));
+    let mut runtime = NexusRuntime::new(
+        Arc::clone(&engine), Arc::clone(&store), Arc::new(Mutex::new(cfg)),
+        UncertainJev, UnavailableRouter(AtomicUsize::new(0)),
+    ).unwrap();
+    let mut summary = RuntimeTickSummary::default();
+    runtime.drain_effects(&mut summary, NOW).await.unwrap();
+    assert_eq!(runtime.llm.0.load(Ordering::Relaxed), 1);
+    runtime.drain_effects(&mut summary, NOW).await.unwrap();
+    assert_eq!(runtime.llm.0.load(Ordering::Relaxed), 1);
+    for retry in 1..=5 {
+        let now = format!("2026-11-18T04:{:02}:00Z", retry * 6);
+        runtime.drain_effects(&mut summary, &now).await.unwrap();
+    }
+    let persisted = store.load_engine_state().unwrap().unwrap();
+    assert_eq!(persisted.effects.len(), 1);
+    assert_eq!(persisted.effects[0].attempts, 6);
+    runtime.drain_effects(&mut summary, "2026-11-18T04:36:00Z").await.unwrap();
+    let persisted = store.load_engine_state().unwrap().unwrap();
+    assert!(persisted.effects.is_empty());
+    assert!(persisted.threads["github:issue:acme/widget#8"].queued_trigger_ids.is_empty());
+    assert_eq!(summary.evaluated_batches, 1);
+    std::fs::remove_dir_all(scratch).unwrap();
+}
 
 #[test]
 fn an_interrupted_issue_can_resume_from_a_follow_up_after_restart() {
@@ -99,6 +189,48 @@ fn an_interrupted_issue_can_resume_from_a_follow_up_after_restart() {
 struct IssueWorker {
     mode: &'static str,
     launches: Mutex<Vec<String>>,
+}
+
+#[tokio::test]
+async fn sop_issue_start_acknowledges_once_and_lookup_never_dispatches() {
+    let scratch = std::env::temp_dir().join(format!("nexus-sop-dispatch-{}", std::process::id()));
+    let checkout = scratch.join("repo");
+    std::fs::create_dir_all(checkout.join(".git")).unwrap();
+    let mut cfg = NexusConfig::default_with_state_dir(scratch.clone());
+    cfg.repositories.insert("acme/widget".to_owned(), checkout);
+    let trigger = accept_issue(&cfg).0.state.triggers["issue-8"].clone();
+    let mut engine = Engine::new(cfg.worktree_root.to_string_lossy());
+    engine.receive_trigger(trigger, AdmissionStrength::Explicit);
+    let state = SharedAppState {
+        engine: Arc::new(Mutex::new(engine)),
+        store: Arc::new(SqliteStore::open(Path::new(":memory:")).unwrap()),
+        config: Arc::new(Mutex::new(cfg)),
+    };
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let endpoint = format!("http://{}/api/sop/issues", listener.local_addr().unwrap());
+    let router = build_http_router(state.clone());
+    let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+    let client = reqwest::Client::new();
+    for (start, status) in [
+        (false, reqwest::StatusCode::NOT_FOUND),
+        (true, reqwest::StatusCode::ACCEPTED),
+        (true, reqwest::StatusCode::OK),
+    ] {
+        let response = client.post(&endpoint)
+            .json(&serde_json::json!({"repo":"acme/widget","number":8,"start":start}))
+            .send().await.unwrap();
+        assert_eq!(response.status(), status);
+    }
+    {
+        let engine = state.engine.lock().unwrap();
+        assert_eq!(engine.state.tickets.len(), 1);
+        assert_eq!(engine.state.outbox.values().filter(|message|
+            message.purpose == nexus::core::model::OutboxPurpose::Acknowledgement).count(), 1);
+        assert!(!engine.state.effects.iter().any(|effect|
+            matches!(effect.kind, nexus::core::model::EffectKind::RunEval { .. })));
+    }
+    server.abort();
+    std::fs::remove_dir_all(scratch).unwrap();
 }
 
 impl LlmClient for IssueWorker {

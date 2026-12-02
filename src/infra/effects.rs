@@ -1,7 +1,7 @@
 //! Durable `Effects` queue backoff calculation and `Outbox` delivery state transitions.
 
 use crate::core::engine::Engine;
-use crate::core::model::{Effect, OutboxStatus};
+use crate::core::model::{Effect, EffectKind, OutboxStatus};
 
 /// Maximum number of retry attempts before a failed side effect is dropped.
 pub const MAX_EFFECT_ATTEMPTS: u32 = 5;
@@ -14,11 +14,27 @@ pub fn compute_backoff_ms(attempts: u32) -> u64 {
 
 /// Pops the next ready `Effect` from `EngineState.effects` (FIFO).
 pub fn pop_next_effect(engine: &mut Engine) -> Option<Effect> {
-    if engine.state.effects.is_empty() {
-        None
+    pop_next_effect_at(engine, chrono::Utc::now().timestamp_millis())
+}
+
+pub fn pop_next_effect_at(engine: &mut Engine, now_ms: i64) -> Option<Effect> {
+    let index = engine.state.effects.iter().position(|effect| {
+        effect.retry_after_ms.is_none_or(|retry_at| retry_at <= now_ms)
+    })?;
+    Some(engine.state.effects.remove(index))
+}
+
+pub fn retry_github_issue_eval(engine: &mut Engine, mut effect: Effect, error: String, now_ms: i64) {
+    debug_assert!(matches!(&effect.kind, EffectKind::RunEval { .. }));
+    effect.attempts = effect.attempts.saturating_add(1);
+    let delay = if effect.attempts >= MAX_EFFECT_ATTEMPTS {
+        300_000
     } else {
-        Some(engine.state.effects.remove(0))
-    }
+        compute_backoff_ms(effect.attempts) as i64
+    };
+    effect.retry_after_ms = Some(now_ms.saturating_add(delay));
+    effect.last_error = Some(error);
+    engine.state.effects.push(effect);
 }
 
 /// Records a failed `Effect` attempt; re-queues it if `attempts < MAX_EFFECT_ATTEMPTS`.

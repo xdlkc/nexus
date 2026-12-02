@@ -4,7 +4,7 @@
 
 **事件驱动、双核路由的自主 Super-Agent 系统底座（Control Plane & Multi-Harness Runtime）。**
 
-Nexus 将即时通讯（飞书、钉钉、Telegram、Slack、微信）、代码托管平台（GitHub 多仓库 Issues / PRs / Reviews / CI）与办公套件（Google Workspace）接入统一的事件流，在后台通过**独立隔离的 Agent 身份与工作空间**并发调度多种 Coding Harness（`codex`、`claude-code`、`pi-native`、`pi-rpc`、`opencode`）完成研发与日常任务，让人的角色从繁琐的“单会话盯梢与上下文搬运”上移到更高层的 **“决策与验收”**。
+Nexus 将即时通讯（飞书、钉钉、Telegram、Slack、微信）、代码托管平台（GitHub 多仓库 Issues / PRs / Reviews / CI）与办公套件（Google Workspace）接入统一的事件流，在后台通过**独立隔离的 Agent 身份与工作空间**并发调度多种 Coding Harness（`codex`、`claude-code`、`pi-native`、`pi-rpc`、`opencode`、`agy`）完成研发与日常任务，让人的角色从繁琐的“单会话盯梢与上下文搬运”上移到更高层的 **“决策与验收”**。
 
 ---
 
@@ -44,7 +44,7 @@ flowchart TD
   subgraph Hands["多态执行与身份隔离层 - Polymorphic Worker Pool"]
     Dispatcher["工单调度器: 动态匹配与中途热切换 Harness x Provider x Model x ThinkEffort"]
     Shims["独立身份沙箱: .nexus/agent-home 与 .nexus/worker-bin 隔离垫片"]
-    Workers["Git Worktree 并发池: codex / claude-code / pi-native / pi-rpc / opencode"]
+    Workers["Git Worktree 并发池: codex / claude-code / pi-native / pi-rpc / opencode / agy"]
     Traces["内部执行轨迹: .nexus/traces/*.jsonl 实时记录思考链与工具调用"]
   end
 
@@ -82,9 +82,11 @@ flowchart TD
 2. **多态 Worker 引擎、优先级槽位与级联模型目录**
    - 每个工单在独立的 Git Worktree（`.nexus/worktrees/<short_name>`，分支 `agent/<short_name>`）中运行，通过 `HandoffCard` 在热切换 Harness 时无缝交接上下文与工作区 Diff。
    - **GitHub Issue 交付**：Worker 未交付就停下时，奈克斯会用原分支和工作区自动接续一次。代码改动须确认当前提交已进入开放或已合并的 PR，才标记为待审；需要人工回答具体问题时不自动接续。守护进程本身在执行中重启时，须由人工跟进恢复。Shuttle 的状态回执不会唤醒工单。
+   - **GitHub 分诊恢复**：在 `auto` 模式下，监听仓库的 Issue 已入队却缺少评估任务时，奈克斯会自动恢复评估。评估失败会保留错误并退避重试。接单会回复确认；没有行内目标时优先用已配置的报障执行器。
+   - **仓库 SOP**：`nexus sop plan` 按请求目标匹配奈克斯统一维护的流程。`nexus sop run` 支持包含起止节点的 `--from` / `--to` 区间，核验已有前置条件，不满足时暂停。打标签和正式发布需要分别显式授权。详见 [docs/006-sop.md](docs/006-sop.md)。
    - `WorkerSlots`（默认 `max_concurrent_workers = 4`）在 `N >= 2` 时为人类唤醒消息保留专用槽位，避免人工跟进被后台任务饿死。
-   - 统一 `WorkerHarnessDriver` 覆盖 `codex`、`claude-code`、`pi-native`（内置 ReAct 循环，首次文件编辑后自动从 `Planning` 降档至 `Implementation` 推理强度）、`pi-rpc` 与 `opencode`。
-   - `GET /api/worker/models` 自动聚合 `pi --list-models`、`~/.pi/agent/{models.json,settings.json,models-store.json}`、`~/.codex/{config.toml,models_cache.json}`、`~/.claude/settings.json` 与 `~/.config/opencode/opencode.json`。详见 [docs/003-worker-harnesses.md](docs/003-worker-harnesses.md)。
+   - 统一 `WorkerHarnessDriver` 覆盖 `codex`、`claude-code`、`pi-native`（内置 ReAct 循环，首次文件编辑后自动从 `Planning` 降档至 `Implementation` 推理强度）、`pi-rpc`、`opencode` 与 `agy`（基于官方无头模式 `stream-json` 与 `--mode auto` 调用未修改的 Google Antigravity CLI，绝不提取凭据或作为裸模型代理）。
+   - `GET /api/worker/models` 自动聚合 `pi --list-models`、`~/.pi/agent/{models.json,settings.json,models-store.json}`、`~/.codex/{config.toml,models_cache.json}`、`~/.claude/settings.json`、`~/.config/opencode/opencode.json` 与 `agy models`（60 秒缓存）。详见 [docs/003-worker-harnesses.md](docs/003-worker-harnesses.md)。
 
 3. **独立身份沙箱、垫片层与富媒体投递**
    - `<state_dir>/worker-bin/` 自动生成 `gh-agent`（及 `gh`）、`lark-bot`（及 `lark-cli`）、`gws-agent`（及 `gws`）、`dws-agent`（及 `dws`）与 `nexus-worker` 垫片，配合 `<state_dir>/worker-gitconfig`（`GIT_CONFIG_GLOBAL`）完成身份隔离。
@@ -102,7 +104,7 @@ flowchart TD
 ### 环境要求
 
 - **编译与运行时**：Rust `1.85+`（Edition 2024）、Node.js `20+`（用于构建 `web/` 前端）、`git` `2.32+`
-- **按需安装的外部 CLI**：`gh`、`lark-cli`、`dws`、`gws`、`codex`、`claude`、`pi`、`opencode`
+- **按需安装的外部 CLI**：`gh`、`lark-cli`、`dws`、`gws`、`codex`、`claude`、`pi`、`opencode`、`agy`
 
 ### 编译构建
 

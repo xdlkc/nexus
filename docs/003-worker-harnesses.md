@@ -23,7 +23,7 @@ Every `Ticket` owns a dedicated directory `<worktree_root>/<short_name>` on bran
 
 ## 3. Unified `WorkerHarnessDriver` & Concrete Drivers
 
-All 5 Worker Harnesses implement a single `WorkerHarnessDriver` protocol and receive:
+All 6 Worker Harnesses implement a single `WorkerHarnessDriver` protocol and receive:
 - `PATH` prepended with `<state_dir>/worker-bin` (`gh-agent`, `lark-bot`, `dws-agent`, `gws-agent`, `nexus-worker`)
 - `GIT_CONFIG_GLOBAL=<state_dir>/worker-gitconfig`
 - `NEXUS_TICKET_ID`, `NEXUS_ASSIGNMENT_ID`, `NEXUS_API_URL`
@@ -36,6 +36,16 @@ All 5 Worker Harnesses implement a single `WorkerHarnessDriver` protocol and rec
 | `claude-code` | `ClaudeCodeDriver` | `claude -p --verbose --output-format stream-json --permission-mode bypassPermissions --model <m> --effort <low\|medium\|high\|max>` | `Minimal/Low -> low`, `Medium -> medium`, `High -> high`, `Xhigh -> max` |
 | `codex` | `CodexDriver` | `codex exec --json --dangerously-bypass-approvals-and-sandbox -m <m> -c model_reasoning_effort="<minimal\|low\|medium\|high\|xhigh>"` | Maps directly to `model_reasoning_effort` |
 | `opencode` | `OpencodeDriver` | `opencode run --format json --model <provider>/<model>` | Passed via `--variant` / prompt header |
+| `agy` | `AgyDriver` | `agy -p <prompt> --output-format stream-json --mode auto --disable-slash-commands [--model <slug>] [--effort <low\|medium\|high\|xhigh>]` | Passes `--effort` for base models; omits `--effort` for effort-suffixed slugs (e.g. `gemini-4-carbon-high`) and Orchestrator models |
+
+### Google Antigravity (`agy`) Official Compliance
+
+Nexus integrates Google Antigravity CLI (`agy`) strictly within the [Google Antigravity Additional Terms of Service](https://antigravity.google/terms) and official [Headless mode documentation](https://antigravity.google/docs/cli/headless):
+
+- **Unmodified official runtime**: Nexus invokes the unmodified `agy` binary in official headless mode (`-p` + `--output-format stream-json --mode auto --disable-slash-commands`), running in Antigravity's OS terminal sandbox (`--mode auto`) and respecting the local user's `~/.gemini/antigravity-cli/settings.json` permissions instead of forcing `--dangerously-skip-permissions`.
+- **Zero credential extraction or proxying**: Nexus never reads, extracts, or reuses Antigravity OAuth tokens, keyring entries, or private endpoints, never passes undocumented internal flags, and never uses `agy` as a raw model proxy for `pi-native` or external `LlmClient` loops.
+- **Single-user local execution & cached discovery**: `agy` runs on the local user's own authenticated session (`agy` interactive sign-in). Model catalog discovery via `agy models` (`GET /api/worker/models`) is cached in memory with a 60-second TTL to prevent repeated polling.
+- **Model / effort conflict avoidance**: Because `agy models` publishes effort-suffixed slugs (such as `gemini-4-carbon-high`) and fixed-budget Orchestrator models (`gemini-pro-orchestrator*`), `agy_effort_flag` only passes `--effort` when the selected model accepts standalone effort overrides.
 
 ### Console model choices
 
@@ -52,6 +62,8 @@ not inherit Pi OAuth credentials or custom provider endpoints.
 Workers read the issue and comments, finish implementation and verification, and publish or update a PR from the ticket's branch. Nexus checks that the worktree is clean and that GitHub reports the same head commit in an open or merged PR. A finished investigation without a patch can report `ready` with a summary starting with `Read-only: `.
 
 If a worker stops before delivery, Nexus queues at most one continuation per attempt with the same model, worktree, Git status and previous summary. It does not repeat an explicit wait for a person's answer, and reports the blocker if delivery still fails. If the daemon itself restarts while an assignment runs, Nexus marks the attempt blocked instead of launching a second worker into a potentially active worktree. A human follow-up can resume it once the previous worker has stopped. PRs are not merged automatically.
+
+In auto mode, a new GitHub issue without an inline target prefers the enabled `bug_repro_fix` rule's configured Worker target. If an unfinished issue stops on a recognized missing-model error, Nexus can resume once on that configured target if it has not already tried it. PR closure does not trigger release commands; [release SOPs](006-sop.md) are invoked separately.
 
 GitHub issue reports submitted through `POST /api/worker/report` must include the current `assignment_id`. The `nexus worker report` CLI supplies it from `NEXUS_ASSIGNMENT_ID`. Terminal reports are finalized only after the worker exits and Nexus checks the result.
 

@@ -4,7 +4,7 @@ English | [简体中文](./README.zh-CN.md)
 
 **An event-driven, dual-engine Super-Agent control plane and polymorphic worker runtime in Rust.**
 
-Nexus unifies messaging channels (Feishu, DingTalk, Telegram, Slack, WeChat), code collaboration (GitHub Issues, PRs, Reviews, CI), and workspace suites (Google Workspace) into a single event stream. A resident dual-engine router coordinates isolated background workers across multiple coding harnesses (`codex`, `claude-code`, `pi-native`, `pi-rpc`, `opencode`), shifting human involvement from monitoring individual sessions to making decisions and reviewing deliverables.
+Nexus unifies messaging channels (Feishu, DingTalk, Telegram, Slack, WeChat), code collaboration (GitHub Issues, PRs, Reviews, CI), and workspace suites (Google Workspace) into a single event stream. A resident dual-engine router coordinates isolated background workers across multiple coding harnesses (`codex`, `claude-code`, `pi-native`, `pi-rpc`, `opencode`, `agy`), shifting human involvement from monitoring individual sessions to making decisions and reviewing deliverables.
 
 ---
 
@@ -44,7 +44,7 @@ flowchart TD
   subgraph Hands["Polymorphic Worker Pool and Sandbox"]
     Dispatcher["Dispatcher: Hot-Switch Harness x Provider x Model x ThinkEffort"]
     Shims["Identity Sandbox: .nexus/agent-home and .nexus/worker-bin"]
-    Workers["Worktree Pool: codex / claude-code / pi-native / pi-rpc / opencode"]
+    Workers["Worktree Pool: codex / claude-code / pi-native / pi-rpc / opencode / agy"]
     Traces["Execution Traces: .nexus/traces/*.jsonl"]
   end
 
@@ -82,9 +82,11 @@ flowchart TD
 2. **Polymorphic Worker Pool & Priority Concurrency**
    - Every ticket operates in an isolated `git worktree` (`.nexus/worktrees/<short_name>`) on branch `agent/<short_name>`.
    - **GitHub issue delivery**: If a worker stops before delivery, Nexus resumes once on the same branch and worktree. It verifies that the current commit is in an open or merged PR before marking code changes ready. A specific question that needs a person ends the automatic continuation. If the daemon itself restarts mid-assignment, a human follow-up is required to resume. Shuttle status comments do not wake the ticket.
+   - **GitHub triage recovery**: In `auto` mode, Nexus recovers queued issues from watched repositories if their evaluation effect is missing. Failed evaluations retain their error and retry with backoff. Accepted issues get an acknowledgement; without an inline target they prefer the configured bug-fix Worker.
+   - **Repository SOPs**: `nexus sop plan` matches the requested goal to a Nexus-managed workflow. `nexus sop run` accepts an inclusive `--from` / `--to` range, rechecks existing prerequisites, and pauses when evidence is missing. Tag creation and publication require separate explicit flags. See [docs/006-sop.md](docs/006-sop.md).
    - Priority-aware `WorkerSlots` (`max_concurrent_workers`, default `4`) reserves at least one slot for human wakeups when `N >= 2` so interactive follow-ups never queue behind background tasks.
-   - Unified `WorkerHarnessDriver` supports `codex`, `claude-code`, `pi-native` (in-process ReAct loop with automatic `Planning -> Implementation` effort downgrade after the first file edit), `pi-rpc`, and `opencode`.
-   - `GET /api/worker/models` merges installed catalogs from `pi --list-models`, `~/.pi/agent/{models.json,settings.json,models-store.json}`, `~/.codex/{config.toml,models_cache.json}`, `~/.claude/settings.json`, and `~/.config/opencode/opencode.json`. See [docs/003-worker-harnesses.md](docs/003-worker-harnesses.md).
+   - Unified `WorkerHarnessDriver` supports `codex`, `claude-code`, `pi-native` (in-process ReAct loop with automatic `Planning -> Implementation` effort downgrade after the first file edit), `pi-rpc`, `opencode`, and `agy` (unmodified Google Antigravity CLI via official headless `stream-json` and `--mode auto`, with zero credential extraction or raw-model proxying).
+   - `GET /api/worker/models` merges installed catalogs from `pi --list-models`, `~/.pi/agent/{models.json,settings.json,models-store.json}`, `~/.codex/{config.toml,models_cache.json}`, `~/.claude/settings.json`, `~/.config/opencode/opencode.json`, and `agy models` (cached for 60s). See [docs/003-worker-harnesses.md](docs/003-worker-harnesses.md).
 
 3. **Identity Sandbox, Shims & Rich Channel Delivery**
    - `<state_dir>/worker-bin/` exposes `gh-agent` (plus `gh`), `lark-bot` (plus `lark-cli`), `gws-agent` (plus `gws`), `dws-agent` (plus `dws`), and `nexus-worker`, backed by `<state_dir>/worker-gitconfig` (`GIT_CONFIG_GLOBAL`).
@@ -103,7 +105,7 @@ flowchart TD
 ### Prerequisites
 
 - **Build & Runtime**: Rust `1.85+` (Edition 2024), Node.js `20+` (for building `web/`), `git` `2.32+`
-- **Optional Channel & Harness CLIs**: `gh`, `lark-cli`, `dws`, `gws`, `codex`, `claude`, `pi`, `opencode`
+- **Optional Channel & Harness CLIs**: `gh`, `lark-cli`, `dws`, `gws`, `codex`, `claude`, `pi`, `opencode`, `agy`
 
 ### Build
 

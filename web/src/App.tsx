@@ -1346,6 +1346,7 @@ export default function App() {
                                 { value: 'pi-native', label: 'pi-native (内置原生 ReAct)' },
                                 { value: 'pi-rpc', label: 'pi-rpc (Pi Agent RPC)' },
                                 { value: 'opencode', label: 'opencode (OpenCode CLI)' },
+                                { value: 'agy', label: 'agy (Google Antigravity CLI)' },
                               ]}
                               searchPlaceholder="筛选 Harness..."
                               allowCustom={false}
@@ -1666,6 +1667,7 @@ export default function App() {
                         { value: 'pi-native', label: 'pi-native (内置原生 ReAct)' },
                         { value: 'pi-rpc', label: 'pi-rpc (Pi Agent RPC)' },
                         { value: 'opencode', label: 'opencode (OpenCode CLI)' },
+                        { value: 'agy', label: 'agy (Google Antigravity CLI)' },
                       ]}
                       allowCustom={false}
                     />
@@ -1901,6 +1903,20 @@ const FALLBACK_HARNESS_CATALOGS: Record<string, HarnessCatalog> = {
       hub: HUB_DEFAULT_MODELS,
       anthropic: ['claude-sonnet-5-5', 'claude-opus-5-5', 'claude-sonnet-4-6', 'claude-opus-4-6'],
       openai: ['gpt-6-astra', 'gpt-6.1-sol', 'gpt-5.6-luna'],
+    },
+  },
+  agy: {
+    default_provider: 'google',
+    default_model: 'gemini-4-carbon-high',
+    default_think_effort: 'high',
+    think_efforts: ['low', 'medium', 'high', 'xhigh'],
+    providers: {
+      google: [
+        'gemini-4-carbon-high',
+        'gemini-4-neon-high',
+        'gemini-4-hydrogen-high',
+        'gemini-pro-orchestrator',
+      ],
     },
   },
 };

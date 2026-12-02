@@ -31,6 +31,30 @@ fn make_feishu_trigger(id: &str, ext: &str, thread: &str, text: &str, addressed:
 }
 
 #[test]
+fn a_waiting_worker_report_does_not_authorize_a_release_on_merge() {
+    let mut engine = Engine::new("/tmp/nexus-worktrees");
+    let origin = make_feishu_trigger(
+        "release-boundary", "550", "feishu:test:550", "Fix a problem", true,
+    );
+    engine.receive_trigger(origin, AdmissionStrength::Explicit);
+    let now = "2026-11-19T08:00:00Z";
+    let ticket = engine.accept_ticket(
+        "release-boundary", "Fix a problem", Some("acme/widget".to_owned()),
+        AdmissionStrength::Explicit, vec![], nexus::core::model::TaskKind::QuickCode.default_target(),
+        None, now,
+    ).unwrap();
+    engine.record_worker_report(
+        &ticket, ReportStatus::Waiting, "Waiting for review", None,
+        Some("github:pr:acme/widget#14".to_owned()), None, now,
+    ).unwrap();
+    engine.state.effects.clear();
+    engine.thread_closed("github:pr:acme/widget#14", "merged", now);
+    assert_eq!(engine.state.tickets[&ticket].ended.as_ref().unwrap().outcome, "merged");
+    assert!(!engine.state.effects.iter().any(|effect| matches!(effect.kind,
+        nexus::core::model::EffectKind::LaunchAssignment { .. })));
+}
+
+#[test]
 fn m_to_n_subscription_fanout_and_human_wakeup() {
     let mut engine = Engine::new("/tmp/nexus-worktrees");
 

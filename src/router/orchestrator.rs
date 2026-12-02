@@ -90,7 +90,7 @@ pub fn router_tool_specs() -> Vec<LlmToolSpec> {
                     "ticket_id": { "type": "string" },
                     "harness": {
                         "type": "string",
-                        "enum": ["pi-native", "pi-rpc", "claude-code", "codex", "opencode"]
+                        "enum": ["pi-native", "pi-rpc", "claude-code", "codex", "opencode", "agy"]
                     },
                     "provider": { "type": "string" },
                     "model": { "type": "string" },
@@ -116,7 +116,7 @@ pub fn router_tool_specs() -> Vec<LlmToolSpec> {
                     "ticket_id": { "type": "string" },
                     "harness": {
                         "type": "string",
-                        "enum": ["pi-native", "pi-rpc", "claude-code", "codex", "opencode"]
+                        "enum": ["pi-native", "pi-rpc", "claude-code", "codex", "opencode", "agy"]
                     },
                     "provider": { "type": "string" },
                     "model": { "type": "string" },

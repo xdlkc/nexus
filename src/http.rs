@@ -139,6 +139,7 @@ pub fn build_http_router(state: SharedAppState) -> Router {
         .route("/api/tickets", get(handle_get_tickets))
         .route("/api/tickets/stop", post(handle_stop_ticket))
         .route("/api/triggers", post(handle_post_trigger))
+        .route("/api/sop/issues", post(handle_sop_issue))
         .route("/api/chat/simulate", post(handle_simulate_chat))
         .route("/api/jev/test", post(handle_test_jev))
         .route("/api/identity/status", get(handle_identity_status))
@@ -919,6 +920,83 @@ async fn handle_post_trigger(
             "disposition": format!("{disp:?}"),
         })),
     )
+}
+
+#[derive(Deserialize)]
+struct SopIssuePayload {
+    repo: String,
+    number: u64,
+    #[serde(default)]
+    start: bool,
+}
+
+async fn handle_sop_issue(
+    State(app): State<SharedAppState>,
+    Json(payload): Json<SopIssuePayload>,
+) -> (StatusCode, Json<serde_json::Value>) {
+    use crate::core::model::{AssignmentStatus, TaskKind};
+    let reject = |status, error: &str| (status, Json(serde_json::json!({"ok": false, "error": error})));
+    if payload.number == 0
+        || crate::sop::Github::new("gh".into(), payload.repo.clone()).is_err()
+    {
+        return reject(StatusCode::BAD_REQUEST, "Expected a GitHub owner/name and an issue number");
+    }
+    let (checkout_exists, target) = {
+        let cfg = app.config.lock().unwrap();
+        (
+            cfg.repositories.get(&payload.repo).is_some_and(|path| path.join(".git").exists()),
+            cfg.github_issue_worker().cloned()
+                .unwrap_or_else(|| TaskKind::QuickCode.default_target()),
+        )
+    };
+    let thread = format!("github:issue:{}#{}", payload.repo, payload.number);
+    let mut engine = app.engine.lock().unwrap();
+    if let Some(ticket) = engine.state.tickets.values().find(|ticket| ticket.origin_thread_key == thread) {
+        let prefix = format!("github:pr:{}#", payload.repo);
+        let owned_prs: Vec<u64> = ticket.follows.iter()
+            .filter(|follow| follow.own)
+            .filter_map(|follow| follow.thread_key.strip_prefix(&prefix)?.parse().ok())
+            .collect();
+        if owned_prs.len() > 1 {
+            return reject(StatusCode::CONFLICT, "More than one PR is linked; pass --pr explicitly");
+        }
+        return (StatusCode::OK, Json(serde_json::json!({
+            "ok": true, "ticket_id": ticket.id, "pr_number": owned_prs.first(),
+            "waiting": ticket.latest_assignment().is_some_and(|assignment| {
+                matches!(assignment.status, AssignmentStatus::Pending | AssignmentStatus::Running)
+            }),
+        })));
+    }
+    if !payload.start {
+        return reject(StatusCode::NOT_FOUND, "No Nexus ticket for this issue; pass --pr or run deliver-pr");
+    }
+    if !checkout_exists {
+        return reject(StatusCode::CONFLICT, "Configure the repository's local checkout before delivering a PR");
+    }
+    let trigger = engine.state.threads.get(&thread)
+        .and_then(|thread| thread.queued_trigger_ids.iter().rev()
+            .filter_map(|id| engine.state.triggers.get(id))
+            .find(|trigger| trigger.source_kind == SourceKindId::Github && !trigger.actor_is_bot))
+        .map(|trigger| (trigger.id.clone(), trigger.text.lines().next().unwrap_or("Issue").to_owned()));
+    let Some((trigger_id, title)) = trigger else {
+        return reject(StatusCode::CONFLICT, "No pending issue input; ensure the repository is watched and polled");
+    };
+    let now = chrono::Utc::now().to_rfc3339();
+    let mut staged = Engine::from_state(engine.state.clone());
+    let ticket = match staged.accept_ticket(
+        &trigger_id, title, Some(payload.repo), AdmissionStrength::Explicit, vec![],
+        target, Some("已接单，开始复现和验证。"), &now,
+    ) {
+        Ok(ticket) => ticket,
+        Err(error) => return reject(StatusCode::CONFLICT, &error),
+    };
+    staged.state.effects.retain(|effect| !matches!(&effect.kind,
+        crate::core::model::EffectKind::RunEval { thread_key, .. } if thread_key == &thread));
+    if app.store.save_engine_state(&staged.state, &now).is_err() {
+        return reject(StatusCode::INTERNAL_SERVER_ERROR, "Could not persist the issue ticket");
+    }
+    engine.state = staged.state;
+    (StatusCode::ACCEPTED, Json(serde_json::json!({"ok": true, "ticket_id": ticket, "waiting": true})))
 }
 
 async fn handle_worker_report(

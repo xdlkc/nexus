@@ -51,3 +51,29 @@ test('late catalog response cannot overwrite a newer harness selection', async (
   assert.equal(get('model').value, 'claude-sonnet-4-6');
   assert.equal(get('model-list').rows.length, 0);
 });
+test('agy loads official catalog from harnesses.agy and falls back to defaults', async () => {
+  const withAgy = setup(async () => ({
+    ok: true,
+    json: async () => ({
+      models: rows,
+      harnesses: {
+        agy: {
+          default_provider: 'google',
+          default_model: 'gemini-4-neon-high',
+          providers: { google: ['gemini-4-neon-high', 'gemini-4-carbon-high'] }
+        }
+      }
+    })
+  }));
+  withAgy.get('harness').value = 'agy';
+  await withAgy.update('harness');
+  assert.equal(withAgy.get('provider').value, 'google');
+  assert.equal(withAgy.get('model').value, 'gemini-4-neon-high');
+  assert.equal(withAgy.get('model-list').rows.length, 2);
+
+  const failedAgy = setup(async () => { throw Error('offline'); });
+  failedAgy.get('harness').value = 'agy';
+  await failedAgy.update('harness');
+  assert.equal(failedAgy.get('provider').value, 'google');
+  assert.equal(failedAgy.get('model').value, 'gemini-4-carbon-high');
+});

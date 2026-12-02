@@ -4,7 +4,7 @@ use crate::adapters::feishu::FeishuAdapterConfig;
 use crate::adapters::github::GithubAdapterConfig;
 use crate::adapters::im_channels::DingtalkAdapterConfig;
 use crate::core::gate::SourceAdmissionPolicy;
-use crate::core::model::{AcceptMode, AdmissionStrength, ProactiveRule};
+use crate::core::model::{AcceptMode, AdmissionStrength, ExecutionTarget, ProactiveRule};
 use crate::router::jev_http::HttpJevConfig;
 use crate::router::orchestrator::RouterLlmConfig;
 use serde::{Deserialize, Serialize};
@@ -82,6 +82,12 @@ pub struct NexusConfig {
 }
 
 impl NexusConfig {
+    pub fn github_issue_worker(&self) -> Option<&ExecutionTarget> {
+        self.proactive_rules.iter()
+            .find(|rule| rule.enabled && rule.id == "bug_repro_fix")
+            .and_then(|rule| rule.default_target.as_ref())
+    }
+
     pub fn default_with_state_dir(state_dir: PathBuf) -> Self {
         let worktree_root = state_dir.join("worktrees");
         Self {
@@ -180,7 +186,7 @@ impl NexusConfig {
     }
 }
 
-/// Probe result for a single external CLI tool (`lark-cli`, `gh`, `claude`, `codex`, `pi`, `opencode`, `gws`, `dws`).
+/// Probe result for a single external CLI tool (`lark-cli`, `gh`, `claude`, `codex`, `pi`, `opencode`, `agy`, `gws`, `dws`).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ToolProbe {
     pub binary: String,
@@ -204,6 +210,7 @@ pub fn probe_environment() -> Vec<ToolProbe> {
         ("claude", &["--version"][..]),
         ("codex", &["--version"][..]),
         ("opencode", &["--version"][..]),
+        ("agy", &["--version"][..]),
         ("gws", &["--version"][..]),
         ("dws", &["--version"][..]),
     ];

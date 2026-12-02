@@ -1,4 +1,4 @@
-//! Polymorphic Worker Harness drivers (`pi-native`, `pi-rpc`, `claude-code`, `codex`, `opencode`).
+//! Polymorphic Worker Harness drivers (`pi-native`, `pi-rpc`, `claude-code`, `codex`, `opencode`, `agy`).
 
 use crate::core::model::{ExecutionTarget, HarnessKind, ReportStatus, ThinkEffort};
 use crate::router::llm::{LlmClient, LlmCompletionRequest, LlmMessage, LlmToolSpec};
@@ -50,6 +50,29 @@ pub fn codex_reasoning_effort(effort: ThinkEffort) -> &'static str {
         ThinkEffort::High => "high",
         ThinkEffort::Xhigh => "xhigh",
     }
+}
+
+/// Maps `ThinkEffort` to Antigravity CLI's `--effort` flag when the model accepts standalone effort overrides.
+/// Returns `None` for fixed-budget Orchestrator models and effort-suffixed slugs (e.g. `gemini-4-carbon-high`),
+/// since `agy` rejects `--effort` with an error in both cases.
+pub fn agy_effort_flag(model: &str, effort: ThinkEffort) -> Option<&'static str> {
+    let normalized = model.trim().to_ascii_lowercase();
+    if normalized.contains("orchestrator") {
+        return None;
+    }
+    const EFFORT_SUFFIXES: [&str; 10] = [
+        "-low", "-medium", "-high", "-xhigh", "-max", "(low)", "(medium)", "(high)", "(xhigh)",
+        "(max)",
+    ];
+    if EFFORT_SUFFIXES.iter().any(|suffix| normalized.ends_with(suffix)) {
+        return None;
+    }
+    Some(match effort {
+        ThinkEffort::Off | ThinkEffort::Minimal | ThinkEffort::Low => "low",
+        ThinkEffort::Medium => "medium",
+        ThinkEffort::High => "high",
+        ThinkEffort::Xhigh => "xhigh",
+    })
 }
 
 /// Returns `true` if an environment variable key looks like a raw peripheral credential that must be scrubbed
@@ -169,7 +192,7 @@ pub struct CliHarnessSpec {
 }
 
 /// Builds the exact CLI invocation and stdin payload for any external CLI Harness
-/// (`pi-rpc`, `claude-code`, `codex`, `opencode`).
+/// (`pi-rpc`, `claude-code`, `codex`, `opencode`, `agy`).
 pub fn build_cli_harness_spec(ctx: &WorkerLaunchContext) -> CliHarnessSpec {
     let abs_state_dir =
         std::fs::canonicalize(&ctx.state_dir).unwrap_or_else(|_| ctx.state_dir.clone());
@@ -268,6 +291,32 @@ pub fn build_cli_harness_spec(ctx: &WorkerLaunchContext) -> CliHarnessSpec {
             stdin_lines: Vec::new(),
             env_overrides,
         },
+        HarnessKind::Agy => {
+            let mut args = vec![
+                "-p".to_owned(),
+                ctx.prompt.clone(),
+                "--output-format".to_owned(),
+                "stream-json".to_owned(),
+                "--mode".to_owned(),
+                "auto".to_owned(),
+                "--disable-slash-commands".to_owned(),
+            ];
+            let model = ctx.target.model.trim();
+            if !model.is_empty() {
+                args.push("--model".to_owned());
+                args.push(model.to_owned());
+            }
+            if let Some(effort) = agy_effort_flag(model, ctx.target.think_effort) {
+                args.push("--effort".to_owned());
+                args.push(effort.to_owned());
+            }
+            CliHarnessSpec {
+                program: "agy".to_owned(),
+                args,
+                stdin_lines: Vec::new(),
+                env_overrides,
+            }
+        }
         HarnessKind::PiNative => CliHarnessSpec {
             program: "nexus".to_owned(),
             args: vec!["worker".to_owned(), "pi-native".to_owned()],
@@ -919,7 +968,286 @@ pub async fn run_pi_native_worker<L: LlmClient>(
     })
 }
 
-/// Executes an external CLI Worker Harness (`pi-rpc`, `claude-code`, `codex`, `opencode`) inside `ctx.worktree_dir`.
+fn build_augmented_cli_path(base_path: &str) -> String {
+    let mut parts: Vec<String> = base_path
+        .split(':')
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned)
+        .collect();
+    let home = std::env::var("HOME").unwrap_or_default();
+    let mut extras = Vec::new();
+    if !home.is_empty() {
+        extras.push(format!("{home}/.local/bin"));
+        extras.push(format!("{home}/.cargo/bin"));
+    }
+    extras.push("/opt/homebrew/bin".to_owned());
+    extras.push("/usr/local/bin".to_owned());
+    for dir in extras {
+        if !parts.iter().any(|p| p == &dir) {
+            parts.push(dir);
+        }
+    }
+    parts.join(":")
+}
+
+fn resolve_cli_program(program: &str, search_path: &str) -> PathBuf {
+    if program.contains('/') {
+        return PathBuf::from(program);
+    }
+    for dir in search_path.split(':').filter(|s| !s.is_empty()) {
+        let candidate = Path::new(dir).join(program);
+        if candidate.is_file() {
+            return candidate;
+        }
+    }
+    PathBuf::from(program)
+}
+
+#[derive(Default)]
+struct CliStreamTracker {
+    pending_agent_thought: Option<String>,
+    agy_response_buf: String,
+    agy_terminal_status: Option<String>,
+    sent_progress_count: usize,
+}
+
+impl CliStreamTracker {
+    fn maybe_emit_progress(&mut self, ctx: &WorkerLaunchContext, thought: String) {
+        if self.sent_progress_count < 3
+            && let Some(tx) = &ctx.progress_tx
+        {
+            let note =
+                crate::core::recall::truncate_to_im_word_limit(&format!("💭 {thought}"), 85);
+            let _ = tx.send(note);
+            self.sent_progress_count += 1;
+        }
+    }
+
+    fn process_line(&mut self, line: &str, ctx: &WorkerLaunchContext, trace_seq: &mut usize) {
+        let Ok(val) = serde_json::from_str::<serde_json::Value>(line) else {
+            return;
+        };
+
+        // 1. Official Antigravity CLI (`agy --output-format stream-json`) NDJSON events
+        if let Some(agy_event) = val.get("event").and_then(|v| v.as_str()) {
+            match agy_event {
+                "step_update" => {
+                    let Some(step) = val.get("step_update") else {
+                        return;
+                    };
+                    let state = step.get("state").and_then(|v| v.as_str()).unwrap_or("");
+                    let step_type = step.get("step_type").and_then(|v| v.as_str()).unwrap_or("");
+                    if step_type == "agent_response" {
+                        if let Some(delta) = step.get("text_delta").and_then(|v| v.as_str()) {
+                            self.agy_response_buf.push_str(delta);
+                        }
+                        if state == "DONE" {
+                            let full = std::mem::take(&mut self.agy_response_buf);
+                            let trimmed = full.trim();
+                            if !trimmed.is_empty() {
+                                append_worker_trace_step(
+                                    &ctx.state_dir,
+                                    trace_seq,
+                                    &ctx.assignment_id,
+                                    &ctx.ticket_id,
+                                    "thinking",
+                                    "Agent 思考 / 输出消息 (agy agent_response)",
+                                    trimmed,
+                                );
+                                self.pending_agent_thought = Some(trimmed.to_owned());
+                            }
+                        }
+                    } else if step_type == "tool" {
+                        let tool_name = step
+                            .get("tool_name")
+                            .and_then(|v| v.as_str())
+                            .or_else(|| step.pointer("/tool_info/name").and_then(|v| v.as_str()))
+                            .unwrap_or("tool");
+                        if state == "ACTIVE" {
+                            let params = step
+                                .pointer("/tool_info/parameters")
+                                .and_then(|v| serde_json::to_string_pretty(v).ok())
+                                .unwrap_or_default();
+                            append_worker_trace_step(
+                                &ctx.state_dir,
+                                trace_seq,
+                                &ctx.assignment_id,
+                                &ctx.ticket_id,
+                                "tool_call",
+                                format!("调用工具: {tool_name}"),
+                                params,
+                            );
+                            if let Some(thought) = self.pending_agent_thought.take() {
+                                self.maybe_emit_progress(ctx, thought);
+                            }
+                        } else if state == "DONE" {
+                            let output = step
+                                .pointer("/tool_info/output")
+                                .and_then(|v| v.as_str())
+                                .map(str::to_owned)
+                                .or_else(|| {
+                                    step.pointer("/tool_info/error/message")
+                                        .and_then(|v| v.as_str())
+                                        .map(|e| format!("error: {e}"))
+                                })
+                                .or_else(|| {
+                                    step.get("tool_info")
+                                        .and_then(|v| serde_json::to_string_pretty(v).ok())
+                                })
+                                .unwrap_or_default();
+                            append_worker_trace_step(
+                                &ctx.state_dir,
+                                trace_seq,
+                                &ctx.assignment_id,
+                                &ctx.ticket_id,
+                                "tool_result",
+                                format!("工具完成: {tool_name}"),
+                                if output.trim().is_empty() {
+                                    "(无输出)".to_owned()
+                                } else {
+                                    output.chars().take(4_000).collect()
+                                },
+                            );
+                        }
+                    }
+                }
+                "result" => {
+                    if let Some(res) = val.get("result") {
+                        self.agy_terminal_status = res
+                            .get("status")
+                            .and_then(|v| v.as_str())
+                            .map(str::to_owned);
+                        if let Some(usage) = res.get("usage") {
+                            append_worker_trace_step(
+                                &ctx.state_dir,
+                                trace_seq,
+                                &ctx.assignment_id,
+                                &ctx.ticket_id,
+                                "usage",
+                                "轮次完成 & Token 用量统计",
+                                serde_json::to_string_pretty(usage).unwrap_or_default(),
+                            );
+                        }
+                    }
+                }
+                _ => {}
+            }
+            return;
+        }
+
+        // 2. Codex / generic CLI JSONL events
+        let ev_type = val.get("type").and_then(|v| v.as_str()).unwrap_or("");
+        if ev_type == "item.completed" {
+            let item_type = val
+                .pointer("/item/type")
+                .and_then(|v| v.as_str())
+                .unwrap_or("");
+            let item_text = val
+                .pointer("/item/text")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .trim();
+            if item_type == "agent_message" && !item_text.is_empty() {
+                append_worker_trace_step(
+                    &ctx.state_dir,
+                    trace_seq,
+                    &ctx.assignment_id,
+                    &ctx.ticket_id,
+                    "thinking",
+                    "Agent 思考 / 输出消息 (agent_message)",
+                    item_text,
+                );
+                self.pending_agent_thought = Some(item_text.to_owned());
+            } else if item_type == "reasoning" && !item_text.is_empty() {
+                append_worker_trace_step(
+                    &ctx.state_dir,
+                    trace_seq,
+                    &ctx.assignment_id,
+                    &ctx.ticket_id,
+                    "thinking",
+                    "模型推理链 (reasoning)",
+                    item_text,
+                );
+                self.maybe_emit_progress(ctx, item_text.to_owned());
+            } else if item_type == "command_execution" {
+                let cmd_str = val
+                    .pointer("/item/command")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("");
+                let exit_code = val
+                    .pointer("/item/exit_code")
+                    .and_then(|v| v.as_i64())
+                    .unwrap_or(0);
+                let agg_out = val
+                    .pointer("/item/aggregated_output")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("");
+                append_worker_trace_step(
+                    &ctx.state_dir,
+                    trace_seq,
+                    &ctx.assignment_id,
+                    &ctx.ticket_id,
+                    "tool_result",
+                    format!("命令执行完成 (exit={exit_code}): {cmd_str}"),
+                    if agg_out.trim().is_empty() {
+                        "(无输出)".to_owned()
+                    } else {
+                        agg_out.chars().take(4_000).collect()
+                    },
+                );
+            } else if item_type == "file_change" {
+                append_worker_trace_step(
+                    &ctx.state_dir,
+                    trace_seq,
+                    &ctx.assignment_id,
+                    &ctx.ticket_id,
+                    "tool_result",
+                    "文件变更 (file_change)",
+                    serde_json::to_string_pretty(&val["item"]).unwrap_or_default(),
+                );
+            }
+        } else if ev_type == "item.started" {
+            let item_type = val
+                .pointer("/item/type")
+                .and_then(|v| v.as_str())
+                .unwrap_or("");
+            if item_type == "command_execution" {
+                let cmd_str = val
+                    .pointer("/item/command")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("");
+                append_worker_trace_step(
+                    &ctx.state_dir,
+                    trace_seq,
+                    &ctx.assignment_id,
+                    &ctx.ticket_id,
+                    "tool_call",
+                    format!("开始执行命令: {cmd_str}"),
+                    cmd_str,
+                );
+            }
+            // An `agent_message` followed by `item.started` (e.g. `command_execution`) is an intermediate
+            // thinking update before running a tool—stream it immediately to Feishu!
+            if let Some(thought) = self.pending_agent_thought.take() {
+                self.maybe_emit_progress(ctx, thought);
+            }
+        } else if ev_type == "turn.completed"
+            && let Some(usage) = val.get("usage")
+        {
+            append_worker_trace_step(
+                &ctx.state_dir,
+                trace_seq,
+                &ctx.assignment_id,
+                &ctx.ticket_id,
+                "usage",
+                "轮次完成 & Token 用量统计",
+                serde_json::to_string_pretty(usage).unwrap_or_default(),
+            );
+        }
+    }
+}
+
+/// Executes an external CLI Worker Harness (`pi-rpc`, `claude-code`, `codex`, `opencode`, `agy`) inside `ctx.worktree_dir`.
 pub async fn run_cli_harness_worker(
     ctx: &WorkerLaunchContext,
 ) -> anyhow::Result<WorkerExecutionResult> {
@@ -931,7 +1259,15 @@ pub async fn run_cli_harness_worker(
         Stdio::piped()
     };
 
-    let mut cmd = Command::new(&spec.program);
+    let search_path = build_augmented_cli_path(
+        spec.env_overrides
+            .get("PATH")
+            .map(String::as_str)
+            .unwrap_or(""),
+    );
+    let resolved_program = resolve_cli_program(&spec.program, &search_path);
+
+    let mut cmd = Command::new(&resolved_program);
     cmd.args(&spec.args)
         .current_dir(&ctx.worktree_dir)
         .stdin(stdin_cfg)
@@ -946,6 +1282,7 @@ pub async fn run_cli_harness_worker(
     for (k, v) in &spec.env_overrides {
         cmd.env(k, v);
     }
+    cmd.env("PATH", &search_path);
 
     let mut child = cmd.spawn()?;
     if let Some(mut stdin) = child.stdin.take() {
@@ -971,8 +1308,7 @@ pub async fn run_cli_harness_worker(
 
     let mut stdout_buf = String::new();
     let mut reader = BufReader::new(stdout_pipe).lines();
-    let mut pending_agent_thought: Option<String> = None;
-    let mut sent_progress_count = 0usize;
+    let mut tracker = CliStreamTracker::default();
     let mut trace_seq = 0usize;
 
     append_worker_trace_step(
@@ -1001,144 +1337,21 @@ pub async fn run_cli_harness_worker(
     while let Ok(Some(line)) = reader.next_line().await {
         stdout_buf.push_str(&line);
         stdout_buf.push('\n');
-
-        if let Ok(val) = serde_json::from_str::<serde_json::Value>(&line) {
-            let ev_type = val.get("type").and_then(|v| v.as_str()).unwrap_or("");
-            if ev_type == "item.completed" {
-                let item_type = val
-                    .pointer("/item/type")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("");
-                let item_text = val
-                    .pointer("/item/text")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("")
-                    .trim();
-                if item_type == "agent_message" && !item_text.is_empty() {
-                    append_worker_trace_step(
-                        &ctx.state_dir,
-                        &mut trace_seq,
-                        &ctx.assignment_id,
-                        &ctx.ticket_id,
-                        "thinking",
-                        "Agent 思考 / 输出消息 (agent_message)",
-                        item_text,
-                    );
-                    pending_agent_thought = Some(item_text.to_owned());
-                } else if item_type == "reasoning" && !item_text.is_empty() {
-                    append_worker_trace_step(
-                        &ctx.state_dir,
-                        &mut trace_seq,
-                        &ctx.assignment_id,
-                        &ctx.ticket_id,
-                        "thinking",
-                        "模型推理链 (reasoning)",
-                        item_text,
-                    );
-                    if sent_progress_count < 3
-                        && let Some(tx) = &ctx.progress_tx
-                    {
-                        let note = crate::core::recall::truncate_to_im_word_limit(
-                            &format!("💭 {item_text}"),
-                            85,
-                        );
-                        let _ = tx.send(note);
-                        sent_progress_count += 1;
-                    }
-                } else if item_type == "command_execution" {
-                    let cmd_str = val
-                        .pointer("/item/command")
-                        .and_then(|v| v.as_str())
-                        .unwrap_or("");
-                    let exit_code = val
-                        .pointer("/item/exit_code")
-                        .and_then(|v| v.as_i64())
-                        .unwrap_or(0);
-                    let agg_out = val
-                        .pointer("/item/aggregated_output")
-                        .and_then(|v| v.as_str())
-                        .unwrap_or("");
-                    append_worker_trace_step(
-                        &ctx.state_dir,
-                        &mut trace_seq,
-                        &ctx.assignment_id,
-                        &ctx.ticket_id,
-                        "tool_result",
-                        format!("命令执行完成 (exit={exit_code}): {cmd_str}"),
-                        if agg_out.trim().is_empty() {
-                            "(无输出)".to_owned()
-                        } else {
-                            agg_out.chars().take(4_000).collect()
-                        },
-                    );
-                } else if item_type == "file_change" {
-                    append_worker_trace_step(
-                        &ctx.state_dir,
-                        &mut trace_seq,
-                        &ctx.assignment_id,
-                        &ctx.ticket_id,
-                        "tool_result",
-                        "文件变更 (file_change)",
-                        serde_json::to_string_pretty(&val["item"]).unwrap_or_default(),
-                    );
-                }
-            } else if ev_type == "item.started" {
-                let item_type = val
-                    .pointer("/item/type")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("");
-                if item_type == "command_execution" {
-                    let cmd_str = val
-                        .pointer("/item/command")
-                        .and_then(|v| v.as_str())
-                        .unwrap_or("");
-                    append_worker_trace_step(
-                        &ctx.state_dir,
-                        &mut trace_seq,
-                        &ctx.assignment_id,
-                        &ctx.ticket_id,
-                        "tool_call",
-                        format!("开始执行命令: {cmd_str}"),
-                        cmd_str,
-                    );
-                }
-                // An `agent_message` followed by `item.started` (e.g. `command_execution`) is an intermediate
-                // thinking update before running a tool—stream it immediately to Feishu!
-                if let Some(thought) = pending_agent_thought.take()
-                    && sent_progress_count < 3
-                    && let Some(tx) = &ctx.progress_tx
-                {
-                    let note = crate::core::recall::truncate_to_im_word_limit(
-                        &format!("💭 {thought}"),
-                        85,
-                    );
-                    let _ = tx.send(note);
-                    sent_progress_count += 1;
-                }
-            } else if ev_type == "turn.completed"
-                && let Some(usage) = val.get("usage")
-            {
-                append_worker_trace_step(
-                    &ctx.state_dir,
-                    &mut trace_seq,
-                    &ctx.assignment_id,
-                    &ctx.ticket_id,
-                    "usage",
-                    "轮次完成 & Token 用量统计",
-                    serde_json::to_string_pretty(usage).unwrap_or_default(),
-                );
-            }
-        }
+        tracker.process_line(&line, ctx, &mut trace_seq);
     }
 
     let exit_status = child.wait().await?;
     let stderr = stderr_handle.await.unwrap_or_default().trim().to_owned();
     let stdout = stdout_buf.trim().to_owned();
 
-    let status = if exit_status.success() {
-        ReportStatus::Ready
-    } else {
+    let status = if !exit_status.success() {
         ReportStatus::Failed
+    } else {
+        match tracker.agy_terminal_status.as_deref() {
+            Some("WAITING") => ReportStatus::Waiting,
+            Some("ERROR" | "CANCELED" | "INTERRUPTED" | "INVALID") => ReportStatus::Failed,
+            _ => ReportStatus::Ready,
+        }
     };
 
     let summary = extract_summary_from_jsonl_or_text(&stdout, &stderr);
@@ -1148,7 +1361,11 @@ pub async fn run_cli_harness_worker(
         &mut trace_seq,
         &ctx.assignment_id,
         &ctx.ticket_id,
-        if exit_status.success() { "finish" } else { "error" },
+        if status == ReportStatus::Failed {
+            "error"
+        } else {
+            "finish"
+        },
         format!(
             "Worker 执行结束 (status={:?}, code={:?})",
             status,
@@ -1213,20 +1430,20 @@ fn extract_summary_from_jsonl_or_text(stdout: &str, stderr: &str) -> String {
 fn extract_raw_summary_from_jsonl_or_text(stdout: &str, stderr: &str) -> String {
     for line in stdout.lines().rev() {
         if let Ok(val) = serde_json::from_str::<serde_json::Value>(line) {
-            if let Some(text) = val.pointer("/item/text").and_then(|v| v.as_str())
-                && !text.trim().is_empty()
-            {
-                return text.trim().chars().take(300).collect();
-            }
-            if let Some(res) = val.get("result").and_then(|v| v.as_str())
-                && !res.trim().is_empty()
-            {
-                return res.trim().chars().take(300).collect();
-            }
-            if let Some(msg) = val.get("message").and_then(|v| v.as_str())
-                && !msg.trim().is_empty()
-            {
-                return msg.trim().chars().take(300).collect();
+            for candidate in [
+                val.pointer("/result/response").and_then(|v| v.as_str()),
+                val.pointer("/result/error").and_then(|v| v.as_str()),
+                val.get("response").and_then(|v| v.as_str()),
+                val.get("error").and_then(|v| v.as_str()),
+                val.pointer("/item/text").and_then(|v| v.as_str()),
+                val.get("result").and_then(|v| v.as_str()),
+                val.get("message").and_then(|v| v.as_str()),
+            ] {
+                if let Some(text) = candidate
+                    && !text.trim().is_empty()
+                {
+                    return text.trim().chars().take(300).collect();
+                }
             }
         }
     }

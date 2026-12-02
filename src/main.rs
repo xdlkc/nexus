@@ -13,6 +13,7 @@ use nexus::router::jev_http::{HeuristicJevClassifier, HttpJevClient};
 use nexus::router::llm::HttpLlmClient;
 use nexus::runtime::NexusRuntime;
 use std::path::PathBuf;
+use nexus::sop::{Github, GithubExecutor, Goal, Input as SopInput, Node, Permissions, RepositoryFeatures};
 use std::sync::{Arc, Mutex};
 
 #[derive(Parser, Debug)]
@@ -28,7 +29,7 @@ struct Cli {
 
 #[derive(Subcommand, Debug)]
 enum Commands {
-    /// Probe installed CLI tools (`lark-cli`, `gh`, `claude`, `codex`, `pi`, `opencode`),
+    /// Probe installed CLI tools (`lark-cli`, `gh`, `claude`, `codex`, `pi`, `opencode`, `agy`),
     /// provision `<state_dir>/worker-bin` shims, and write `config.json`.
     Setup {
         #[arg(long, default_value = ".nexus")]
@@ -58,6 +59,102 @@ enum Commands {
         #[command(subcommand)]
         action: WorkerCommands,
     },
+    /// Match a Nexus-managed SOP and execute only the selected nodes.
+    Sop {
+        #[command(subcommand)]
+        action: SopCommands,
+    },
+}
+
+#[derive(clap::Args, Debug)]
+struct SopSelection {
+    #[arg(long)]
+    repo: String,
+    #[arg(long, value_enum)]
+    goal: Goal,
+    #[arg(long, value_enum)]
+    from: Option<Node>,
+    #[arg(long, value_enum)]
+    to: Option<Node>,
+    #[arg(long, default_value = ".nexus")]
+    state_dir: PathBuf,
+}
+
+#[derive(Subcommand, Debug)]
+enum SopCommands {
+    /// Show the matched workflow and selected inclusive range without making changes.
+    Plan {
+        #[command(flatten)]
+        selection: SopSelection,
+    },
+    /// Execute the selected range; stops if a node is blocked or waiting.
+    Run {
+        #[command(flatten)]
+        selection: SopSelection,
+        #[arg(long)]
+        issue: Option<u64>,
+        #[arg(long)]
+        pr: Option<u64>,
+        #[arg(long)]
+        tag: Option<String>,
+        /// Authorize creating the specified tag when push-tag is selected.
+        #[arg(long)]
+        allow_tag: bool,
+        /// Authorize publishing the specified release when publish is selected.
+        #[arg(long)]
+        allow_publish: bool,
+    },
+}
+
+async fn run_sop(action: SopCommands) -> anyhow::Result<()> {
+    let (selection, input, permissions) = match action {
+        SopCommands::Plan { selection } => (selection, None, Permissions::default()),
+        SopCommands::Run {
+            selection, issue, pr, tag, allow_tag, allow_publish,
+        } => (
+            selection,
+            Some(SopInput { issue, pr, tag }),
+            Permissions { tag: allow_tag, publish: allow_publish },
+        ),
+    };
+    let cfg = NexusConfig::load_or_default(&selection.state_dir)?;
+    let github = Github::new(cfg.github.gh_bin, selection.repo.clone())?;
+    let features = match selection.goal {
+        Goal::Issue => RepositoryFeatures::default(),
+        Goal::Release => github.features().await?,
+    };
+    let plan = nexus::sop::plan(selection.goal, &features, selection.from, selection.to)?;
+    let Some(input) = input else {
+        println!("{}", serde_json::to_string_pretty(&plan)?);
+        return Ok(());
+    };
+    permissions.check(&plan)?;
+    if selection.goal == Goal::Release {
+        anyhow::ensure!(input.pr.is_some_and(|number| number > 0) && input.tag.is_some(),
+            "a release run requires --pr NUMBER and --tag vMAJOR.MINOR.PATCH");
+    }
+    let audit_root = cfg.state_dir.join("sop-runs");
+    std::fs::create_dir_all(&audit_root)?;
+    let run_id = format!("{}-{}", chrono::Utc::now().timestamp_micros(), std::process::id());
+    let audit_path = audit_root.join(format!("{run_id}.jsonl"));
+    let mut audit = std::fs::OpenOptions::new().write(true).create_new(true).open(&audit_path)?;
+    use std::io::Write;
+    let start = serde_json::json!({
+        "run": run_id, "repo": selection.repo, "plan": plan,
+        "issue": input.issue, "pr": input.pr, "tag": input.tag, "at": chrono::Utc::now().to_rfc3339()
+    });
+    let append = |audit: &mut std::fs::File, entry: &serde_json::Value| -> anyhow::Result<()> {
+        let line = serde_json::to_string(entry)?;
+        writeln!(audit, "{line}")?;
+        audit.sync_data()?;
+        println!("{line}");
+        Ok(())
+    };
+    append(&mut audit, &start)?;
+    let mut executor = GithubExecutor::new(github, input, format!("http://{}", cfg.http_addr), audit_path);
+    nexus::sop::run(&plan, permissions, &mut executor, |event| {
+        append(&mut audit, &serde_json::to_value(event)?)
+    }).await
 }
 
 #[derive(Subcommand, Debug)]
@@ -140,6 +237,7 @@ async fn main() -> anyhow::Result<()> {
     let cli = Cli::parse();
 
     match cli.command {
+        Commands::Sop { action } => run_sop(action).await?,
         Commands::Setup {
             state_dir,
             feishu_chat,

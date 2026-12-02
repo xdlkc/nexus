@@ -1,8 +1,9 @@
-//! Read the installed model catalogs per Harness (`codex`, `claude-code`, `pi-rpc`, `pi-native`, `opencode`)
+//! Read the installed model catalogs per Harness (`codex`, `claude-code`, `pi-rpc`, `pi-native`, `opencode`, `agy`)
 //! without exposing credentials.
 use serde::Serialize;
 use std::collections::{BTreeMap, BTreeSet};
-use std::time::Duration;
+use std::sync::OnceLock;
+use std::time::{Duration, Instant};
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize)]
 pub struct CatalogModel {
@@ -201,7 +202,65 @@ fn build_pi_provider_catalog(
     (by_provider, default_provider, default_model, default_think)
 }
 
-/// Probes all 5 Harnesses (`codex`, `claude-code`, `pi-rpc`, `pi-native`, `opencode`) from host CLI configs.
+/// Parses `agy models` output (`<slug>  <Human Label>`) into deduplicated `(slug, label)` pairs.
+pub fn parse_agy_models(output: &str) -> Vec<(String, String)> {
+    let mut rows = Vec::new();
+    let mut seen = BTreeSet::new();
+    for raw_line in output.lines() {
+        let clean = raw_line.rsplit('\r').next().unwrap_or(raw_line).trim();
+        if clean.is_empty() {
+            continue;
+        }
+        let Some(slug) = clean.split_whitespace().next() else {
+            continue;
+        };
+        let label = clean[slug.len()..].trim();
+        let valid_slug = slug.contains('-')
+            && slug.chars().next().is_some_and(|c| c.is_ascii_lowercase() || c.is_ascii_digit())
+            && slug
+                .chars()
+                .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, '-' | '_' | '.' | '/'));
+        if valid_slug && !label.is_empty() && seen.insert(slug.to_owned()) {
+            rows.push((slug.to_owned(), label.to_owned()));
+        }
+    }
+    rows
+}
+
+type AgyModelsCacheEntry = (Instant, Vec<(String, String)>);
+
+static AGY_MODELS_CACHE: OnceLock<tokio::sync::Mutex<Option<AgyModelsCacheEntry>>> =
+    OnceLock::new();
+
+async fn load_agy_models(path_env: &str) -> Vec<(String, String)> {
+    let cache = AGY_MODELS_CACHE.get_or_init(|| tokio::sync::Mutex::new(None));
+    let mut guard = cache.lock().await;
+    if let Some((fetched_at, cached)) = guard.as_ref()
+        && fetched_at.elapsed() < Duration::from_secs(60)
+    {
+        return cached.clone();
+    }
+
+    let mut cmd = tokio::process::Command::new("agy");
+    cmd.arg("models")
+        .env("PATH", path_env)
+        .env("NO_COLOR", "1")
+        .env("TERM", "dumb")
+        .stdin(std::process::Stdio::null())
+        .kill_on_drop(true);
+    if let Ok(Ok(out)) = tokio::time::timeout(Duration::from_secs(10), cmd.output()).await
+        && out.status.success()
+    {
+        let parsed = parse_agy_models(&String::from_utf8_lossy(&out.stdout));
+        if !parsed.is_empty() {
+            *guard = Some((Instant::now(), parsed.clone()));
+            return parsed;
+        }
+    }
+    Vec::new()
+}
+
+/// Probes all 6 Harnesses (`codex`, `claude-code`, `pi-rpc`, `pi-native`, `opencode`, `agy`) from host CLI configs.
 pub async fn load_all_harness_catalogs() -> (Vec<CatalogModel>, BTreeMap<String, HarnessCatalog>) {
     let home = std::env::var("HOME").unwrap_or_default();
     let cur_path = std::env::var("PATH").unwrap_or_default();
@@ -403,7 +462,7 @@ pub async fn load_all_harness_catalogs() -> (Vec<CatalogModel>, BTreeMap<String,
     let mut oc_cmd = tokio::process::Command::new("opencode");
     oc_cmd
         .arg("models")
-        .env("PATH", path_env)
+        .env("PATH", &path_env)
         .stdin(std::process::Stdio::null())
         .kill_on_drop(true);
     if let Ok(Ok(out)) = tokio::time::timeout(Duration::from_secs(5), oc_cmd.output()).await
@@ -450,12 +509,64 @@ pub async fn load_all_harness_catalogs() -> (Vec<CatalogModel>, BTreeMap<String,
         providers: opencode_providers,
     };
 
+    // 6. Google Antigravity CLI (`agy models` with 60s TTL cache + `~/.gemini/antigravity-cli/settings.json` model preference)
+    let agy_rows = load_agy_models(&path_env).await;
+    let configured_agy_model =
+        std::fs::read_to_string(format!("{home}/.gemini/antigravity-cli/settings.json"))
+            .ok()
+            .and_then(|raw| serde_json::from_str::<serde_json::Value>(&raw).ok())
+            .and_then(|val| {
+                val.get("model")
+                    .and_then(|v| v.as_str())
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_owned)
+            });
+    let mut agy_models: Vec<String> = agy_rows.iter().map(|(slug, _)| slug.clone()).collect();
+    if agy_models.is_empty() {
+        agy_models = vec![
+            "gemini-4-carbon-high".to_owned(),
+            "gemini-4-neon-high".to_owned(),
+            "gemini-4-hydrogen-high".to_owned(),
+            "gemini-pro-orchestrator".to_owned(),
+        ];
+    }
+    let agy_default_model = configured_agy_model
+        .as_deref()
+        .and_then(|pref| {
+            agy_rows
+                .iter()
+                .find(|(slug, label)| {
+                    slug.eq_ignore_ascii_case(pref) || label.eq_ignore_ascii_case(pref)
+                })
+                .map(|(slug, _)| slug.clone())
+        })
+        .unwrap_or_else(|| {
+            agy_models
+                .first()
+                .cloned()
+                .unwrap_or_else(|| "gemini-4-carbon-high".to_owned())
+        });
+    let agy_catalog = HarnessCatalog {
+        default_provider: "google".to_owned(),
+        default_model: agy_default_model,
+        default_think_effort: "high".to_owned(),
+        think_efforts: vec![
+            "low".to_owned(),
+            "medium".to_owned(),
+            "high".to_owned(),
+            "xhigh".to_owned(),
+        ],
+        providers: BTreeMap::from([("google".to_owned(), agy_models)]),
+    };
+
     let harnesses = BTreeMap::from([
         ("codex".to_owned(), codex_catalog),
         ("claude-code".to_owned(), claude_catalog),
         ("pi-rpc".to_owned(), pi_rpc_catalog),
         ("pi-native".to_owned(), pi_native_catalog),
         ("opencode".to_owned(), opencode_catalog),
+        ("agy".to_owned(), agy_catalog),
     ]);
 
     (all_catalog_rows.into_iter().collect(), harnesses)
@@ -472,5 +583,33 @@ mod tests {
         assert_eq!(rows.len(), 2);
         assert_eq!(rows[1].model, "vendor/model");
         assert!(parse_pi_models("No models available").is_empty());
+    }
+
+    #[test]
+    fn parses_agy_models_strips_spinner_and_deduplicates() {
+        let output = "\r⠋ Fetching available models...\r⠙ Fetching available models...\rgemini-4-neon-high             Gemini 4 Neon (High)\n\
+                      gemini-4-carbon-high           Gemini 4 Carbon (High)\n\
+                      gemini-pro-orchestrator        Orchestrator (Carbon)\n\
+                      gemini-4-neon-high             Gemini 4 Neon (High)\n\
+                      Warning: cached list\n\
+                      No models available\n";
+        let rows = parse_agy_models(output);
+        assert_eq!(
+            rows,
+            vec![
+                (
+                    "gemini-4-neon-high".to_owned(),
+                    "Gemini 4 Neon (High)".to_owned()
+                ),
+                (
+                    "gemini-4-carbon-high".to_owned(),
+                    "Gemini 4 Carbon (High)".to_owned()
+                ),
+                (
+                    "gemini-pro-orchestrator".to_owned(),
+                    "Orchestrator (Carbon)".to_owned()
+                ),
+            ]
+        );
     }
 }

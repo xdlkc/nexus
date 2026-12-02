@@ -654,6 +654,7 @@
                 <option value="pi-native">pi-native (内置原生 ReAct)</option>
                 <option value="pi-rpc">pi-rpc (Pi Agent RPC)</option>
                 <option value="opencode">opencode (OpenCode CLI)</option>
+                <option value="agy">agy (Google Antigravity CLI)</option>
               </select>
             </div>
             <div class="form-group">
@@ -783,6 +784,7 @@
           <option value="pi-native">pi-native</option>
           <option value="pi-rpc">pi-rpc</option>
           <option value="opencode">opencode</option>
+          <option value="agy">agy</option>
         </select>
       </div>
       <div class="form-group">
@@ -853,7 +855,18 @@
       providerList.replaceChildren();
       modelList.replaceChildren();
       status.textContent = '';
-      if (!['pi-native', 'pi-rpc'].includes(harness)) {
+      const fill = (list, values) => list.replaceChildren(...values.map(value => {
+        const option = document.createElement('option'); option.value = value; return option;
+      }));
+      const loadWorkerModelsPayload = () => {
+        if (!piCatalogPromise) piCatalogPromise = fetch('/api/worker/models').then(async res => {
+          const data = await res.json();
+          if (!res.ok) throw new Error(data.error || '读取失败');
+          return data;
+        }).catch(error => { piCatalogPromise = null; throw error; });
+        return piCatalogPromise;
+      };
+      if (!['pi-native', 'pi-rpc', 'agy'].includes(harness)) {
         if (reset === 'harness') {
           const defaults = { codex: ['openai', 'gpt-6-astra'], 'claude-code': ['anthropic', 'claude-sonnet-4-6'], opencode: ['anthropic', 'claude-sonnet-4-6'] };
           [provider.value, model.value] = defaults[harness] || ['', ''];
@@ -863,21 +876,45 @@
       }
       const previousProvider = provider.value;
       const previousModel = model.value;
+      if (harness === 'agy') {
+        if (reset === 'harness') {
+          provider.value = 'google';
+          model.value = 'gemini-4-carbon-high';
+          if (prefix === 'cfg-default') configDirty = true;
+        }
+        status.textContent = '正在读取 agy 模型目录…';
+        try {
+          const data = await loadWorkerModelsPayload();
+          if (catalogVersions[prefix] !== version) return;
+          const agyCat = data && data.harnesses && data.harnesses.agy;
+          if (agyCat && agyCat.providers) {
+            const providers = Object.keys(agyCat.providers);
+            fill(providerList, providers);
+            if (reset === 'harness') provider.value = agyCat.default_provider || providers[0] || 'google';
+            const models = agyCat.providers[provider.value] || agyCat.providers[agyCat.default_provider] || [];
+            fill(modelList, models);
+            if (reset && model.value === 'gemini-4-carbon-high' && agyCat.default_model) {
+              model.value = agyCat.default_model;
+            } else if (reset && !models.includes(model.value) && models[0]) {
+              model.value = models[0];
+            }
+            status.textContent = '来自本机 agy models 官方目录；可输入自定义值。';
+          } else {
+            status.textContent = '使用 agy 默认模型目录；可手动输入 Model。';
+          }
+        } catch (error) {
+          if (catalogVersions[prefix] === version) status.textContent = error.message + '；已回退默认 agy 模型。';
+        }
+        return;
+      }
       status.textContent = '正在读取 Pi 模型目录…';
       try {
-        if (!piCatalogPromise) piCatalogPromise = fetch('/api/worker/models').then(async res => {
-          const data = await res.json();
-          if (!res.ok) throw new Error(data.error || '读取失败');
-          return data.models;
-        }).catch(error => { piCatalogPromise = null; throw error; });
-        let rows = await piCatalogPromise;
+        const data = await loadWorkerModelsPayload();
         if (catalogVersions[prefix] !== version) return;
+        let rows = Array.isArray(data) ? data : (data.models || []);
         // Native HTTP transport currently supports these two providers only.
         if (harness === 'pi-native') rows = rows.filter(row => ['anthropic', 'openai'].includes(row.provider));
         const providers = [...new Set(rows.map(row => row.provider))];
-        const fill = (list, values) => list.replaceChildren(...values.map(value => {
-          const option = document.createElement('option'); option.value = value; return option;
-        }));
         fill(providerList, providers);
         // Only an explicit harness change replaces the provider. Typing custom IDs remains possible.
         if (reset === 'harness' && provider.value === previousProvider && !providers.includes(provider.value)) provider.value = providers[0] || '';

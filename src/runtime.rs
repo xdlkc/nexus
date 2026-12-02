@@ -9,7 +9,9 @@ use crate::config::NexusConfig;
 use crate::core::engine::Engine;
 use crate::core::gate::evaluate_gate_strength;
 use crate::core::model::{AssignmentStatus, EffectKind, HarnessKind, ReportStatus};
-use crate::infra::effects::{mark_outbox_sent, pop_next_effect, record_effect_failure};
+use crate::infra::effects::{
+    mark_outbox_sent, pop_next_effect_at, record_effect_failure, retry_github_issue_eval,
+};
 use crate::infra::shims::provision_agent_workspace_from_config;
 use crate::infra::store::SqliteStore;
 use crate::router::jev::JevClassifier;
@@ -264,11 +266,28 @@ where
         summary: &mut RuntimeTickSummary,
         now: &str,
     ) -> anyhow::Result<()> {
+        let now_ms = chrono::DateTime::parse_from_rfc3339(now)
+            .map(|time| time.timestamp_millis())
+            .unwrap_or_else(|_| chrono::Utc::now().timestamp_millis());
+        {
+            let (watched_repos, issue_worker) = {
+                let cfg = self.config.lock().unwrap();
+                (cfg.github.repos.clone(), cfg.github_issue_worker().cloned())
+            };
+            let mut engine = self.engine.lock().unwrap();
+            let restored_eval = engine.recover_queued_github_issues(&watched_repos, now);
+            let restored_worker = issue_worker.is_some_and(|target| {
+                engine.recover_github_issue_model_failures(&watched_repos, &target, now)
+            });
+            if restored_eval || restored_worker {
+                self.store.save_engine_state(&engine.state, now)?;
+            }
+        }
         // Guard against unbounded cascades within a single tick
         for _ in 0..32 {
             let next_eff = {
                 let mut eng = self.engine.lock().unwrap();
-                pop_next_effect(&mut eng)
+                pop_next_effect_at(&mut eng, now_ms)
             };
             let Some(eff) = next_eff else {
                 break;
@@ -280,9 +299,13 @@ where
                         let cfg = self.config.lock().unwrap();
                         (cfg.proactive_rules.clone(), cfg.router_llm.clone())
                     };
-                    let mut local_eng = {
+                    let (mut local_eng, queued_at_start, seq_at_start) = {
                         let eng = self.engine.lock().unwrap();
-                        Engine::from_state(eng.state.clone())
+                        (
+                            Engine::from_state(eng.state.clone()),
+                            eng.state.threads.get(thread_key).map(|thread| thread.queued_trigger_ids.clone()),
+                            eng.state.next_seq,
+                        )
                     };
                     let res = evaluate_thread_batch(
                         &mut local_eng,
@@ -295,6 +318,16 @@ where
                     )
                     .await;
                     let mut eng = self.engine.lock().unwrap();
+                    let queued_now = eng.state.threads.get(thread_key).map(|thread| &thread.queued_trigger_ids);
+                    if queued_now != queued_at_start.as_ref() || eng.state.next_seq != seq_at_start {
+                        if queued_now.is_some_and(|queued| !queued.is_empty())
+                            && !eng.state.effects.iter().any(|existing| existing.key == eff.key)
+                        {
+                            eng.state.effects.push(eff);
+                            self.store.save_engine_state(&eng.state, now)?;
+                        }
+                        continue;
+                    }
                     eng.state = local_eng.state;
                     match res {
                         Ok(_) => {
@@ -302,7 +335,11 @@ where
                             self.store.save_engine_state(&eng.state, now)?;
                         }
                         Err(e) => {
-                            record_effect_failure(&mut eng, eff, e.to_string());
+                            if thread_key.starts_with("github:issue:") {
+                                retry_github_issue_eval(&mut eng, eff, e.to_string(), now_ms);
+                            } else {
+                                record_effect_failure(&mut eng, eff, e.to_string());
+                            }
                             self.store.save_engine_state(&eng.state, now)?;
                         }
                     }
@@ -338,10 +375,24 @@ where
                     let launch_prep = {
                         let mut eng = self.engine.lock().unwrap();
                         let cfg = self.config.lock().unwrap();
-                        if let Some(t_mut) = eng.state.tickets.get_mut(ticket_id)
-                            && t_mut.repo.is_none()
-                        {
-                            t_mut.repo = infer_ticket_repo(t_mut, &cfg);
+                        let use_preferred_issue_worker = eng.state.accept_mode == Some(crate::core::model::AcceptMode::Auto)
+                            && eng.state.tickets.get(ticket_id)
+                                .and_then(|ticket| eng.state.triggers.get(&ticket.origin_trigger_id))
+                                .is_some_and(|trigger| trigger.inline_target.is_none());
+                        if let Some(ticket) = eng.state.tickets.get_mut(ticket_id) {
+                            if let Some((repo, _)) = ticket.github_issue() {
+                                ticket.repo = Some(repo.to_owned());
+                                if use_preferred_issue_worker && ticket.assignments.len() == 1
+                                    && let Some(target) = cfg.github_issue_worker()
+                                    && let Some(assignment) = ticket.latest_assignment_mut()
+                                    && assignment.status == AssignmentStatus::Pending
+                                    && assignment.id == *assignment_id
+                                {
+                                    assignment.target = target.clone();
+                                }
+                            } else if ticket.repo.is_none() {
+                                ticket.repo = infer_ticket_repo(ticket, &cfg);
+                            }
                         }
                         if let Some(ticket) = eng.state.tickets.get(ticket_id) {
                             if let Some(assign) =
@@ -634,11 +685,27 @@ where
                         {
                             Ok(res) => Ok(res),
                             Err(_) => {
-                                // Automatic fallback to Codex CLI (`gpt-6-astra`) when direct LLM API quota is unavailable
                                 let mut fallback_ctx = ctx.clone();
-                                fallback_ctx.target.harness = HarnessKind::Codex;
-                                fallback_ctx.target.provider = "openai".to_owned();
-                                fallback_ctx.target.model = "gpt-6-astra".to_owned();
+                                let configured = github_issue.as_ref().and_then(|_| {
+                                    self.config.lock().unwrap().github_issue_worker()
+                                        .filter(|target| target.harness != HarnessKind::PiNative).cloned()
+                                });
+                                if let Some(target) = configured {
+                                    fallback_ctx.target = target.clone();
+                                    let mut engine = self.engine.lock().unwrap();
+                                    if let Some(assignment) = engine.state.tickets.get_mut(ticket_id)
+                                        .and_then(|ticket| ticket.latest_assignment_mut())
+                                        .filter(|assignment| assignment.id == *assignment_id
+                                            && assignment.status == AssignmentStatus::Running)
+                                    {
+                                        assignment.target = target;
+                                        self.store.save_engine_state(&engine.state, now)?;
+                                    }
+                                } else {
+                                    fallback_ctx.target.harness = HarnessKind::Codex;
+                                    fallback_ctx.target.provider = "openai".to_owned();
+                                    fallback_ctx.target.model = "gpt-6-astra".to_owned();
+                                }
                                 run_cli_harness_worker(&fallback_ctx).await
                             }
                         }

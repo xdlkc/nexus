@@ -5,4 +5,5 @@ pub mod http;
 pub mod infra;
 pub mod router;
 pub mod runtime;
+pub mod sop;
 pub mod workers;

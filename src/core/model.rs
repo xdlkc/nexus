@@ -12,6 +12,7 @@ pub enum HarnessKind {
     ClaudeCode,
     Codex,
     Opencode,
+    Agy,
 }
 
 impl HarnessKind {
@@ -22,6 +23,7 @@ impl HarnessKind {
             "claude-code" => Some(Self::ClaudeCode),
             "codex" => Some(Self::Codex),
             "opencode" => Some(Self::Opencode),
+            "agy" | "antigravity" => Some(Self::Agy),
             _ => None,
         }
     }
@@ -33,6 +35,7 @@ impl HarnessKind {
             Self::ClaudeCode => "claude-code",
             Self::Codex => "codex",
             Self::Opencode => "opencode",
+            Self::Agy => "agy",
         }
     }
 }
@@ -701,6 +704,8 @@ pub struct Effect {
     pub attempts: u32,
     pub last_error: Option<String>,
     pub created_at: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub retry_after_ms: Option<i64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

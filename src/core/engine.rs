@@ -47,6 +47,20 @@ pub struct Engine {
     pub state: EngineState,
 }
 
+fn is_unavailable_worker_model(summary: &str) -> bool {
+    let summary = summary.to_ascii_lowercase();
+    [
+        "unknown_model",
+        "model_not_found",
+        "anthropic_api_key is not configured",
+        "openai_api_key is not configured",
+        "invalid model selection",
+        "is not recognized as a known model",
+    ]
+    .iter()
+    .any(|signature| summary.contains(signature))
+}
+
 impl Engine {
     pub fn new(worktree_root: impl Into<String>) -> Self {
         Self {
@@ -102,7 +116,66 @@ impl Engine {
             attempts: 0,
             last_error: None,
             created_at: now.to_owned(),
+            retry_after_ms: None,
         });
+    }
+
+    pub fn recover_queued_github_issues(&mut self, watched_repos: &[String], now: &str) -> bool {
+        if self.state.accept_mode != Some(AcceptMode::Auto) {
+            return false;
+        }
+        let scheduled: BTreeSet<_> = self.state.effects.iter().filter_map(|effect| match &effect.kind {
+            EffectKind::RunEval { thread_key, .. } => Some(thread_key.as_str()),
+            _ => None,
+        }).collect();
+        let missing: Vec<_> = self.state.threads.values().filter(|thread| {
+            thread.source_kind == crate::core::model::SourceKindId::Github
+                && thread.closed_outcome.is_none()
+                && !thread.queued_trigger_ids.is_empty()
+                && !scheduled.contains(thread.thread_key.as_str())
+                && thread.thread_key.strip_prefix("github:issue:")
+                    .and_then(|value| value.rsplit_once('#'))
+                    .is_some_and(|(repo, _)| watched_repos.iter().any(|watched| watched == repo))
+        }).map(|thread| (thread.thread_key.clone(), thread.queued_trigger_ids.clone())).collect();
+        if missing.is_empty() {
+            return false;
+        }
+        for (thread_key, trigger_ids) in missing {
+            self.enqueue_effect(format!("eval:{thread_key}"), EffectKind::RunEval { thread_key, trigger_ids }, now);
+        }
+        true
+    }
+
+    pub fn recover_github_issue_model_failures(
+        &mut self,
+        watched_repos: &[String],
+        target: &ExecutionTarget,
+        now: &str,
+    ) -> bool {
+        if self.state.accept_mode != Some(AcceptMode::Auto) {
+            return false;
+        }
+        let blocked: Vec<_> = self.state.tickets.values().filter(|ticket| {
+            ticket.is_open()
+                && ticket.follows.is_empty()
+                && ticket.github_issue().is_some_and(|(repo, _)| watched_repos.iter().any(|watched| watched == repo))
+                && !ticket.assignments.iter().any(|assignment| &assignment.target == target)
+                && ticket.latest_assignment().is_some_and(|assignment| {
+                    assignment.status == AssignmentStatus::Ended
+                        && assignment.latest_report.as_ref().is_some_and(|report| {
+                            matches!(report.status, ReportStatus::Blocked | ReportStatus::Failed)
+                                && report.question.is_none()
+                                && is_unavailable_worker_model(&report.summary)
+                        })
+                })
+        }).map(|ticket| ticket.id.clone()).collect();
+        let mut recovered = false;
+        for ticket_id in blocked {
+            recovered |= self.switch_execution_target(
+                &ticket_id, target.clone(), "Configured fallback for an unavailable issue model", "", now,
+            ).is_ok();
+        }
+        recovered
     }
 
     /// Receives a Trigger that already passed Tier-0 Gate admission check.
@@ -344,6 +417,11 @@ impl Engine {
             .cloned()
             .ok_or_else(|| format!("Origin trigger {origin_trigger_id} not found"))?;
 
+        let acknowledgement = acknowledgement.or_else(|| {
+            (trigger.source_kind == crate::core::model::SourceKindId::Github
+                && trigger.thread_key.starts_with("github:issue:"))
+                .then_some("已接单，开始调查和验证。")
+        });
         if let Some(ack_text) = acknowledgement
             && trigger
                 .reply_channel
@@ -1017,12 +1095,9 @@ impl Engine {
             thread.closed_outcome = Some(close_record.clone());
         }
 
-        let worktree_root = self.state.worktree_root.clone();
         let ticket_ids: Vec<String> = self.state.tickets.keys().cloned().collect();
         for tid in ticket_ids {
             let mut completed_notice: Option<(ChannelAddress, String)> = None;
-            let mut resumed_assignment_to_launch: Option<String> = None;
-            let inp_id = self.next_id("inp");
             if let Some(ticket) = self.state.tickets.get_mut(&tid) {
                 if !ticket.is_open() {
                     continue;
@@ -1035,55 +1110,23 @@ impl Engine {
                     }
                 }
                 if touched && ticket.follows_done() {
-                    let was_waiting_for_post_merge = ticket
-                        .latest_assignment()
-                        .and_then(|a| a.latest_report.as_ref())
-                        .is_some_and(|r| r.status == ReportStatus::Waiting);
-
-                    if was_waiting_for_post_merge {
-                        ticket.inputs.push(TicketInput {
-                            id: inp_id,
-                            kind: TicketInputKind::RouterNote {
-                                text: format!(
-                                    "Followed PR `{thread_key}` is now `{outcome}`. Please proceed with the remaining post-merge steps on `origin/main` (e.g. fetch `origin/main`, create & push the release tag, wait for or publish the formal GitHub Release) and call `worker_report` with `status=\"ready\"` when finished."
-                                ),
-                            },
-                            from_person: true,
-                            read_by_worker: false,
-                            handed_back_reason: None,
-                            at: now.to_owned(),
-                        });
-                        let assign_id = ticket.push_pending_assignment(&worktree_root, now);
-                        resumed_assignment_to_launch = Some(assign_id);
-                    } else {
-                        ticket.ended = Some(TicketEnd {
-                            outcome: outcome.to_owned(),
-                            by_person_stop: false,
-                            reason: format!("Followed thread {thread_key} {outcome}"),
-                            at: now.to_owned(),
-                        });
-                        if let Some(reply_ch) = ticket
-                            .channels
-                            .iter()
-                            .find(|c| c.is_low_noise_im())
-                            .or_else(|| ticket.channels.first())
-                            .cloned()
-                        {
-                            completed_notice =
-                                Some((reply_ch, format!("PR {thread_key} is now {outcome}.")));
-                        }
+                    ticket.ended = Some(TicketEnd {
+                        outcome: outcome.to_owned(),
+                        by_person_stop: false,
+                        reason: format!("Followed thread {thread_key} {outcome}"),
+                        at: now.to_owned(),
+                    });
+                    if let Some(reply_ch) = ticket
+                        .channels
+                        .iter()
+                        .find(|c| c.is_low_noise_im())
+                        .or_else(|| ticket.channels.first())
+                        .cloned()
+                    {
+                        completed_notice =
+                            Some((reply_ch, format!("PR {thread_key} is now {outcome}.")));
                     }
                 }
-            }
-            if let Some(assign_id) = resumed_assignment_to_launch {
-                self.enqueue_effect(
-                    format!("launch:{tid}"),
-                    EffectKind::LaunchAssignment {
-                        ticket_id: tid.clone(),
-                        assignment_id: assign_id,
-                    },
-                    now,
-                );
             }
             if let Some((ch, msg)) = completed_notice {
                 let _ = self.queue_outbox_message(

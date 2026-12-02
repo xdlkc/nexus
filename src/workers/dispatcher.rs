@@ -303,10 +303,10 @@ pub fn build_worker_prompt_with_memory(
     };
     if let Some((repo, number)) = ticket.github_issue() {
         sections.push(format!(
-            "## GitHub Issue Delivery\n\
+            "## GitHub Issue Delivery (`deliver-pr` SOP node)\n\
              Read the full brief and latest comments with `gh-agent issue view {number} --repo {repo} --comments`. Continue from the existing worktree; do not discard previous edits.\n\
              For implementation: reproduce or investigate, implement, run the repository's required tests/checks, and wait for background tests using `job_output` when available. Do not stop at a progress summary or ask whether to continue.\n\
-             Review the diff, stage only task files, commit and push `agent/{}` to the authorized repository or configured fork. Reuse its open PR if present; otherwise open a PR against `{repo}` with `Closes #{number}` and verification results. On a fork, use the fork owner's qualified PR head. Do not push the default branch, merge, or release unless explicitly requested.\n\
+             Review the diff, stage only task files, commit and push `agent/{}` to the authorized repository or configured fork. Reuse its open PR if present; otherwise open a PR against `{repo}` with `Closes #{number}` and verification results. On a fork, use the fork owner's qualified PR head. Stop this node at PR delivery; do not push the default branch, merge, create release tags, or publish a release.\n\
              Report `ready` only after the PR is published (include its full URL), or for a completed read-only request with no changes. For the latter, start the final summary with `Read-only: ` followed by the actual findings. Use `waiting` with a specific question only when missing information or authorization requires a person. If verification or publication hits a real blocker, state the exact failed command and remaining step.",
             ticket.short_name
         ));
