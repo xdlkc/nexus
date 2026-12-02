@@ -10,9 +10,7 @@ use crate::core::model::{
 use crate::core::recall::RecallCaller;
 use crate::infra::shims::provision_agent_workspace_from_config;
 use crate::infra::store::SqliteStore;
-use crate::router::jev::{
-    JevClassifier, JevTriageInput, build_jev_triage_context, run_jev_triage,
-};
+use crate::router::jev::{JevClassifier, JevTriageInput, build_jev_triage_context, run_jev_triage};
 use crate::router::jev_http::{HeuristicJevClassifier, HttpJevClient, HttpJevConfig};
 use crate::router::orchestrator::RouterLlmConfig;
 use crate::workers::driver::{
@@ -42,6 +40,7 @@ pub struct SharedAppState {
 #[derive(Debug, Serialize, Deserialize)]
 pub struct WorkerReportPayload {
     pub ticket_id: String,
+    pub assignment_id: Option<String>,
     pub status: ReportStatus,
     pub summary: String,
     pub question: Option<String>,
@@ -143,8 +142,14 @@ pub fn build_http_router(state: SharedAppState) -> Router {
         .route("/api/chat/simulate", post(handle_simulate_chat))
         .route("/api/jev/test", post(handle_test_jev))
         .route("/api/identity/status", get(handle_identity_status))
-        .route("/api/config", get(handle_get_config).post(handle_update_config))
-        .route("/api/memory", get(handle_get_memory).post(handle_save_memory))
+        .route(
+            "/api/config",
+            get(handle_get_config).post(handle_update_config),
+        )
+        .route(
+            "/api/memory",
+            get(handle_get_memory).post(handle_save_memory),
+        )
         .route("/api/worker/models", get(handle_worker_models))
         .route("/api/worker/report", post(handle_worker_report))
         .route("/api/worker/read", get(handle_worker_read))
@@ -567,29 +572,30 @@ async fn handle_identity_status(State(app): State<SharedAppState>) -> Json<serde
     };
 
     let gh_agent_bin = worker_bin.join("gh-agent");
-    let (agent_gh_login, agent_gh_ok, agent_gh_note) = match tokio::process::Command::new(&gh_agent_bin)
-        .args(["api", "user", "--jq", ".login"])
-        .output()
-        .await
-    {
-        Ok(out) if out.status.success() => {
-            let login = String::from_utf8_lossy(&out.stdout).trim().to_owned();
-            (login, true, "已认证".to_owned())
-        }
-        Ok(out) => {
-            let err = String::from_utf8_lossy(&out.stderr).trim().to_owned();
-            (
-                "待登录 / 待配置 Token".to_owned(),
-                false,
-                if err.is_empty() {
-                    "独立 GH_CONFIG_DIR 尚未登录".to_owned()
-                } else {
-                    err.lines().next().unwrap_or("未认证").to_owned()
-                },
-            )
-        }
-        Err(e) => ("不可用".to_owned(), false, e.to_string()),
-    };
+    let (agent_gh_login, agent_gh_ok, agent_gh_note) =
+        match tokio::process::Command::new(&gh_agent_bin)
+            .args(["api", "user", "--jq", ".login"])
+            .output()
+            .await
+        {
+            Ok(out) if out.status.success() => {
+                let login = String::from_utf8_lossy(&out.stdout).trim().to_owned();
+                (login, true, "已认证".to_owned())
+            }
+            Ok(out) => {
+                let err = String::from_utf8_lossy(&out.stderr).trim().to_owned();
+                (
+                    "待登录 / 待配置 Token".to_owned(),
+                    false,
+                    if err.is_empty() {
+                        "独立 GH_CONFIG_DIR 尚未登录".to_owned()
+                    } else {
+                        err.lines().next().unwrap_or("未认证").to_owned()
+                    },
+                )
+            }
+            Err(e) => ("不可用".to_owned(), false, e.to_string()),
+        };
 
     let has_dedicated_gh_token = cfg
         .agent_identity
@@ -598,7 +604,9 @@ async fn handle_identity_status(State(app): State<SharedAppState>) -> Json<serde
         .is_some_and(|s| !s.trim().is_empty());
     let has_isolated_gh_hosts = gh_home.join("hosts.yml").exists();
     let gh_is_isolated = !cfg.agent_identity.use_host_gh
-        && (cfg.agent_identity.isolate_gh_config || has_dedicated_gh_token || has_isolated_gh_hosts);
+        && (cfg.agent_identity.isolate_gh_config
+            || has_dedicated_gh_token
+            || has_isolated_gh_hosts);
 
     Json(serde_json::json!({
         "ok": true,
@@ -695,7 +703,10 @@ async fn handle_test_jev(
         inline_target,
         reply_channel: None,
         at: chrono::Utc::now().to_rfc3339(),
-        meta: BTreeMap::new(),
+        meta: BTreeMap::from([(
+            crate::adapters::feishu::IMPLICIT_TASK_ELIGIBLE.to_owned(),
+            true.into(),
+        )]),
     };
 
     let triggers = vec![trig];
@@ -806,7 +817,12 @@ async fn handle_simulate_chat(
             .next()
             .cloned()
             .unwrap_or_else(|| "admin".to_owned());
-        (cfg.feishu.source_id.clone(), cid, aid, cfg.admission_policy())
+        (
+            cfg.feishu.source_id.clone(),
+            cid,
+            aid,
+            cfg.admission_policy(),
+        )
     };
 
     let reply_channel = if chat_id != "admin_console" {
@@ -826,9 +842,16 @@ async fn handle_simulate_chat(
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .map(str::to_owned)
-        .unwrap_or_else(|| match payload.repo.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-            Some(repo) => format!("web:repo:{repo}:{msg_id}"),
-            None => format!("admin:chat:{chat_id}:{msg_id}"),
+        .unwrap_or_else(|| {
+            match payload
+                .repo
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                Some(repo) => format!("web:repo:{repo}:{msg_id}"),
+                None => format!("admin:chat:{chat_id}:{msg_id}"),
+            }
         });
 
     let trigger = Trigger {
@@ -871,13 +894,21 @@ async fn handle_post_trigger(
     let policy = app.config.lock().unwrap().admission_policy();
     let mut eng = app.engine.lock().unwrap();
     let accept_mode = eng.state.accept_mode.unwrap_or(AcceptMode::Auto);
-    let strength = evaluate_gate_strength(
+    let is_subscribed_thread = eng
+        .state
+        .threads
+        .get(&trigger.thread_key)
+        .is_some_and(|t| !t.subscribed_tickets.is_empty());
+    let mut strength = evaluate_gate_strength(
         &trigger.actor_id,
         trigger.actor_is_bot,
-        trigger.addressed_agent,
+        trigger.addressed_agent || is_subscribed_thread,
         &policy,
         accept_mode,
     );
+    if is_subscribed_thread && !trigger.actor_is_bot && strength == AdmissionStrength::NotAdmitted {
+        strength = AdmissionStrength::Explicit;
+    }
     let disp = eng.receive_trigger(trigger, strength);
     let _ = app.store.save_engine_state(&eng.state, &now);
     (
@@ -896,6 +927,39 @@ async fn handle_worker_report(
 ) -> (StatusCode, Json<serde_json::Value>) {
     let now = chrono::Utc::now().to_rfc3339();
     let mut eng = app.engine.lock().unwrap();
+    if let Some(ticket) = eng.state.tickets.get_mut(&payload.ticket_id)
+        && ticket.github_issue().is_some()
+    {
+        let current = ticket
+            .is_open()
+            .then(|| ticket.latest_assignment_mut())
+            .flatten();
+        let Some(assignment) = current.filter(|assignment| {
+            assignment.status == crate::core::model::AssignmentStatus::Running
+                && payload.assignment_id.as_deref() == Some(assignment.id.as_str())
+        }) else {
+            return (
+                StatusCode::CONFLICT,
+                Json(
+                    serde_json::json!({ "ok": false, "error": "Report does not match the running assignment" }),
+                ),
+            );
+        };
+        if payload.status != ReportStatus::Progress {
+            assignment.pending_report = Some(crate::core::model::AssignmentReport {
+                status: payload.status,
+                summary: payload.summary,
+                question: payload.question,
+                pull_request_url: payload.pull_request_url,
+                at: now.clone(),
+            });
+            let _ = app.store.save_engine_state(&eng.state, &now);
+            return (
+                StatusCode::OK,
+                Json(serde_json::json!({ "ok": true, "pending_verification": true })),
+            );
+        }
+    }
     match eng.record_worker_report(
         &payload.ticket_id,
         payload.status,
@@ -1006,11 +1070,9 @@ async fn handle_set_accept_mode(
     let mut eng = app.engine.lock().unwrap();
     eng.state.accept_mode = Some(payload.accept_mode);
     let _ = app.store.save_engine_state(&eng.state, &now);
-    let _ = app.store.set_setting(
-        "accept_mode",
-        &serde_json::json!(payload.accept_mode),
-        &now,
-    );
+    let _ = app
+        .store
+        .set_setting("accept_mode", &serde_json::json!(payload.accept_mode), &now);
     (
         StatusCode::OK,
         Json(serde_json::json!({ "ok": true, "accept_mode": payload.accept_mode })),
