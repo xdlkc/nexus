@@ -1,10 +1,12 @@
-//! Ticket dependency views and explicit Web workspace child creation.
+//! Ticket dependency views, child creation, and atomic Web team dispatch.
 use super::{AxumPath, Json, SharedAppState, State, StatusCode, write_failure};
-use crate::core::dependencies::ChildError;
+use crate::config::NexusConfig;
+use crate::core::dependencies::{ChildError, TeamDispatch, TeamDispatchRequest};
 use crate::core::engine::Engine;
+use crate::core::model::{ExecutionTarget, TaskKind};
 use serde::Deserialize;
 use serde_json::{Value, json};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -16,6 +18,94 @@ pub(super) struct ChildRequest {
 }
 
 type Reply = (StatusCode, Json<Value>);
+
+/// The dashboard previews the same allowlist used to resolve a new dispatch.
+pub(super) fn team_presets(cfg: &NexusConfig) -> BTreeMap<&'static str, ExecutionTarget> {
+    let mut presets = BTreeMap::from([
+        ("quick_code", TaskKind::QuickCode.default_target()),
+        ("deep_refactor", TaskKind::DeepRefactor.default_target()),
+        ("hard_debug", TaskKind::HardDebug.default_target()),
+    ]);
+    if let Some(worker) = cfg.github_issue_worker() {
+        presets.insert("issue_worker", worker.clone());
+    }
+    presets
+}
+
+pub(super) async fn dispatch(
+    State(app): State<SharedAppState>,
+    payload: Result<Json<TeamDispatchRequest>, axum::extract::rejection::JsonRejection>,
+) -> Reply {
+    let error = |status, message: &str| (status, Json(json!({"ok": false, "error": message})));
+    let receipt = |team: &TeamDispatch| {
+        (
+            StatusCode::OK,
+            Json(json!({
+                "ok": true,
+                "request_id": team.request.request_id,
+                "specialist_ids": team.specialist_ids,
+                "integration_id": team.integration_id,
+            })),
+        )
+    };
+    let Ok(Json(mut request)) = payload else {
+        return error(
+            StatusCode::BAD_REQUEST,
+            "请提交两项开发任务和一项集成验收任务",
+        );
+    };
+    request.normalize();
+    let key = request.request_id.clone();
+    if key.is_empty() || key.len() > 256 {
+        return error(StatusCode::BAD_REQUEST, "请提供有效的请求编号");
+    }
+    // Snapshot configuration without holding both locks. Replays are independent
+    // of changes to watched repositories and configured worker targets.
+    let (configured, presets) = {
+        let cfg = app.config.lock().unwrap();
+        let configured = cfg.github.repos.contains(&request.repo)
+            && cfg
+                .repositories
+                .get(&request.repo)
+                .is_some_and(|p| !p.as_os_str().is_empty())
+            && crate::sop::Github::new(cfg.github.gh_bin.clone(), request.repo.clone()).is_ok();
+        (configured, team_presets(&cfg))
+    };
+    let mut engine = app.engine.lock().unwrap();
+    if let Some(team) = engine.state.team_dispatches.get(&key) {
+        return if team.request == request {
+            receipt(team)
+        } else {
+            error(StatusCode::CONFLICT, "请求编号已用于另一份派发计划")
+        };
+    }
+    if !configured {
+        return error(
+            StatusCode::BAD_REQUEST,
+            "请选择已监听且已配置本地路径的 GitHub 仓库",
+        );
+    }
+    let [first, second] = &request.specialists;
+    let tasks = [first, second, &request.integration];
+    if tasks.iter().any(|task| task.brief.is_empty()) {
+        return error(StatusCode::BAD_REQUEST, "请填写全部三项任务");
+    }
+    let [Some(a), Some(b), Some(check)] =
+        tasks.map(|task| presets.get(task.preset_id.as_str()).cloned())
+    else {
+        return error(StatusCode::BAD_REQUEST, "执行预设不可用，请刷新后重新选择");
+    };
+    let now = chrono::Utc::now().to_rfc3339();
+    let mut staged = Engine::from_state(engine.state.clone());
+    if let Err(err) = staged.stage_team_dispatch(request, [a, b, check], &now) {
+        return reject(err);
+    }
+    if let Err(err) = app.store.save_engine_state(&staged.state, &now) {
+        return write_failure("无法保存团队派发计划", err);
+    }
+    *engine = staged;
+    receipt(&engine.state.team_dispatches[&key])
+}
 
 fn reject(error: ChildError) -> Reply {
     let status = match error {

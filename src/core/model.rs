@@ -603,6 +603,9 @@ pub struct Ticket {
     pub short_name: String,
     pub title: String,
     pub repo: Option<String>,
+    /// Direct lookup for the merge gate and launch prompt, including after a restart.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub team_dispatch_id: Option<String>,
     pub origin_trigger_id: String,
     pub origin_thread_key: String,
     pub mandate: Mandate,

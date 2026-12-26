@@ -233,7 +233,13 @@ export interface ToolProbe {
   version_or_note: string;
 }
 
+export interface TeamTickets {
+  specialist_ids: [string, string];
+  integration_id: string;
+}
+
 export interface NexusOverview {
+  team_dispatch_presets?: Record<string, ExecutionTarget>;
   state: {
     accept_mode?: AcceptMode | null;
     triggers: Record<string, Trigger>;
@@ -241,6 +247,7 @@ export interface NexusOverview {
     tickets: Record<string, Ticket>;
     approvals?: Record<string, import('../api/approvals').ApprovalRequest>;
     dependencies?: Record<string, { child_id: string; prerequisite_ids: string[]; created_at: string }>;
+    team_dispatches?: Record<string, TeamTickets & { request: { repo: string } }>;
     decisions: Record<string, DecisionRecord>;
     outbox: Record<string, OutboxMessage>;
   };

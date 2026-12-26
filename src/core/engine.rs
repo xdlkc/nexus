@@ -1,6 +1,6 @@
 //! Core deterministic domain state machine (`Engine`).
 
-use crate::core::dependencies::TicketDependency;
+use crate::core::dependencies::{TeamDispatch, TicketDependency};
 use crate::core::model::{
     AcceptMode, AdmissionStrength, Assignment, AssignmentReport, AssignmentStatus, ChannelAddress,
     Decision, DecisionOutcome, Effect, EffectKind, ExecutionTarget, FollowedThread, Mandate,
@@ -41,6 +41,8 @@ pub struct EngineState {
     pub tickets: BTreeMap<String, Ticket>,
     #[serde(default)]
     pub dependencies: BTreeMap<String, TicketDependency>,
+    #[serde(default)]
+    pub team_dispatches: BTreeMap<String, TeamDispatch>,
     pub decisions: BTreeMap<String, Decision>,
     #[serde(default)]
     pub signals: BTreeMap<String, Signal>,
@@ -527,6 +529,7 @@ impl Engine {
             short_name,
             title: title.into(),
             repo,
+            team_dispatch_id: None,
             origin_trigger_id: trigger.id.clone(),
             origin_thread_key: thread_key.clone(),
             mandate,
