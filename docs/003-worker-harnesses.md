@@ -39,6 +39,16 @@ Checks run in the verified worktree before the harness starts. A failure leaves 
 
 ---
 
+### Repository lessons
+
+In **长期记忆 → 仓库经验**, select an `owner/repo` to inspect lessons and open the supporting assignment traces. Nexus uses fixed templates for a failed check followed by a passing alternative, workspace prerequisites and recovered GitHub publication failures. A passing preflight counts as a recovery when the same check blocked the previous attempt. Command arguments, output, conversation text and model responses stay out of the generated guidance.
+
+SQLite keeps up to 32 lessons per repository in `runtime_settings["lessons/<owner/repo>"]`, with the latest 32 assignment links per lesson. Ranking uses the number of assignments with a recovery, then the number of observed failures, then the latest observation time. At launch, up to three unmuted lessons for the matching repository share a 1,200-character prompt budget. The global `MEMORY.md` editor is independent.
+
+Use `GET /api/memory/lessons?repo=owner%2Frepo` for the ranked list. Send `POST /api/memory/lessons/{fingerprint}/mute` to mute a lesson. The optional JSON body `{"repo":"owner/repo","muted":false}` restores prompts for that lesson. Muting preserves evidence and counts.
+
+---
+
 ## 3. Unified `WorkerHarnessDriver` & Concrete Drivers
 
 All 6 Worker Harnesses implement a single `WorkerHarnessDriver` protocol and receive:

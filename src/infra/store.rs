@@ -168,6 +168,10 @@ impl SqliteStore {
     /// Reads a JSON runtime setting by `key`.
     pub fn get_setting(&self, key: &str) -> anyhow::Result<Option<serde_json::Value>> {
         let conn = self.conn.lock().map_err(|e| anyhow::anyhow!("{e}"))?;
+        Self::read_setting(&conn, key)
+    }
+
+    fn read_setting(conn: &Connection, key: &str) -> anyhow::Result<Option<serde_json::Value>> {
         let raw: Option<String> = conn
             .query_row(
                 "SELECT value_json FROM runtime_settings WHERE key = ?1",
@@ -188,8 +192,35 @@ impl SqliteStore {
         value: &serde_json::Value,
         now: &str,
     ) -> anyhow::Result<()> {
-        let json_str = serde_json::to_string(value)?;
         let conn = self.conn.lock().map_err(|e| anyhow::anyhow!("{e}"))?;
+        Self::write_setting(&conn, key, value, now)
+    }
+
+    /// Serialize read-modify-write operations, including across SQLite connections.
+    /// Returning no replacement leaves the setting and its timestamp untouched.
+    pub(crate) fn update_setting<T>(
+        &self,
+        key: &str,
+        now: &str,
+        update: impl FnOnce(Option<serde_json::Value>) -> anyhow::Result<(Option<serde_json::Value>, T)>,
+    ) -> anyhow::Result<T> {
+        let mut conn = self.conn.lock().map_err(|e| anyhow::anyhow!("{e}"))?;
+        let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let (value, result) = update(Self::read_setting(&tx, key)?)?;
+        if let Some(value) = value {
+            Self::write_setting(&tx, key, &value, now)?;
+        }
+        tx.commit()?;
+        Ok(result)
+    }
+
+    fn write_setting(
+        conn: &Connection,
+        key: &str,
+        value: &serde_json::Value,
+        now: &str,
+    ) -> anyhow::Result<()> {
+        let json_str = serde_json::to_string(value)?;
         conn.execute(
             "INSERT INTO runtime_settings (key, value_json, updated_at)
              VALUES (?1, ?2, ?3)

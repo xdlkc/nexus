@@ -677,6 +677,15 @@ async fn github_issue_continues_unpublished_work_and_reports_only_the_verified_p
                 .latest_report
                 .as_ref()
                 .unwrap();
+            let lessons = nexus::workers::lessons::list(&runtime.store, "acme/widget").unwrap();
+            if matches!(mode, "publish" | "no_base") {
+                assert_eq!(lessons.len(), 1);
+                assert_eq!(lessons[0].evidence_assignment_ids.len(), 2);
+                assert_eq!((lessons[0].failures, lessons[0].successes), (1, 1));
+                assert!(lessons[0].guidance.contains("gh-agent pr list"));
+            } else {
+                assert!(lessons.is_empty(), "{mode}");
+            }
             match mode {
                 "publish" | "no_base" => {
                     assert!(ticket.is_open());

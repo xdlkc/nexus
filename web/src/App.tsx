@@ -50,6 +50,7 @@ import type {
 } from './types/nexus';
 import { StepTimelineItem } from './components/StepBadge';
 import { IdentityMatrix } from './components/IdentityMatrix';
+import { RepoLessons } from './components/RepoLessons';
 import { WorkspaceProfiles } from './components/WorkspaceProfiles';
 import { SearchableSelect } from './components/SearchableSelect';
 import { SignalInbox } from './components/SignalInbox';
@@ -111,6 +112,10 @@ export default function App() {
     overview?.state.tickets[selectedTraceTicketId]?.assignments?.at(-1)?.id,
   );
   const [traceKindFilter, setTraceKindFilter] = useState<string>('all');
+  const [traceAssignmentId, setTraceAssignmentId] = useState('');
+  const traceSteps = traceAssignmentId
+    ? (fullTrace?.steps || []).filter(step => step.assignment_id === traceAssignmentId)
+    : fullTrace?.steps || [];
 
   // Mid-Flight Switch Modal
   const [switchModalTicket, setSwitchModalTicket] = useState<Ticket | null>(null);
@@ -1021,7 +1026,10 @@ export default function App() {
                   <div className="flex flex-wrap items-center gap-2">
                     <SearchableSelect
                       value={selectedTraceTicketId}
-                      onChange={(val) => setSelectedTraceTicketId(val)}
+                      onChange={(val) => {
+                        setSelectedTraceTicketId(val);
+                        setTraceAssignmentId('');
+                      }}
                       options={tickets.map((t) => ({
                         value: t.id,
                         label: `${t.id} · [${t.repo || 'nexus'}] ${t.title.slice(0, 48)}`,
@@ -1043,6 +1051,13 @@ export default function App() {
                 </div>
 
                 {traceError && <p role="alert" className="text-xs text-amber-300">无法更新轨迹。{traceError}</p>}
+                {traceAssignmentId && (
+                  <div className="mb-3 flex items-center gap-3 text-xs text-slate-300">
+                    仓库经验依据 <code>{traceAssignmentId}</code>
+                    <button type="button" className="text-indigo-300 hover:underline"
+                      onClick={() => setTraceAssignmentId('')}>查看工单全部轨迹</button>
+                  </div>
+                )}
                 {/* Step Kind Filter Pills */}
                 <div className="flex flex-wrap items-center justify-between gap-2 pb-4 mb-4 border-b border-slate-800/80">
                   <div className="flex flex-wrap items-center gap-1.5">
@@ -1073,12 +1088,12 @@ export default function App() {
                   </div>
 
                   <span className="text-xs font-mono text-slate-400">
-                    共 {(fullTrace?.steps || []).length} 个内部步骤
+                    共 {traceSteps.length} 个内部步骤
                   </span>
                 </div>
 
                 <div className="space-y-1">
-                  {(fullTrace?.steps || [])
+                  {traceSteps
                     .filter((s) => matchesTraceKind(s, traceKindFilter))
                     .map((step) => (
                       <StepTimelineItem key={traceStepKey(step)} step={step} />
@@ -1231,6 +1246,15 @@ export default function App() {
                 }}
                 className="w-full p-4 rounded-xl bg-[#070a10] border border-slate-800 font-mono text-xs text-slate-200 focus:border-indigo-500/60 focus:outline-none leading-relaxed"
               />
+              {overview && (
+                <RepoLessons config={overview.config} tickets={tickets} autoRefresh={autoRefresh}
+                  onEvidence={(ticketId, assignmentId) => {
+                    setSelectedTraceTicketId(ticketId);
+                    setTraceAssignmentId(assignmentId);
+                    setTraceKindFilter('all');
+                    setActiveTab('trajectory');
+                  }} />
+              )}
             </div>
           )}
 
@@ -1689,6 +1713,7 @@ export default function App() {
                   type="button"
                   onClick={() => {
                     setSelectedTraceTicketId(drawerTicketId);
+                    setTraceAssignmentId('');
                     setDrawerTicketId(null);
                     setActiveTab('trajectory');
                   }}
