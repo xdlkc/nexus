@@ -9,7 +9,8 @@ use crate::config::NexusConfig;
 use crate::core::engine::Engine;
 use crate::core::gate::evaluate_gate_strength;
 use crate::core::model::{
-    AdmissionStrength, AssignmentStatus, ChannelAddress, EffectKind, HarnessKind, ReportStatus,
+    AcceptMode, AdmissionStrength, Assignment, AssignmentStatus, ChannelAddress, EffectKind,
+    HarnessKind, ReportStatus, Ticket,
 };
 use crate::infra::effects::{
     mark_outbox_sent, pop_next_effect_at, record_effect_failure, retry_github_issue_eval,
@@ -51,6 +52,25 @@ pub struct NexusRuntime<J, L> {
     pub slots: WorkerSlots,
     pub jev: J,
     pub llm: L,
+}
+
+fn current_assignment<'a>(ticket: &'a Ticket, assignment_id: &str) -> Option<&'a Assignment> {
+    ticket
+        .latest_assignment()
+        .filter(|assignment| ticket.is_open() && assignment.id == assignment_id)
+}
+
+fn reporting_assignment<'a>(
+    engine: &'a Engine,
+    ticket_id: &str,
+    assignment_id: &str,
+) -> Option<&'a Assignment> {
+    let ticket = engine.state.tickets.get(ticket_id)?;
+    // Only issue workers are marked Running before their first progress report.
+    current_assignment(ticket, assignment_id).filter(|assignment| {
+        assignment.status == AssignmentStatus::Running
+            || (ticket.github_issue().is_none() && assignment.status == AssignmentStatus::Pending)
+    })
 }
 
 impl<J, L> NexusRuntime<J, L>
@@ -246,9 +266,45 @@ where
                 let mut eng = self.engine.lock().unwrap();
                 pop_next_effect_at(&mut eng, now_ms)
             };
-            let Some(eff) = next_eff else {
+            let Some(mut eff) = next_eff else {
                 break;
             };
+
+            if let EffectKind::DeliverInputs {
+                ticket_id,
+                assignment_id,
+                input_ids,
+            } = &mut eff.kind
+            {
+                let mut eng = self.engine.lock().unwrap();
+                let state = &mut eng.state;
+                if let Some(ticket) = state.tickets.get_mut(ticket_id) {
+                    if ticket.github_issue().is_some() {
+                        if ticket
+                            .latest_assignment()
+                            .is_some_and(|a| a.status == AssignmentStatus::Running)
+                        {
+                            state.effects.push(eff);
+                            self.store.save_engine_state(state, now)?;
+                            break;
+                        }
+                        eng.resume_issue_for_unread_inputs(ticket_id, now);
+                        self.store.save_engine_state(&eng.state, now)?;
+                        continue;
+                    }
+                    // The worker may have finished since the follow-up was queued. Use the
+                    // same wake-up as a new message, but only for unread inputs on this attempt.
+                    if current_assignment(ticket, assignment_id)
+                        .is_some_and(|a| a.status == AssignmentStatus::Ended)
+                        && ticket.inputs.iter().any(|input| {
+                            input_ids.contains(&input.id)
+                                && ticket.is_subscribed_unread_input(input)
+                        })
+                    {
+                        *assignment_id = ticket.push_pending_assignment(&state.worktree_root, now);
+                    }
+                }
+            }
 
             match &eff.kind {
                 EffectKind::RunEval { thread_key, .. } => {
@@ -309,54 +365,39 @@ where
                     assignment_id,
                     ..
                 } => {
-                    if matches!(eff.kind, EffectKind::DeliverInputs { .. }) {
-                        let mut eng = self.engine.lock().unwrap();
-                        let issue_state = eng
-                            .state
-                            .tickets
-                            .get(ticket_id)
-                            .filter(|t| t.github_issue().is_some())
-                            .map(|t| t.latest_assignment().map(|a| a.status));
-                        if let Some(status) = issue_state {
-                            if status == Some(AssignmentStatus::Running) {
-                                eng.state.effects.push(eff);
-                                self.store.save_engine_state(&eng.state, now)?;
-                                break;
-                            }
-                            eng.resume_issue_for_unread_inputs(ticket_id, now);
-                            self.store.save_engine_state(&eng.state, now)?;
-                            continue;
-                        }
-                    }
+                    let is_delivery = matches!(eff.kind, EffectKind::DeliverInputs { .. });
+                    // A follow-up can target a running worker. A fresh launch must still be pending.
+                    let can_launch = |ticket: &Ticket| {
+                        current_assignment(ticket, assignment_id).is_some_and(|assignment| {
+                            assignment.status == AssignmentStatus::Pending
+                                || (is_delivery && assignment.status == AssignmentStatus::Running)
+                        })
+                    };
                     let launch_prep = {
                         let mut eng = self.engine.lock().unwrap();
-                        let cfg = self.config.lock().unwrap();
-                        let use_preferred_issue_worker = eng.state.accept_mode == Some(crate::core::model::AcceptMode::Auto)
-                            && eng.state.tickets.get(ticket_id)
-                                .and_then(|ticket| eng.state.triggers.get(&ticket.origin_trigger_id))
-                                .is_some_and(|trigger| trigger.inline_target.is_none());
-                        if let Some(ticket) = eng.state.tickets.get_mut(ticket_id) {
-                            if let Some((repo, _)) = ticket.github_issue() {
-                                ticket.repo = Some(repo.to_owned());
-                                if use_preferred_issue_worker && ticket.assignments.len() == 1
-                                    && let Some(target) = cfg.github_issue_worker()
-                                    && let Some(assignment) = ticket.latest_assignment_mut()
-                                    && assignment.status == AssignmentStatus::Pending
-                                    && assignment.id == *assignment_id
-                                {
-                                    assignment.target = target.clone();
+                        let state = &mut eng.state;
+                        match state.tickets.get_mut(ticket_id) {
+                            Some(ticket) if can_launch(ticket) => {
+                                let cfg = self.config.lock().unwrap();
+                                if let Some((repo, _)) = ticket.github_issue() {
+                                    ticket.repo = Some(repo.to_owned());
+                                    if state.accept_mode == Some(AcceptMode::Auto)
+                                        && ticket.assignments.len() == 1
+                                        && state
+                                            .triggers
+                                            .get(&ticket.origin_trigger_id)
+                                            .is_some_and(|trigger| trigger.inline_target.is_none())
+                                        && let Some(target) = cfg.github_issue_worker()
+                                        && let Some(assignment) = ticket.latest_assignment_mut()
+                                    {
+                                        assignment.target = target.clone();
+                                    }
+                                } else if ticket.repo.is_none() {
+                                    ticket.repo = infer_ticket_repo(ticket, &cfg);
                                 }
-                            } else if ticket.repo.is_none() {
-                                ticket.repo = infer_ticket_repo(ticket, &cfg);
-                            }
-                        }
-                        if let Some(ticket) = eng.state.tickets.get(ticket_id) {
-                            if let Some(assign) =
-                                ticket.assignments.iter().find(|a| &a.id == assignment_id)
-                                && (ticket.github_issue().is_none()
-                                    || (ticket.is_open()
-                                        && assign.status == AssignmentStatus::Pending))
-                            {
+                                let ticket = &eng.state.tickets[ticket_id];
+                                let assign =
+                                    ticket.latest_assignment().expect("checked by can_launch");
                                 let priority = infer_launch_priority(ticket);
                                 let prompt_input_ids: BTreeSet<String> =
                                     ticket.inputs.iter().map(|inp| inp.id.clone()).collect();
@@ -434,7 +475,7 @@ where
                                         _ => None,
                                     });
                                 let reply_channel_for_progress = ticket.channels.first().cloned();
-                                Some((
+                                (
                                     priority,
                                     ticket.short_name.clone(),
                                     assign.clone(),
@@ -449,16 +490,16 @@ where
                                     reaction_msg_id,
                                     dingtalk_reaction_target,
                                     reply_channel_for_progress,
-                                ))
-                            } else {
-                                None
+                                )
                             }
-                        } else {
-                            None
+                            _ => {
+                                self.store.save_engine_state(&eng.state, now)?;
+                                continue;
+                            }
                         }
                     };
 
-                    let Some((
+                    let (
                         priority,
                         short_name,
                         assign,
@@ -473,15 +514,13 @@ where
                         reaction_msg_id,
                         dingtalk_reaction_target,
                         reply_channel_for_progress,
-                    )) = launch_prep
-                    else {
-                        continue;
-                    };
+                    ) = launch_prep;
 
                     if !self.slots.try_acquire(assignment_id, priority) {
                         // Re-queue effect for a future tick when a slot frees up
                         let mut eng = self.engine.lock().unwrap();
                         eng.state.effects.push(eff);
+                        self.store.save_engine_state(&eng.state, now)?;
                         break;
                     }
 
@@ -518,22 +557,25 @@ where
                             .await
                             .is_ok();
                     let branch = format!("agent/{short_name}");
-                    if let Some((repo, _)) = &github_issue {
-                        let valid = prepared
-                            && is_issue_worktree(wt_path, repo_checkout.as_deref(), &branch).await;
+                    let valid_issue_worktree = github_issue.is_some()
+                        && prepared
+                        && is_issue_worktree(wt_path, repo_checkout.as_deref(), &branch).await;
+                    {
+                        // A stop or target switch may have arrived during reactions or worktree setup.
                         let mut eng = self.engine.lock().unwrap();
-                        let current = eng
+                        let Some(assignment) = eng
                             .state
                             .tickets
                             .get_mut(ticket_id)
-                            .filter(|ticket| ticket.is_open())
-                            .and_then(|ticket| ticket.latest_assignment_mut())
-                            .filter(|assignment| {
-                                assignment.id == *assignment_id
-                                    && assignment.status == AssignmentStatus::Pending
-                            });
-                        if let Some(assignment) = current {
-                            if !valid {
+                            .filter(|ticket| can_launch(ticket))
+                            .and_then(Ticket::latest_assignment_mut)
+                        else {
+                            self.slots.release(assignment_id);
+                            self.store.save_engine_state(&eng.state, now)?;
+                            continue;
+                        };
+                        if let Some((repo, _)) = &github_issue {
+                            if !valid_issue_worktree {
                                 let empty_consumed = BTreeSet::new();
                                 let _ = eng.record_worker_report_for_inputs(
                                     ticket_id, ReportStatus::Blocked,
@@ -547,15 +589,12 @@ where
                                     }
                                     _ => true,
                                 });
-                                self.store.save_engine_state(&eng.state, now)?;
                                 self.slots.release(assignment_id);
+                                self.store.save_engine_state(&eng.state, now)?;
                                 continue;
                             }
                             assignment.status = AssignmentStatus::Running;
                             self.store.save_engine_state(&eng.state, now)?;
-                        } else {
-                            self.slots.release(assignment_id);
-                            continue;
                         }
                     }
 
@@ -576,19 +615,18 @@ where
                             let ts = chrono::Utc::now().to_rfc3339();
                             {
                                 let mut eng = progress_engine.lock().unwrap();
-                                if let Some(ticket) = eng.state.tickets.get(&progress_ticket_id)
-                                    && ticket.github_issue().is_some()
-                                    && (!ticket.is_open()
-                                        || !ticket.latest_assignment().is_some_and(|assignment| {
-                                            assignment.id == progress_assignment_id
-                                                && assignment.status == AssignmentStatus::Running
-                                        }))
+                                if reporting_assignment(
+                                    &eng,
+                                    &progress_ticket_id,
+                                    &progress_assignment_id,
+                                )
+                                .is_none()
                                 {
                                     continue;
                                 }
                                 let _ = eng.record_worker_report(
                                     &progress_ticket_id,
-                                    crate::core::model::ReportStatus::Progress,
+                                    ReportStatus::Progress,
                                     note.clone(),
                                     None,
                                     None,
@@ -640,7 +678,7 @@ where
                         .await
                         {
                             Ok(res) => Ok(res),
-                            Err(_) => {
+                            Err(error) => {
                                 let mut fallback_ctx = ctx.clone();
                                 let configured = github_issue.as_ref().and_then(|_| {
                                     self.config.lock().unwrap().github_issue_worker()
@@ -662,7 +700,16 @@ where
                                     fallback_ctx.target.provider = "openai".to_owned();
                                     fallback_ctx.target.model = "gpt-6-astra".to_owned();
                                 }
-                                run_cli_harness_worker(&fallback_ctx).await
+                                // Pi may have been stopped or replaced while awaiting the model.
+                                let can_fallback = {
+                                    let eng = self.engine.lock().unwrap();
+                                    reporting_assignment(&eng, ticket_id, assignment_id).is_some()
+                                };
+                                if can_fallback {
+                                    run_cli_harness_worker(&fallback_ctx).await
+                                } else {
+                                    Err(error)
+                                }
                             }
                         }
                     } else {
@@ -686,16 +733,8 @@ where
                         });
                         let reported = {
                             let eng = self.engine.lock().unwrap();
-                            let Some(current) = eng
-                                .state
-                                .tickets
-                                .get(ticket_id)
-                                .filter(|ticket| ticket.is_open())
-                                .and_then(|ticket| ticket.latest_assignment())
-                                .filter(|assignment| {
-                                    assignment.id == *assignment_id
-                                        && assignment.status == AssignmentStatus::Running
-                                })
+                            let Some(current) =
+                                reporting_assignment(&eng, ticket_id, assignment_id)
                             else {
                                 continue;
                             };
@@ -726,18 +765,10 @@ where
                         (exec_res, None)
                     };
                     let mut eng = self.engine.lock().unwrap();
+                    let still_current =
+                        reporting_assignment(&eng, ticket_id, assignment_id).is_some();
                     match exec_res {
                         Ok(worker_out) => {
-                            let still_current = eng
-                                .state
-                                .tickets
-                                .get(ticket_id)
-                                .filter(|ticket| ticket.is_open())
-                                .and_then(|ticket| ticket.latest_assignment())
-                                .is_some_and(|assignment| {
-                                    assignment.id == *assignment_id
-                                        && assignment.status != AssignmentStatus::Ended
-                                });
                             let continued = still_current
                                 && continuation.as_ref().is_some_and(|git_status| {
                                     eng.continue_issue_assignment(
@@ -771,7 +802,9 @@ where
                             }
                         }
                         Err(e) => {
-                            record_effect_failure(&mut eng, eff, e.to_string());
+                            if still_current {
+                                record_effect_failure(&mut eng, eff, e.to_string());
+                            }
                             self.store.save_engine_state(&eng.state, now)?;
                         }
                     }
