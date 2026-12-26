@@ -1,5 +1,6 @@
 //! Local `axum` Management Console & Worker-Callback HTTP API (`127.0.0.1:3082`).
 
+mod changes;
 mod stream;
 
 use crate::config::{AgentIdentityConfig, NexusConfig, ToolProbe, probe_environment};
@@ -140,6 +141,8 @@ pub fn build_http_router(state: SharedAppState) -> Router {
         .route("/api/state", get(handle_get_state))
         .route("/api/tickets", get(handle_get_tickets))
         .route("/api/tickets/stop", post(handle_stop_ticket))
+        .route("/api/tickets/{id}/diff", get(changes::diff))
+        .route("/api/tickets/{id}/rework", post(changes::rework))
         .route("/api/triggers", post(handle_post_trigger))
         .route("/api/sop/issues", post(handle_sop_issue))
         .route("/api/chat/simulate", post(handle_simulate_chat))
