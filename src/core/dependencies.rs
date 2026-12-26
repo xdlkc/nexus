@@ -1,6 +1,8 @@
 //! Merge gates are derived from the same durable ticket snapshot as the effect queue.
 use super::engine::{Engine, EngineState, IntakeDisposition, has_unread_human_input};
-use super::model::{AdmissionStrength, ChannelAddress, EffectKind, SourceKindId, Ticket, Trigger};
+use super::model::{
+    AdmissionStrength, ChannelAddress, EffectKind, ExecutionTarget, SourceKindId, Ticket, Trigger,
+};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -9,6 +11,41 @@ pub struct TicketDependency {
     pub child_id: String,
     pub prerequisite_ids: BTreeSet<String>,
     pub created_at: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TeamTask {
+    pub brief: String,
+    pub preset_id: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TeamDispatchRequest {
+    pub request_id: String,
+    pub repo: String,
+    pub specialists: [TeamTask; 2],
+    pub integration: TeamTask,
+}
+
+impl TeamDispatchRequest {
+    pub(crate) fn normalize(&mut self) {
+        self.request_id = self.request_id.trim().to_owned();
+        self.repo = self.repo.trim().to_owned();
+        for task in self.specialists.iter_mut().chain([&mut self.integration]) {
+            task.brief = task.brief.trim().to_owned();
+            task.preset_id = task.preset_id.trim().to_owned();
+        }
+    }
+}
+
+/// The request is compared before resolving presets, which may change after a restart.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TeamDispatch {
+    pub request: TeamDispatchRequest,
+    pub specialist_ids: [String; 2],
+    pub integration_id: String,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -27,6 +64,9 @@ pub struct PrerequisiteStatus<'a> {
     pub reason: &'static str,
     pub merged_prs: usize,
     pub total_prs: usize,
+    /// Validated identifiers for the launch prompt, never worker-supplied report text.
+    #[serde(skip)]
+    pub(crate) merged_pr_numbers: Vec<u64>,
 }
 
 #[derive(Debug, Serialize)]
@@ -65,13 +105,15 @@ impl EngineState {
             .get(child_id)
             .into_iter()
             .flat_map(move |edge| {
-                let repo = self
-                    .tickets
-                    .get(&edge.child_id)
-                    .and_then(Ticket::dependency_repo);
+                let child = self.tickets.get(&edge.child_id);
+                let repo = child.and_then(Ticket::dependency_repo);
+                // A single PR cannot stand in for both specialists' deliveries.
+                let mut team_prs = child
+                    .and_then(|t| t.team_dispatch_id.as_ref())
+                    .map(|_| BTreeSet::new());
                 edge.prerequisite_ids
                     .iter()
-                    .map(move |id| self.prerequisite_status(id, repo))
+                    .map(move |id| self.prerequisite_status(id, repo, team_prs.as_mut()))
             })
     }
 
@@ -79,6 +121,7 @@ impl EngineState {
         &'a self,
         id: &'a str,
         repo: Option<&str>,
+        mut team_prs: Option<&mut BTreeSet<u64>>,
     ) -> PrerequisiteStatus<'a> {
         let mut status = PrerequisiteStatus {
             ticket_id: id,
@@ -87,28 +130,55 @@ impl EngineState {
             reason: "missing_ticket",
             merged_prs: 0,
             total_prs: 0,
+            merged_pr_numbers: Vec::new(),
         };
         let Some(ticket) = self.tickets.get(id) else {
             return status;
         };
         status.title = &ticket.title;
-        if repo.is_none() || ticket.dependency_repo() != repo {
+        let Some(repo) = repo.filter(|name| ticket.dependency_repo() == Some(*name)) else {
             status.reason = "repository_mismatch";
             return status;
-        }
+        };
 
         let mut closed_unmerged = false;
         for follow in &ticket.follows {
-            if !follow.own || !follow.thread_key.starts_with("github:pr:") {
+            if !follow.own {
                 continue;
             }
+            let Some(key) = follow.thread_key.strip_prefix("github:pr:") else {
+                continue;
+            };
             status.total_prs += 1;
-            if let Some(close) = &follow.closed {
-                if close.outcome == "merged" {
-                    status.merged_prs += 1;
-                } else {
-                    closed_unmerged = true;
+            let merged = follow
+                .closed
+                .as_ref()
+                .is_some_and(|c| c.outcome == "merged");
+            if let Some(seen) = &mut team_prs {
+                let Some((name, number)) = key.split_once('#') else {
+                    status.reason = "invalid_pr";
+                    return status;
+                };
+                if !name.eq_ignore_ascii_case(repo) {
+                    status.reason = "repository_mismatch";
+                    return status;
                 }
+                let Some(number) = number.parse::<u64>().ok().filter(|n| *n > 0) else {
+                    status.reason = "invalid_pr";
+                    return status;
+                };
+                if !seen.insert(number) {
+                    status.reason = "duplicate_pr";
+                    return status;
+                }
+                if merged {
+                    status.merged_pr_numbers.push(number);
+                }
+            }
+            if merged {
+                status.merged_prs += 1;
+            } else if follow.closed.is_some() {
+                closed_unmerged = true;
             }
         }
         let end = ticket.ended.as_ref();
@@ -179,8 +249,7 @@ pub enum ChildError {
 const WEB_SOURCE: &str = "web-workspace";
 
 impl Engine {
-    /// The only edge insertion operation. All prerequisites must already
-    /// exist before the new child gets an ID, so no path can form a cycle.
+    /// All prerequisites must exist before the child gets an ID, so no path can form a cycle.
     pub fn create_child_ticket(
         &mut self,
         parent_id: &str,
@@ -240,9 +309,72 @@ impl Engine {
             return Err(ChildError::Conflict);
         }
 
-        let repo = repo.to_owned();
-        let target = parent.current_target();
-        let trigger = self.web_child_trigger(&repo, brief, external_id, now);
+        self.accept_web_ticket(
+            repo.to_owned(),
+            brief,
+            external_id,
+            parent.current_target(),
+            prerequisite_ids,
+            now,
+        )
+    }
+
+    /// Called on an unpublished snapshot after checking the request ID and resolving
+    /// all three presets. The join is a normal queued child with two existing parents.
+    pub(crate) fn stage_team_dispatch(
+        &mut self,
+        request: TeamDispatchRequest,
+        [first, second, integration]: [ExecutionTarget; 3],
+        now: &str,
+    ) -> Result<(), ChildError> {
+        let mut accept = |role: &str, task: &TeamTask, target, prerequisites| {
+            self.accept_web_ticket(
+                request.repo.clone(),
+                &task.brief,
+                format!("team:{}:{role}", request.request_id),
+                target,
+                prerequisites,
+                now,
+            )
+        };
+        let specialist_ids = [
+            accept("first", &request.specialists[0], first, BTreeSet::new())?,
+            accept("second", &request.specialists[1], second, BTreeSet::new())?,
+        ];
+        let integration_id = accept(
+            "integration",
+            &request.integration,
+            integration,
+            BTreeSet::from(specialist_ids.clone()),
+        )?;
+        for id in specialist_ids.iter().chain([&integration_id]) {
+            self.state
+                .tickets
+                .get_mut(id)
+                .expect("just accepted")
+                .team_dispatch_id = Some(request.request_id.clone());
+        }
+        self.state.team_dispatches.insert(
+            request.request_id.clone(),
+            TeamDispatch {
+                request,
+                specialist_ids,
+                integration_id,
+            },
+        );
+        Ok(())
+    }
+
+    fn accept_web_ticket(
+        &mut self,
+        repo: String,
+        brief: &str,
+        external_id: String,
+        target: ExecutionTarget,
+        prerequisite_ids: BTreeSet<String>,
+        now: &str,
+    ) -> Result<String, ChildError> {
+        let trigger = self.web_ticket_trigger(&repo, brief, external_id, now);
         let trigger_id = trigger.id.clone();
         let thread_key = trigger.thread_key.clone();
         let strength = AdmissionStrength::Explicit;
@@ -265,7 +397,7 @@ impl Engine {
             .chars()
             .take(72)
             .collect();
-        let child_id = self
+        let ticket_id = self
             .accept_ticket(
                 &trigger_id,
                 title,
@@ -277,18 +409,20 @@ impl Engine {
                 now,
             )
             .map_err(ChildError::Acceptance)?;
-        self.state.dependencies.insert(
-            child_id.clone(),
-            TicketDependency {
-                child_id: child_id.clone(),
-                prerequisite_ids,
-                created_at: now.to_owned(),
-            },
-        );
-        Ok(child_id)
+        if !prerequisite_ids.is_empty() {
+            self.state.dependencies.insert(
+                ticket_id.clone(),
+                TicketDependency {
+                    child_id: ticket_id.clone(),
+                    prerequisite_ids,
+                    created_at: now.to_owned(),
+                },
+            );
+        }
+        Ok(ticket_id)
     }
 
-    fn web_child_trigger(
+    fn web_ticket_trigger(
         &mut self,
         repo: &str,
         brief: &str,

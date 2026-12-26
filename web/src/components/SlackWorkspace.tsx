@@ -43,6 +43,7 @@ import type {
 } from '../types/nexus';
 import { ApprovalInbox } from './ApprovalInbox';
 import { StepTimelineItem } from './StepBadge';
+import { TeamDispatch } from './TeamDispatch';
 import { TicketDependencies } from './TicketDependencies';
 import { WorktreeReview } from './WorktreeReview';
 
@@ -1106,6 +1107,18 @@ export const SlackWorkspace: React.FC<SlackWorkspaceProps> = ({
             </button>
           </div>
         </header>
+
+        {channel.kind === 'repo' && overview && (
+          <TeamDispatch
+            key={channel.repo} repo={channel.repo} overview={overview}
+            autoRefresh={autoRefresh} onRefresh={onRefresh}
+            onOpen={id => {
+              setDrawerTab('thread');
+              setActiveThreadKey(id);
+              if (!overview.state.tickets[id]) void onRefresh();
+            }}
+          />
+        )}
 
         {/* Scrollable Message Stream */}
         <div

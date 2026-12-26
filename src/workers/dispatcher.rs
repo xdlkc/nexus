@@ -1,6 +1,7 @@
 //! Priority-aware Worker concurrency slots (`WorkerSlots`) and Worker prompt builder.
 
 use super::history::HistoryScope;
+use crate::core::dependencies::DependencyState;
 use crate::core::engine::EngineState;
 use crate::core::model::{Assignment, OutboxStatus, Ticket, TicketInputKind};
 use crate::infra::store::SqliteStore;
@@ -126,6 +127,33 @@ pub fn append_repo_lessons(
     Ok(())
 }
 
+fn team_instructions(state: &EngineState, ticket: &Ticket) -> Option<String> {
+    let team = state
+        .team_dispatches
+        .get(ticket.team_dispatch_id.as_ref()?)?;
+    let repo = &team.request.repo;
+    if team.specialist_ids.contains(&ticket.id) {
+        return Some(format!(
+            "## Implementation specialist\nPublish your own PR against `{repo}` and report only that owned PR. \
+             Set `pull_request_url` to its full URL and `pull_request_thread_key` to `github:pr:{repo}#N` (replace N with the PR number) in your ready report. \
+             Integration waits for its merge. Do not merge it yourself."
+        ));
+    }
+    let mut lines = vec!["## Integration handoff (merged PRs)".to_owned()];
+    for parent in state.prerequisites(&ticket.id) {
+        if parent.state != DependencyState::Satisfied {
+            return None;
+        }
+        for number in parent.merged_pr_numbers {
+            lines.push(format!(
+                "- `{}` [github:pr:{repo}#{number}](https://github.com/{repo}/pull/{number})",
+                parent.ticket_id
+            ));
+        }
+    }
+    Some(lines.join("\n"))
+}
+
 /// Builds the Worker prompt enriched with chronological Chat Conversation History and Persistent Memory (`MEMORY.md`).
 pub fn build_worker_prompt_with_memory(
     ticket: &Ticket,
@@ -153,10 +181,14 @@ pub fn build_worker_prompt_with_memory(
         assignment.target.think_effort.as_str(),
     ));
 
-    let abs_memory_path = state_dir.map(|d| {
-        let base = std::fs::canonicalize(d).unwrap_or_else(|_| d.to_path_buf());
-        base.join("MEMORY.md")
-    });
+    // MEMORY.md automatically includes other workers' briefs and report text.
+    // Keep the three threads isolated and pass only confirmed PRs across the join.
+    let abs_memory_path = state_dir
+        .filter(|_| ticket.team_dispatch_id.is_none())
+        .map(|d| {
+            let base = std::fs::canonicalize(d).unwrap_or_else(|_| d.to_path_buf());
+            base.join("MEMORY.md")
+        });
 
     if let Some(mem_path) = &abs_memory_path
         && let Ok(mem_content) = std::fs::read_to_string(mem_path)
@@ -171,6 +203,9 @@ pub fn build_worker_prompt_with_memory(
     }
 
     if let Some(state) = engine_state {
+        if let Some(instructions) = team_instructions(state, ticket) {
+            sections.push(instructions);
+        }
         let scope = HistoryScope::new(ticket, state);
 
         let unread_trigger_ids: BTreeSet<&str> = ticket

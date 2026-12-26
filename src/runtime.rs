@@ -437,14 +437,6 @@ where
                                 let assign =
                                     ticket.latest_assignment().expect("checked by can_launch");
                                 let priority = infer_launch_priority(ticket);
-                                let prompt_input_ids: BTreeSet<String> =
-                                    ticket.inputs.iter().map(|inp| inp.id.clone()).collect();
-                                let prompt = build_worker_prompt_with_memory(
-                                    ticket,
-                                    assign,
-                                    Some(&eng.state),
-                                    Some(&cfg.state_dir),
-                                );
                                 let github_issue = ticket.github_issue().map(|(repo, number)| {
                                     let gh_bin = if cfg.github.gh_bin == Path::new("gh") {
                                         cfg.state_dir.join("worker-bin").join("gh-agent")
@@ -463,10 +455,11 @@ where
                                     .as_deref()
                                     .map(|repo| cfg.workspace_profile(repo))
                                     .unwrap_or_default();
-                                // Reviewed signals and environment setup both require the
-                                // selected repository. Never bootstrap a fallback checkout.
+                                // A dispatch authorizes only its selected checkout, including
+                                // for the two roots that have no dependency edges.
                                 let required_repo = ticket.repo.as_ref().filter(|_| {
                                     github_issue.is_some()
+                                        || ticket.team_dispatch_id.is_some()
                                         || ticket.approved_spec.is_some()
                                         || profile.enabled()
                                 });
@@ -561,8 +554,6 @@ where
                                     ticket.created_at.clone(),
                                     budget_repo,
                                     assign.clone(),
-                                    prompt_input_ids,
-                                    prompt,
                                     profile,
                                     repo_checkout,
                                     lesson_repo,
@@ -590,8 +581,6 @@ where
                         ticket_created_at,
                         budget_repo,
                         assign,
-                        prompt_input_ids,
-                        mut prompt,
                         profile,
                         repo_checkout,
                         lesson_repo,
@@ -664,7 +653,7 @@ where
                             LaunchKind::Launch
                         },
                     };
-                    let max_turns;
+                    let (max_turns, prompt_input_ids, mut prompt);
                     let preflight_error = if valid_worktree && profile.enabled() {
                         profile
                             .run(wt_path, &state_dir, ticket_id, assignment_id, || {
@@ -736,6 +725,16 @@ where
                                 continue;
                             }
                         }
+                        // Take inputs and the integration handoff from the same snapshot
+                        // as the final merge check, after asynchronous worktree setup.
+                        let ticket = &eng.state.tickets[ticket_id];
+                        prompt_input_ids = ticket.inputs.iter().map(|inp| inp.id.clone()).collect();
+                        prompt = build_worker_prompt_with_memory(
+                            ticket,
+                            &assign,
+                            Some(&eng.state),
+                            Some(&state_dir),
+                        );
                         match reserve_worker_launch(&self.store, &mut eng, &launch, false) {
                             Ok(Some(turns)) => max_turns = turns,
                             stopped => {

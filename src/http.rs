@@ -164,6 +164,7 @@ pub fn build_http_router(state: SharedAppState) -> Router {
             post(dependencies::create),
         )
         .route("/api/tickets/{id}/dependencies", get(dependencies::get))
+        .route("/api/team-dispatches", post(dependencies::dispatch))
         .route("/api/tickets/{id}/evidence", get(changes::evidence::read))
         .route(
             "/api/tickets/{id}/evidence/refresh",
@@ -258,6 +259,7 @@ struct OverviewQuery {
 struct Overview {
     state: EngineState,
     config: NexusConfig,
+    team_dispatch_presets: BTreeMap<&'static str, ExecutionTarget>,
     memory: String,
     toolchain: Vec<ToolProbe>,
 }
@@ -298,6 +300,7 @@ async fn handle_get_overview(
     };
     Json(Overview {
         state,
+        team_dispatch_presets: dependencies::team_presets(&config),
         config,
         memory,
         toolchain,
