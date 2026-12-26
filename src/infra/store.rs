@@ -90,6 +90,29 @@ impl SqliteStore {
     pub fn save_engine_state(&self, state: &EngineState, now: &str) -> anyhow::Result<()> {
         let json_str = serde_json::to_string(state)?;
         let conn = self.conn.lock().map_err(|e| anyhow::anyhow!("{e}"))?;
+        Self::upsert_engine_state(&conn, &json_str, now)
+    }
+
+    /// Commits one source's cursor updates together with the state produced by that poll.
+    pub fn save_poll_checkpoint(
+        &self,
+        state: &EngineState,
+        source_id: &str,
+        updated_cursors: &[(String, String)],
+        now: &str,
+    ) -> anyhow::Result<()> {
+        let json_str = serde_json::to_string(state)?;
+        let mut conn = self.conn.lock().map_err(|e| anyhow::anyhow!("{e}"))?;
+        let tx = conn.transaction()?;
+        Self::upsert_engine_state(&tx, &json_str, now)?;
+        for (key, value) in updated_cursors {
+            Self::upsert_cursor(&tx, source_id, key, value, now)?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    fn upsert_engine_state(conn: &Connection, json_str: &str, now: &str) -> anyhow::Result<()> {
         conn.execute(
             "INSERT INTO engine_state (id, state_json, updated_at)
              VALUES (1, ?1, ?2)
@@ -121,6 +144,16 @@ impl SqliteStore {
         now: &str,
     ) -> anyhow::Result<()> {
         let conn = self.conn.lock().map_err(|e| anyhow::anyhow!("{e}"))?;
+        Self::upsert_cursor(&conn, source_id, cursor_key, cursor_val, now)
+    }
+
+    fn upsert_cursor(
+        conn: &Connection,
+        source_id: &str,
+        cursor_key: &str,
+        cursor_val: &str,
+        now: &str,
+    ) -> anyhow::Result<()> {
         conn.execute(
             "INSERT INTO source_cursors (source_id, cursor_key, cursor_val, updated_at)
              VALUES (?1, ?2, ?3, ?4)
@@ -165,6 +198,43 @@ impl SqliteStore {
                updated_at = excluded.updated_at",
             params![key, json_str, now],
         )?;
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn poll_checkpoint_rolls_back_earlier_cursors_on_later_failure() -> anyhow::Result<()> {
+        let store = SqliteStore::open_in_memory()?;
+        store.conn.lock().unwrap().execute_batch(
+            "CREATE TRIGGER reject_second BEFORE INSERT ON source_cursors
+             WHEN NEW.cursor_key = 'second'
+             BEGIN SELECT RAISE(ABORT, 'second cursor rejected'); END;",
+        )?;
+        let state = EngineState::default();
+        let cursors = [("first".into(), "1".into()), ("second".into(), "2".into())];
+        let now = "2026-11-03T04:00:00Z";
+        let err = store
+            .save_poll_checkpoint(&state, "source", &cursors, now)
+            .unwrap_err();
+        assert!(err.to_string().contains("second cursor rejected"));
+        assert!(store.load_engine_state()?.is_none());
+        assert!(store.get_cursor("source", "first")?.is_none());
+        assert!(store.get_cursor("source", "second")?.is_none());
+
+        store
+            .conn
+            .lock()
+            .unwrap()
+            .execute_batch("DROP TRIGGER reject_second")?;
+        store.save_poll_checkpoint(&state, "source", &cursors, now)?;
+        assert!(store.load_engine_state()?.is_some());
+        for (key, value) in cursors {
+            assert_eq!(store.get_cursor("source", &key)?, Some(value));
+        }
         Ok(())
     }
 }

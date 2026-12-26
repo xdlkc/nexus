@@ -4,11 +4,13 @@
 use crate::adapters::feishu::{FeishuAdapter, IMPLICIT_TASK_ELIGIBLE};
 use crate::adapters::github::GithubAdapter;
 use crate::adapters::im_channels::DingtalkAdapter;
-use crate::adapters::traits::{ChannelAdapter, SourceAdapter};
+use crate::adapters::traits::{ChannelAdapter, SourceAdapter, SourcePollOutput};
 use crate::config::NexusConfig;
 use crate::core::engine::Engine;
 use crate::core::gate::evaluate_gate_strength;
-use crate::core::model::{AssignmentStatus, EffectKind, HarnessKind, ReportStatus};
+use crate::core::model::{
+    AdmissionStrength, AssignmentStatus, ChannelAddress, EffectKind, HarnessKind, ReportStatus,
+};
 use crate::infra::effects::{
     mark_outbox_sent, pop_next_effect_at, record_effect_failure, retry_github_issue_eval,
 };
@@ -86,7 +88,7 @@ where
         })
     }
 
-    /// Polls configured Feishu (`lark-cli`) and GitHub (`gh`) sources and drains all resulting Effects.
+    /// Polls configured sources and drains all resulting Effects.
     pub async fn tick(&mut self, now: &str) -> anyhow::Result<RuntimeTickSummary> {
         let mut summary = RuntimeTickSummary::default();
         self.poll_sources(&mut summary, now).await?;
@@ -94,13 +96,13 @@ where
         Ok(summary)
     }
 
-    /// Polls Feishu (`lark-cli`) and GitHub (`gh`) adapters, feeding events through Tier-0 Gate into `Engine`.
+    /// Polls Feishu, DingTalk and GitHub, checkpointing each successful poll independently.
     pub async fn poll_sources(
         &mut self,
         summary: &mut RuntimeTickSummary,
         now: &str,
     ) -> anyhow::Result<()> {
-        let (mut feishu_cfg, mut dingtalk_cfg, mut github_cfg, policy, accept_mode) = {
+        let (feishu, dingtalk, github, policy, default_accept_mode) = {
             let cfg = self.config.lock().unwrap();
             let eng = self.engine.lock().unwrap();
             let mut g_cfg = cfg.github.clone();
@@ -124,136 +126,91 @@ where
                 }
             }
             (
-                cfg.feishu.clone(),
-                cfg.dingtalk.clone(),
-                g_cfg,
+                FeishuAdapter::new(cfg.feishu.clone()),
+                DingtalkAdapter::new(cfg.dingtalk.clone()),
+                GithubAdapter::new(g_cfg),
                 cfg.admission_policy(),
-                eng.state.accept_mode.unwrap_or(cfg.accept_mode),
+                cfg.accept_mode,
             )
         };
 
-        // 1. Poll Feishu (`lark-cli`) if chats or bot identity are configured
-        if !feishu_cfg.chat_ids.is_empty() || feishu_cfg.bot_open_id.is_some() {
+        let mut checkpoint = |source_id: &str, poll: SourcePollOutput| -> anyhow::Result<()> {
+            // Other writers can change the engine during adapter I/O. Stage from the latest
+            // state and keep the lock through commit so none of their changes are lost.
+            let mut live = self.engine.lock().unwrap();
+            let mut staged = Engine::from_state(live.state.clone());
+            let accept_mode = staged.state.accept_mode.unwrap_or(default_accept_mode);
+            let polled_triggers = poll.triggers.len();
+            let closed_threads = poll.closed_threads.len();
+
+            for mut trig in poll.triggers {
+                let is_subscribed_thread = staged
+                    .state
+                    .threads
+                    .get(&trig.thread_key)
+                    .is_some_and(|t| !t.subscribed_tickets.is_empty());
+                let mut strength = evaluate_gate_strength(
+                    &trig.actor_id,
+                    trig.actor_is_bot,
+                    trig.addressed_agent || is_subscribed_thread,
+                    &policy,
+                    accept_mode,
+                );
+                if is_subscribed_thread
+                    && !trig.actor_is_bot
+                    && strength == AdmissionStrength::NotAdmitted
+                {
+                    strength = AdmissionStrength::Explicit;
+                }
+                if let Some(ChannelAddress::FeishuTopic { chat_id, .. }) = &trig.reply_channel
+                    && strength == AdmissionStrength::Inferred
+                    && !trig.actor_is_bot
+                    && policy.allowed_actors.contains(&trig.actor_id)
+                    && feishu.config.chat_ids.contains(chat_id)
+                {
+                    trig.meta
+                        .insert(IMPLICIT_TASK_ELIGIBLE.to_owned(), true.into());
+                }
+                staged.receive_trigger(trig, strength);
+            }
+            for (thread_key, outcome) in poll.closed_threads {
+                staged.thread_closed(&thread_key, &outcome, now);
+            }
+
+            self.store.save_poll_checkpoint(
+                &staged.state,
+                source_id,
+                &poll.updated_cursors,
+                now,
+            )?;
+            *live = staged;
+            summary.polled_triggers += polled_triggers;
+            summary.closed_threads += closed_threads;
+            Ok(())
+        };
+
+        if !feishu.config.chat_ids.is_empty() || feishu.config.bot_open_id.is_some() {
             let cursor = self
                 .store
-                .get_cursor(&feishu_cfg.source_id, "latest_create_time_ms")?;
-            let adapter = FeishuAdapter::new(std::mem::take(&mut feishu_cfg));
-            if let Ok(poll_out) = adapter.poll(cursor.as_deref()).await {
-                let mut eng = self.engine.lock().unwrap();
-                for mut trig in poll_out.triggers {
-                    let is_subscribed_thread = eng
-                        .state
-                        .threads
-                        .get(&trig.thread_key)
-                        .is_some_and(|t| !t.subscribed_tickets.is_empty());
-                    let mut strength = evaluate_gate_strength(
-                        &trig.actor_id,
-                        trig.actor_is_bot,
-                        trig.addressed_agent || is_subscribed_thread,
-                        &policy,
-                        accept_mode,
-                    );
-                    if is_subscribed_thread
-                        && !trig.actor_is_bot
-                        && strength == crate::core::model::AdmissionStrength::NotAdmitted
-                    {
-                        strength = crate::core::model::AdmissionStrength::Explicit;
-                    }
-                    if strength == crate::core::model::AdmissionStrength::Inferred
-                        && !trig.actor_is_bot
-                        && policy.allowed_actors.contains(&trig.actor_id)
-                        && matches!(
-                            &trig.reply_channel,
-                            Some(crate::core::model::ChannelAddress::FeishuTopic { chat_id, .. })
-                                if adapter.config.chat_ids.contains(chat_id)
-                        )
-                    {
-                        trig.meta
-                            .insert(IMPLICIT_TASK_ELIGIBLE.to_owned(), true.into());
-                    }
-                    eng.receive_trigger(trig, strength);
-                    summary.polled_triggers += 1;
-                }
-                for (ck, cv) in poll_out.updated_cursors {
-                    let _ = self.store.set_cursor(adapter.source_id(), &ck, &cv, now);
-                }
-                self.store.save_engine_state(&eng.state, now)?;
+                .get_cursor(feishu.source_id(), "latest_create_time_ms")?;
+            if let Ok(poll) = feishu.poll(cursor.as_deref()).await {
+                checkpoint(feishu.source_id(), poll)?;
             }
         }
 
-        // 1b. Poll DingTalk (`dws`) if chats are configured
-        if !dingtalk_cfg.chat_ids.is_empty() {
+        if !dingtalk.config.chat_ids.is_empty() {
             let cursor = self
                 .store
-                .get_cursor(&dingtalk_cfg.source_id, "latest_create_time")?;
-            let adapter = DingtalkAdapter::new(std::mem::take(&mut dingtalk_cfg));
-            if let Ok(poll_out) = adapter.poll(cursor.as_deref()).await {
-                let mut eng = self.engine.lock().unwrap();
-                for trig in poll_out.triggers {
-                    let is_subscribed_thread = eng
-                        .state
-                        .threads
-                        .get(&trig.thread_key)
-                        .is_some_and(|t| !t.subscribed_tickets.is_empty());
-                    let mut strength = evaluate_gate_strength(
-                        &trig.actor_id,
-                        trig.actor_is_bot,
-                        trig.addressed_agent || is_subscribed_thread,
-                        &policy,
-                        accept_mode,
-                    );
-                    if is_subscribed_thread
-                        && !trig.actor_is_bot
-                        && strength == crate::core::model::AdmissionStrength::NotAdmitted
-                    {
-                        strength = crate::core::model::AdmissionStrength::Explicit;
-                    }
-                    eng.receive_trigger(trig, strength);
-                    summary.polled_triggers += 1;
-                }
-                for (ck, cv) in poll_out.updated_cursors {
-                    let _ = self.store.set_cursor(adapter.source_id(), &ck, &cv, now);
-                }
-                self.store.save_engine_state(&eng.state, now)?;
+                .get_cursor(dingtalk.source_id(), "latest_create_time")?;
+            if let Ok(poll) = dingtalk.poll(cursor.as_deref()).await {
+                checkpoint(dingtalk.source_id(), poll)?;
             }
         }
 
-        // 2. Poll GitHub (`gh`) if repositories or followed PRs are configured
-        if !github_cfg.repos.is_empty() || !github_cfg.followed_pr_threads.is_empty() {
-            let cursor = self.store.get_cursor(&github_cfg.source_id, "since_iso")?;
-            let adapter = GithubAdapter::new(std::mem::take(&mut github_cfg));
-            if let Ok(poll_out) = adapter.poll(cursor.as_deref()).await {
-                let mut eng = self.engine.lock().unwrap();
-                for trig in poll_out.triggers {
-                    let is_subscribed_thread = eng
-                        .state
-                        .threads
-                        .get(&trig.thread_key)
-                        .is_some_and(|t| !t.subscribed_tickets.is_empty());
-                    let mut strength = evaluate_gate_strength(
-                        &trig.actor_id,
-                        trig.actor_is_bot,
-                        trig.addressed_agent || is_subscribed_thread,
-                        &policy,
-                        accept_mode,
-                    );
-                    if is_subscribed_thread
-                        && !trig.actor_is_bot
-                        && strength == crate::core::model::AdmissionStrength::NotAdmitted
-                    {
-                        strength = crate::core::model::AdmissionStrength::Explicit;
-                    }
-                    eng.receive_trigger(trig, strength);
-                    summary.polled_triggers += 1;
-                }
-                for (pr_thread, outcome) in poll_out.closed_threads {
-                    eng.thread_closed(&pr_thread, &outcome, now);
-                    summary.closed_threads += 1;
-                }
-                for (ck, cv) in poll_out.updated_cursors {
-                    let _ = self.store.set_cursor(adapter.source_id(), &ck, &cv, now);
-                }
-                self.store.save_engine_state(&eng.state, now)?;
+        if !github.config.repos.is_empty() || !github.config.followed_pr_threads.is_empty() {
+            let cursor = self.store.get_cursor(github.source_id(), "since_iso")?;
+            if let Ok(poll) = github.poll(cursor.as_deref()).await {
+                checkpoint(github.source_id(), poll)?;
             }
         }
 
