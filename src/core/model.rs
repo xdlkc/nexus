@@ -533,6 +533,8 @@ pub struct Ticket {
     pub origin_trigger_id: String,
     pub origin_thread_key: String,
     pub mandate: Mandate,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub approved_spec: Option<super::signals::SpecBrief>,
     pub channels: Vec<ChannelAddress>,
     pub subscriptions: BTreeSet<String>,
     pub context_subscriptions: BTreeSet<String>,

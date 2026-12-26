@@ -294,6 +294,25 @@ pub fn build_worker_prompt_with_memory(
         sections.push(input_lines.join("\n"));
     }
 
+    if let Some(spec) = &ticket.approved_spec {
+        let mut brief = vec![
+            "## Approved Specification".to_owned(),
+            format!("**Goal**: {}", spec.goal),
+        ];
+        for (heading, items) in [
+            ("Confirmed assumptions", &spec.assumptions),
+            ("Acceptance criteria", &spec.acceptance_criteria),
+            ("Non-goals", &spec.non_goals),
+        ] {
+            if !items.is_empty() {
+                brief.push(format!("### {heading}"));
+                brief.extend(items.iter().map(|item| format!("- {item}")));
+            }
+        }
+        brief.push("Verify each acceptance criterion and report the evidence. Stay within the approved scope.".to_owned());
+        sections.push(brief.join("\n"));
+    }
+
     let memory_instruction = match abs_memory_path {
         Some(p) => format!(
             "\n9. Maintain conversational continuity using `Recent Conversation History in This Chat` and `Persistent Long-Term Memory` above. When the user tells you personal details, preferences, long-term project rules, or when you reach agreed conclusions, decisions, or ideas during discussions, proactively save or append them to `{}`.",

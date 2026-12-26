@@ -382,6 +382,7 @@ where
                                 if let Some((repo, _)) = ticket.github_issue() {
                                     ticket.repo = Some(repo.to_owned());
                                     if state.accept_mode == Some(AcceptMode::Auto)
+                                        && ticket.approved_spec.is_none()
                                         && ticket.assignments.len() == 1
                                         && state
                                             .triggers
@@ -416,7 +417,12 @@ where
                                     let gh_bin = std::fs::canonicalize(&gh_bin).unwrap_or(gh_bin);
                                     (repo.to_owned(), gh_bin)
                                 });
-                                let repo_checkout = if let Some((repo, _)) = &github_issue {
+                                // A reviewed signal authorizes exactly the selected repository.
+                                // Reuse the issue checkout guard, including on later assignments.
+                                let required_repo = ticket.repo.as_ref().filter(|_| {
+                                    github_issue.is_some() || ticket.approved_spec.is_some()
+                                });
+                                let repo_checkout = if let Some(repo) = required_repo {
                                     cfg.repositories.get(repo).cloned()
                                 } else {
                                     ticket
@@ -482,6 +488,7 @@ where
                                     prompt_input_ids,
                                     prompt,
                                     repo_checkout,
+                                    required_repo.cloned(),
                                     github_issue,
                                     cfg.state_dir.clone(),
                                     format!("http://{}", cfg.http_addr),
@@ -506,6 +513,7 @@ where
                         prompt_input_ids,
                         prompt,
                         repo_checkout,
+                        required_repo,
                         github_issue,
                         state_dir,
                         api_url,
@@ -549,7 +557,7 @@ where
                     }
 
                     let wt_path = Path::new(&assign.worktree_dir);
-                    let prepared = (github_issue.is_none()
+                    let prepared = (required_repo.is_none()
                         || repo_checkout
                             .as_ref()
                             .is_some_and(|repo| repo.join(".git").exists()))
@@ -557,7 +565,7 @@ where
                             .await
                             .is_ok();
                     let branch = format!("agent/{short_name}");
-                    let valid_issue_worktree = github_issue.is_some()
+                    let valid_worktree = required_repo.is_some()
                         && prepared
                         && is_issue_worktree(wt_path, repo_checkout.as_deref(), &branch).await;
                     {
@@ -574,8 +582,8 @@ where
                             self.store.save_engine_state(&eng.state, now)?;
                             continue;
                         };
-                        if let Some((repo, _)) = &github_issue {
-                            if !valid_issue_worktree {
+                        if let Some(repo) = &required_repo {
+                            if !valid_worktree {
                                 let empty_consumed = BTreeSet::new();
                                 let _ = eng.record_worker_report_for_inputs(
                                     ticket_id, ReportStatus::Blocked,
@@ -593,8 +601,10 @@ where
                                 self.store.save_engine_state(&eng.state, now)?;
                                 continue;
                             }
-                            assignment.status = AssignmentStatus::Running;
-                            self.store.save_engine_state(&eng.state, now)?;
+                            if github_issue.is_some() {
+                                assignment.status = AssignmentStatus::Running;
+                                self.store.save_engine_state(&eng.state, now)?;
+                            }
                         }
                     }
 
