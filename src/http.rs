@@ -1,11 +1,13 @@
 //! Local `axum` Management Console & Worker-Callback HTTP API (`127.0.0.1:3082`).
 
+mod stream;
+
 use crate::config::{AgentIdentityConfig, NexusConfig, ToolProbe, probe_environment};
 use crate::core::engine::{Engine, EngineState};
 use crate::core::gate::{evaluate_gate_strength, parse_inline_target_directive};
 use crate::core::model::{
-    AcceptMode, AdmissionStrength, ChannelAddress, ExecutionTarget, HarnessKind, ReportStatus,
-    SourceKindId, ThinkEffort, Trigger,
+    AcceptMode, AdmissionStrength, AssignmentStatus, ChannelAddress, ExecutionTarget, HarnessKind,
+    ReportStatus, SourceKindId, ThinkEffort, Trigger,
 };
 use crate::core::recall::RecallCaller;
 use crate::infra::shims::provision_agent_workspace_from_config;
@@ -14,7 +16,7 @@ use crate::router::jev::{JevTriageInput, preview_jev_triage};
 use crate::router::jev_http::{HeuristicJevClassifier, HttpJevClient, HttpJevConfig};
 use crate::router::orchestrator::RouterLlmConfig;
 use crate::workers::driver::{
-    WorkerTraceStep, extract_github_pr_reference, read_worker_trace_steps,
+    WorkerTraceStep, extract_github_pr_reference, read_worker_trace_records,
 };
 use axum::{
     Json, Router,
@@ -155,6 +157,7 @@ pub fn build_http_router(state: SharedAppState) -> Router {
         .route("/api/worker/report", post(handle_worker_report))
         .route("/api/worker/read", get(handle_worker_read))
         .route("/api/worker/trace", get(handle_get_worker_trace))
+        .route("/api/worker/trace/stream", get(stream::handle))
         .route("/api/worker/handback", post(handle_worker_handback))
         .route(
             "/api/worker/switch-target",
@@ -271,7 +274,13 @@ async fn handle_get_tickets(State(app): State<SharedAppState>) -> Json<serde_jso
 async fn handle_get_worker_trace(
     State(app): State<SharedAppState>,
     Query(query): Query<WorkerTraceQuery>,
-) -> Json<serde_json::Value> {
+) -> Result<Json<serde_json::Value>, StatusCode> {
+    tokio::task::spawn_blocking(move || worker_trace_snapshot(app, query))
+        .await
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)
+}
+
+fn worker_trace_snapshot(app: SharedAppState, query: WorkerTraceQuery) -> Json<serde_json::Value> {
     let state_dir = app.config.lock().unwrap().state_dir.clone();
     let eng = app.engine.lock().unwrap();
 
@@ -293,7 +302,8 @@ async fn handle_get_worker_trace(
         }));
     };
 
-    let mut steps: Vec<WorkerTraceStep> = Vec::new();
+    let mut steps = Vec::new();
+    let mut live = None;
     let historical_messages = std::cell::OnceCell::new();
     for asg in &ticket.assignments {
         if let Some(filter_asg) = &query.assignment_id
@@ -301,11 +311,26 @@ async fn handle_get_worker_trace(
         {
             continue;
         }
-        let disk_steps = read_worker_trace_steps(&state_dir, &asg.id);
+        let mut disk_steps = read_worker_trace_records(&state_dir, &asg.id);
+        disk_steps.retain(|(_, step)| step.ticket_id == ticket.id);
+        if ticket.is_open()
+            && asg.status != AssignmentStatus::Ended
+            && ticket.latest_assignment().is_some_and(|a| a.id == asg.id)
+        {
+            live = Some(serde_json::json!({
+                "assignment_id": asg.id,
+                "cursor": disk_steps.last().map_or(0, |(cursor, _)| *cursor),
+            }));
+        }
         if !disk_steps.is_empty() {
-            steps.extend(disk_steps);
+            steps.extend(
+                disk_steps
+                    .into_iter()
+                    .map(|(cursor, step)| stream::SnapshotStep::recorded(cursor, step)),
+            );
         } else {
             // Synthesize trajectory for historical assignments that ran before JSONL trace persistence
+            let mut push_historical = |step: WorkerTraceStep| steps.push(step.into());
             let mut seq = 1usize;
             let input_preview = ticket
                 .inputs
@@ -313,7 +338,7 @@ async fn handle_get_worker_trace(
                 .map(|inp| format!("{:?}", inp.kind))
                 .collect::<Vec<_>>()
                 .join("\n");
-            steps.push(WorkerTraceStep {
+            push_historical(WorkerTraceStep {
                 seq,
                 at: asg.started_at.clone(),
                 assignment_id: asg.id.clone(),
@@ -347,7 +372,7 @@ async fn handle_get_worker_trace(
             for ob in messages {
                 seq += 1;
                 let is_thinking = ob.body.starts_with("💭");
-                steps.push(WorkerTraceStep {
+                push_historical(WorkerTraceStep {
                     seq,
                     at: ob.created_at.clone(),
                     assignment_id: asg.id.clone(),
@@ -368,7 +393,7 @@ async fn handle_get_worker_trace(
 
             if let Some(rep) = &asg.latest_report {
                 seq += 1;
-                steps.push(WorkerTraceStep {
+                push_historical(WorkerTraceStep {
                     seq,
                     at: rep.at.clone(),
                     assignment_id: asg.id.clone(),
@@ -391,6 +416,7 @@ async fn handle_get_worker_trace(
         "title": ticket.title,
         "short_name": ticket.short_name,
         "assignments": ticket.assignments,
+        "live": live,
         "steps": steps,
     }))
 }

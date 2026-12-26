@@ -9,18 +9,22 @@ import {
   Play,
   Terminal,
   FileCode2,
+  ListChecks,
   MessageSquare,
 } from 'lucide-react';
 import type { WorkerTraceStep } from '../types/nexus';
 
-export const StepTimelineItem: React.FC<{
+export const StepTimelineItem = React.memo(function StepTimelineItem({ step, defaultExpanded = false }: {
   step: WorkerTraceStep;
   defaultExpanded?: boolean;
-}> = ({ step, defaultExpanded = false }) => {
+}) {
   const isLong = (step.detail || '').length > 260 || (step.detail || '').split('\n').length > 6;
-  const [expanded, setExpanded] = useState(defaultExpanded || !isLong);
+  const [manualExpansion, setExpanded] = useState<boolean>();
+  const expanded = manualExpansion ?? (defaultExpanded || !isLong);
 
-  const meta = getStepMeta(step.kind);
+  const { delta } = step;
+  const meta = getStepMeta(delta?.kind === 'file_change' || delta?.kind === 'verification'
+    ? delta.kind : step.kind);
 
   return (
     <div className="relative pl-7 pb-4 last:pb-0 group">
@@ -37,14 +41,14 @@ export const StepTimelineItem: React.FC<{
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-2 min-w-0">
             <span className="text-[11px] font-mono px-1.5 py-0.5 rounded bg-slate-800/90 text-slate-400">
-              #{step.seq}
+              {step.seq == null ? 'LIVE' : `#${step.seq}`}
             </span>
             <span
               className={`text-[11px] font-medium px-2 py-0.5 rounded-full border ${meta.badgeClass}`}
             >
               {meta.label}
             </span>
-            <span className="text-xs font-medium text-slate-200 truncate">
+            <span className={`text-xs font-medium text-slate-200 ${step.kind === 'file_change' ? 'break-all' : 'truncate'}`}>
               {step.title}
             </span>
           </div>
@@ -56,7 +60,7 @@ export const StepTimelineItem: React.FC<{
             {isLong && (
               <button
                 type="button"
-                onClick={() => setExpanded((v) => !v)}
+                onClick={() => setExpanded(!expanded)}
                 className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-slate-800/70 hover:bg-slate-700/70 text-slate-300 transition"
               >
                 {expanded ? (
@@ -72,6 +76,20 @@ export const StepTimelineItem: React.FC<{
             )}
           </div>
         </div>
+
+        {delta && (delta.tool || delta.path || delta.exit_code != null) && (
+          <div className="mt-2 flex flex-wrap items-center gap-2 text-[11px] font-mono">
+            {delta.tool && <span className="text-cyan-300">{delta.tool}</span>}
+            {delta.path && !step.title.includes(delta.path) && (
+              <span className="break-all text-slate-300">{delta.path}</span>
+            )}
+            {delta.exit_code != null && (
+              <span className={delta.exit_code === 0 ? 'text-emerald-300' : 'text-rose-300'}>
+                EXIT {delta.exit_code}
+              </span>
+            )}
+          </div>
+        )}
 
         {step.detail && (
           <div className="mt-2.5">
@@ -89,7 +107,7 @@ export const StepTimelineItem: React.FC<{
       </div>
     </div>
   );
-};
+});
 
 function formatTime(iso?: string): string {
   if (!iso) return '';
@@ -116,6 +134,7 @@ function getStepMeta(kind: string) {
         bgClass: 'bg-amber-500/10',
         badgeClass: 'bg-amber-500/10 text-amber-300 border-amber-500/30',
       };
+    case 'tool_execution':
     case 'tool_call':
       return {
         label: 'EXEC / TOOL',
@@ -124,9 +143,18 @@ function getStepMeta(kind: string) {
         bgClass: 'bg-cyan-500/10',
         badgeClass: 'bg-cyan-500/10 text-cyan-300 border-cyan-500/30',
       };
+    case 'verification':
+      return {
+        label: 'VERIFY',
+        icon: <ListChecks className="w-3 h-3 text-sky-400" />,
+        ringClass: 'border-sky-500/40',
+        bgClass: 'bg-sky-500/10',
+        badgeClass: 'bg-sky-500/10 text-sky-300 border-sky-500/30',
+      };
+    case 'file_change':
     case 'tool_result':
       return {
-        label: 'STDOUT / EXIT',
+        label: kind === 'file_change' ? 'FILE' : 'STDOUT / EXIT',
         icon: <FileCode2 className="w-3 h-3 text-emerald-400" />,
         ringClass: 'border-emerald-500/40',
         bgClass: 'bg-emerald-500/10',
@@ -140,9 +168,10 @@ function getStepMeta(kind: string) {
         bgClass: 'bg-purple-500/10',
         badgeClass: 'bg-purple-500/10 text-purple-300 border-purple-500/30',
       };
+    case 'terminal':
     case 'finish':
       return {
-        label: 'READY',
+        label: kind === 'terminal' ? 'END' : 'READY',
         icon: <CheckCircle2 className="w-3 h-3 text-emerald-400" />,
         ringClass: 'border-emerald-500/50',
         bgClass: 'bg-emerald-500/15',

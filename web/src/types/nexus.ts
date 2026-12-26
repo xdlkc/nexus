@@ -240,14 +240,27 @@ export interface NexusOverview {
   toolchain: ToolProbe[];
 }
 
+export interface TraceDelta {
+  cursor: number;
+  assignment_id: string;
+  at: string;
+  kind: 'tool_execution' | 'file_change' | 'verification' | 'usage' | 'terminal';
+  tool: string | null;
+  path: string | null;
+  exit_code: number | null;
+  title: string;
+}
+
 export interface WorkerTraceStep {
-  seq: number;
+  // Only persisted steps have a harness sequence. It can restart on fallback.
+  seq?: number;
   at: string;
   assignment_id: string;
   ticket_id: string;
   kind: 'launch' | 'thinking' | 'tool_call' | 'tool_result' | 'usage' | 'finish' | 'error' | 'message' | string;
   title: string;
   detail: string;
+  delta?: TraceDelta;
 }
 
 export interface WorkerTraceResponse {
@@ -256,6 +269,7 @@ export interface WorkerTraceResponse {
   title?: string;
   short_name?: string;
   assignments?: Assignment[];
+  live?: { assignment_id: string; cursor: number } | null;
   steps: WorkerTraceStep[];
 }
 
