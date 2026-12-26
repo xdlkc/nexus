@@ -7,7 +7,10 @@ use nexus::adapters::github::{
 };
 use nexus::config::NexusConfig;
 use nexus::core::engine::Engine;
-use nexus::core::model::{AcceptMode, EffectKind, HarnessKind, ThinkEffort, TicketStage};
+use nexus::core::model::{
+    AcceptMode, AdmissionStrength, AssignmentStatus, EffectKind, HarnessKind, ReportStatus,
+    TaskKind, ThinkEffort, Ticket, TicketStage,
+};
 use nexus::infra::store::SqliteStore;
 use nexus::router::jev_http::HeuristicJevClassifier;
 use nexus::router::llm::{
@@ -15,7 +18,7 @@ use nexus::router::llm::{
 };
 use nexus::runtime::{NexusRuntime, RuntimeTickSummary};
 use std::os::unix::fs::PermissionsExt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 fn write_executable_script(path: &Path, script: &str) {
@@ -141,6 +144,294 @@ fn github_automation_status_does_not_reopen_human_work() {
     assert_eq!(triggers[0].id, "gh-ic-32");
     assert!(triggers[0].addressed_agent);
     assert_eq!(cursor.as_deref(), Some("2026-11-18T04:02:49Z"));
+}
+
+const WORKER_NOW: &str = "2026-11-03T04:00:00Z";
+
+#[derive(Default)]
+struct CountingPiWorker {
+    models: Mutex<Vec<String>>,
+    stop_during_call: Option<(Arc<Mutex<Engine>>, String)>,
+    fail: bool,
+}
+
+impl LlmClient for CountingPiWorker {
+    async fn complete(
+        &self,
+        request: &LlmCompletionRequest,
+    ) -> anyhow::Result<LlmCompletionResponse> {
+        self.models.lock().unwrap().push(request.model.clone());
+        if let Some((engine, ticket_id)) = &self.stop_during_call {
+            engine
+                .lock()
+                .unwrap()
+                .stop_ticket(ticket_id, "Stop", WORKER_NOW)
+                .unwrap();
+        }
+        if self.fail {
+            anyhow::bail!("Mock Pi failure");
+        }
+        // A non-report tool streams the text as progress before the final report.
+        Ok(LlmCompletionResponse {
+            content: "Checking the parser".to_owned(),
+            tool_calls: vec![
+                LlmToolCall {
+                    id: "read".to_owned(),
+                    name: "read_file".to_owned(),
+                    arguments: serde_json::json!({"path": "README.md"}),
+                },
+                LlmToolCall {
+                    id: "report".to_owned(),
+                    name: "worker_report".to_owned(),
+                    arguments: serde_json::json!({"status": "ready", "summary": "Done"}),
+                },
+            ],
+        })
+    }
+}
+
+struct WorkerFixture {
+    runtime: NexusRuntime<HeuristicJevClassifier, CountingPiWorker>,
+    ticket_id: String,
+    dir: PathBuf,
+}
+
+impl WorkerFixture {
+    fn restore(name: &str, setup: impl FnOnce(&mut Engine, &str)) -> anyhow::Result<Self> {
+        let dir = std::env::temp_dir().join(format!("nexus-{name}-{}", std::process::id()));
+        std::fs::create_dir(&dir)?;
+        let mut cfg = NexusConfig::default_with_state_dir(dir.clone());
+        cfg.feishu.lark_bin = dir.join("lark");
+        write_executable_script(
+            &cfg.feishu.lark_bin,
+            "#!/bin/sh\nprintf '%s\\n' \"$*\" >> \"$0.log\"\n",
+        );
+        let mut engine = Engine::new(cfg.worktree_root.to_string_lossy());
+        let message = serde_json::json!({"data": {"items": [{
+            "message_id": "om_worker", "create_time": "1730592000000",
+            "sender": {"id": "ou_alice"}, "body": {"content": "{\"text\":\"@nexus fix the parser\"}"}
+        }]}});
+        let (mut triggers, _) = parse_feishu_messages_json(&cfg.feishu, "oc_dev", &message, None);
+        let origin = triggers.pop().unwrap();
+        let origin_id = origin.id.clone();
+        engine.receive_trigger(origin, AdmissionStrength::Explicit);
+        engine.state.effects.clear(); // Accept directly in place of RunEval.
+        let ticket_id = engine
+            .accept_ticket(
+                &origin_id,
+                "Fix the parser",
+                None,
+                AdmissionStrength::Explicit,
+                vec![],
+                TaskKind::QuickCode.default_target(),
+                None,
+                WORKER_NOW,
+            )
+            .unwrap();
+        setup(&mut engine, &ticket_id);
+
+        let store = SqliteStore::open(&dir.join("nexus.db"))?;
+        store.save_engine_state(&engine.state, WORKER_NOW)?;
+        let restored = Engine::from_state(store.load_engine_state()?.unwrap());
+        let runtime = NexusRuntime::new(
+            Arc::new(Mutex::new(restored)),
+            Arc::new(store),
+            Arc::new(Mutex::new(cfg)),
+            HeuristicJevClassifier,
+            CountingPiWorker::default(),
+        )?;
+        Ok(Self {
+            runtime,
+            ticket_id,
+            dir,
+        })
+    }
+
+    async fn drain(&mut self) -> anyhow::Result<(RuntimeTickSummary, Ticket)> {
+        let mut summary = RuntimeTickSummary::default();
+        self.runtime.drain_effects(&mut summary, WORKER_NOW).await?;
+        assert_eq!(self.runtime.slots.active_count(), 0);
+        let saved = self.runtime.store.load_engine_state()?.unwrap();
+        assert_eq!(saved, self.runtime.engine.lock().unwrap().state);
+        assert!(saved.effects.is_empty());
+        Ok((summary, saved.tickets[&self.ticket_id].clone()))
+    }
+}
+
+impl Drop for WorkerFixture {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.dir);
+    }
+}
+
+#[tokio::test]
+async fn stopped_launch_never_starts() -> anyhow::Result<()> {
+    let mut case = WorkerFixture::restore("stopped-launch", |engine, ticket_id| {
+        engine.stop_ticket(ticket_id, "Stop", WORKER_NOW).unwrap();
+        assert!(matches!(
+            engine.state.effects[0].kind,
+            EffectKind::LaunchAssignment { .. }
+        ));
+    })?;
+    let (summary, ticket) = case.drain().await?;
+    assert!(case.runtime.llm.models.lock().unwrap().is_empty());
+    assert_eq!(summary.launched_assignments, 0);
+    assert!(!case.dir.join("lark.log").exists());
+    assert!(!Path::new(&ticket.assignments[0].worktree_dir).exists());
+    assert!(ticket.repo.is_none());
+    assert_eq!(ticket.assignments[0].status, AssignmentStatus::Ended);
+    Ok(())
+}
+
+#[tokio::test]
+async fn stop_during_launch_setup_releases_slot() -> anyhow::Result<()> {
+    let mut case = WorkerFixture::restore("stop-during-setup", |_, _| {})?;
+    let engine = Arc::clone(&case.runtime.engine);
+    let ticket_id = case.ticket_id.clone();
+    // Poll the drain first, up to the await for the mock Feishu reaction.
+    let (result, ()) = tokio::join!(biased;
+        case.drain(),
+        async {
+            let mut engine = engine.lock().unwrap();
+            assert!(engine.state.effects.is_empty());
+            engine.stop_ticket(&ticket_id, "Stop", WORKER_NOW).unwrap();
+        }
+    );
+    let (summary, ticket) = result?;
+    assert!(std::fs::read_to_string(case.dir.join("lark.log"))?.contains("/reactions"));
+    assert!(case.runtime.llm.models.lock().unwrap().is_empty());
+    assert_eq!(summary.launched_assignments, 0);
+    assert!(ticket.ended.as_ref().unwrap().by_person_stop);
+    Ok(())
+}
+
+fn mark_worker_running(engine: &mut Engine, ticket_id: &str) {
+    engine
+        .record_worker_report(
+            ticket_id,
+            ReportStatus::Progress,
+            "Working",
+            None,
+            None,
+            None,
+            WORKER_NOW,
+        )
+        .unwrap();
+}
+
+#[tokio::test]
+async fn duplicate_launch_skips_running_worker() -> anyhow::Result<()> {
+    let mut case = WorkerFixture::restore("duplicate-launch", mark_worker_running)?;
+    let (summary, ticket) = case.drain().await?;
+    assert!(case.runtime.llm.models.lock().unwrap().is_empty());
+    assert_eq!(summary.launched_assignments, 0);
+    assert_eq!(ticket.assignments[0].status, AssignmentStatus::Running);
+    Ok(())
+}
+
+fn queue_running_follow_up(engine: &mut Engine, ticket_id: &str) {
+    engine.state.effects.clear(); // The initial launch has already been taken.
+    mark_worker_running(engine, ticket_id);
+    let mut follow_up =
+        engine.state.triggers[&engine.state.tickets[ticket_id].origin_trigger_id].clone();
+    follow_up.id = "follow-up".to_owned();
+    follow_up.external_id = "om_follow_up".to_owned();
+    follow_up.text = "Also cover empty input".to_owned();
+    engine.receive_trigger(follow_up, AdmissionStrength::Explicit);
+    assert!(matches!(
+        engine.state.effects[0].kind,
+        EffectKind::DeliverInputs { .. }
+    ));
+}
+
+#[tokio::test]
+async fn superseded_delivery_skips_old_worker() -> anyhow::Result<()> {
+    let mut case = WorkerFixture::restore("superseded-delivery", |engine, ticket_id| {
+        queue_running_follow_up(engine, ticket_id);
+        let mut replacement = TaskKind::QuickCode.default_target();
+        replacement.model = "replacement".to_owned();
+        engine
+            .switch_execution_target(ticket_id, replacement, "Retarget", "", WORKER_NOW)
+            .unwrap();
+    })?;
+    let (summary, ticket) = case.drain().await?;
+    assert_eq!(*case.runtime.llm.models.lock().unwrap(), ["replacement"]);
+    assert_eq!(summary.launched_assignments, 1);
+    let old_report = ticket.assignments[0].latest_report.as_ref().unwrap();
+    assert_eq!(old_report.summary, "Working");
+    assert!(ticket.inputs.iter().all(|input| input.read_by_worker));
+    Ok(())
+}
+
+#[tokio::test]
+async fn current_delivery_keeps_follow_up_and_progress() -> anyhow::Result<()> {
+    let mut case = WorkerFixture::restore("current-delivery", queue_running_follow_up)?;
+    let (summary, ticket) = case.drain().await?;
+    assert_eq!(summary.launched_assignments, 1);
+    assert!(ticket.inputs.iter().all(|input| input.read_by_worker));
+    let log = std::fs::read_to_string(case.dir.join("lark.log"))?;
+    assert!(log.contains("Checking the parser"));
+    assert!(log.contains("Done"));
+    Ok(())
+}
+
+#[tokio::test]
+async fn follow_up_queued_before_worker_finishes_is_delivered_once() -> anyhow::Result<()> {
+    let mut case = WorkerFixture::restore("unread-delivery", |engine, ticket_id| {
+        queue_running_follow_up(engine, ticket_id);
+        let original = engine.state.tickets[ticket_id].inputs[0].id.clone();
+        engine
+            .record_worker_report_for_inputs(
+                ticket_id,
+                ReportStatus::Waiting,
+                "",
+                None,
+                None,
+                None,
+                Some(&[original].into()),
+                WORKER_NOW,
+            )
+            .unwrap();
+    })?;
+    let (summary, ticket) = case.drain().await?;
+    assert_eq!(summary.launched_assignments, 1);
+    assert_eq!(ticket.assignments.len(), 2);
+    let first = ticket.assignments[0].latest_report.as_ref().unwrap();
+    assert_eq!(first.status, ReportStatus::Waiting);
+    assert!(ticket.inputs.iter().all(|input| input.read_by_worker));
+    Ok(())
+}
+
+#[tokio::test]
+async fn late_progress_cannot_revive_stopped_ticket() -> anyhow::Result<()> {
+    let mut case = WorkerFixture::restore("late-progress", |_, _| {})?;
+    case.runtime.llm.stop_during_call =
+        Some((Arc::clone(&case.runtime.engine), case.ticket_id.clone()));
+    let (_, ticket) = case.drain().await?;
+    assert_eq!(case.runtime.llm.models.lock().unwrap().len(), 1);
+    let log = std::fs::read_to_string(case.dir.join("lark.log"))?;
+    assert!(log.contains("/reactions"));
+    assert!(!log.contains("/reply"), "{log}");
+    assert!(ticket.ended.as_ref().unwrap().by_person_stop);
+    let assignment = ticket.latest_assignment().unwrap();
+    assert_eq!(assignment.status, AssignmentStatus::Ended);
+    assert!(assignment.latest_report.is_none());
+    Ok(())
+}
+
+#[tokio::test]
+async fn stopped_pi_failure_does_not_launch_fallback() -> anyhow::Result<()> {
+    let mut case = WorkerFixture::restore("stopped-fallback", |_, _| {})?;
+    let fallback = case.dir.join("worker-bin/codex");
+    write_executable_script(&fallback, "#!/bin/sh\necho invoked > \"$0.log\"\n");
+    case.runtime.llm.stop_during_call =
+        Some((Arc::clone(&case.runtime.engine), case.ticket_id.clone()));
+    case.runtime.llm.fail = true;
+    let (_, ticket) = case.drain().await?;
+    assert_eq!(case.runtime.llm.models.lock().unwrap().len(), 1);
+    assert!(!fallback.with_extension("log").exists());
+    assert!(ticket.ended.as_ref().unwrap().by_person_stop);
+    Ok(())
 }
 
 #[tokio::test]
