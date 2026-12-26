@@ -28,6 +28,7 @@ import {
   Zap,
 } from 'lucide-react';
 import { sendWorkspaceMessage } from '../api/client';
+import { matchesTraceKind, traceStepKey } from '../api/traceStream';
 import { useWorkerTrace } from '../api/usePolling';
 import type {
   HarnessCatalog,
@@ -560,9 +561,10 @@ export const SlackWorkspace: React.FC<SlackWorkspaceProps> = ({
     [allThreads, activeThreadKey]
   );
 
-  const { data: threadTrace, loading: traceLoading, error: traceError } = useWorkerTrace(
+  const { data: threadTrace, loading: traceLoading, error: traceError, refresh: refreshTrace } = useWorkerTrace(
     activeThread?.ticket?.id ?? null,
     autoRefresh,
+    activeThread?.ticket?.assignments?.at(-1)?.id,
   );
 
   const activeThreadMessages = useMemo<ThreadTimelineEntry[]>(() => {
@@ -594,7 +596,7 @@ export const SlackWorkspace: React.FC<SlackWorkspaceProps> = ({
       if (norm) seen.add(norm);
 
       base.push({
-        id: `trace-${step.assignment_id}-${step.seq}`,
+        id: `trace-${traceStepKey(step)}`,
         at: step.at,
         role:
           step.kind === 'thinking'
@@ -1004,7 +1006,7 @@ export const SlackWorkspace: React.FC<SlackWorkspaceProps> = ({
         {/* Bottom Footer Controls */}
         <div className="p-3 border-t border-slate-800/80 space-y-2 text-xs">
           <label className="flex items-center justify-between px-1 text-[11px] text-slate-400 cursor-pointer">
-            <span>3s 实时流同步</span>
+            <span>自动刷新 · 实时轨迹</span>
             <input
               type="checkbox"
               checked={autoRefresh}
@@ -1088,7 +1090,7 @@ export const SlackWorkspace: React.FC<SlackWorkspaceProps> = ({
 
             <button
               type="button"
-              onClick={() => onRefresh()}
+              onClick={() => { void onRefresh(); void refreshTrace(); }}
               className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-slate-800/80 hover:bg-slate-700/80 text-[11px] text-slate-300 border border-slate-700/60 transition cursor-pointer"
               title="立即同步"
             >
@@ -1720,6 +1722,8 @@ export const SlackWorkspace: React.FC<SlackWorkspaceProps> = ({
                     { id: 'all', label: '全部' },
                     { id: 'thinking', label: '💭 思考' },
                     { id: 'tool_call', label: '🔧 工具' },
+                    { id: 'file_change', label: '文件变更' },
+                    { id: 'verification', label: '测试与验证' },
                     { id: 'tool_result', label: '📤 输出' },
                     { id: 'finish', label: '✅ 汇报' },
                   ].map((f) => (
@@ -1754,9 +1758,9 @@ export const SlackWorkspace: React.FC<SlackWorkspaceProps> = ({
                   <div className="text-xs text-slate-400 text-center py-8">暂无记录步骤</div>
                 ) : (
                   (threadTrace?.steps || [])
-                    .filter((s) => traceKindFilter === 'all' || s.kind === traceKindFilter)
+                    .filter((s) => matchesTraceKind(s, traceKindFilter))
                     .map((step) => (
-                      <StepTimelineItem key={`${step.assignment_id}-${step.seq}`} step={step} />
+                      <StepTimelineItem key={traceStepKey(step)} step={step} />
                     ))
                 )}
               </div>

@@ -794,6 +794,7 @@ dependencies = [
  "axum",
  "chrono",
  "clap",
+ "futures-util",
  "reqwest",
  "rusqlite",
  "serde",
@@ -801,6 +802,7 @@ dependencies = [
  "sha2",
  "thiserror",
  "tokio",
+ "tower",
 ]
 
 [[package]]

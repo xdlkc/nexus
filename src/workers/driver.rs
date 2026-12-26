@@ -11,6 +11,8 @@ use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::process::Command;
 use tokio::sync::Mutex;
 
+pub mod observations;
+
 /// Execution phase of a `pi-native` Worker, used for automatic `Planning -> Implementation`
 /// `ThinkEffort` downgrade after the first file edit.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -172,13 +174,33 @@ pub fn append_worker_trace_step(
 
 /// Reads all persisted `WorkerTraceStep`s from `<state_dir>/traces/<assignment_id>.jsonl`.
 pub fn read_worker_trace_steps(state_dir: &Path, assignment_id: &str) -> Vec<WorkerTraceStep> {
-    let path = state_dir.join("traces").join(format!("{assignment_id}.jsonl"));
-    let Ok(content) = std::fs::read_to_string(path) else {
+    read_worker_trace_records(state_dir, assignment_id)
+        .into_iter()
+        .map(|(_, step)| step)
+        .collect()
+}
+
+/// Pair each committed record with its end offset in the exact bytes we read.
+/// A concurrent append may leave even a valid JSON object without its newline.
+pub(crate) fn read_worker_trace_records(
+    state_dir: &Path,
+    assignment_id: &str,
+) -> Vec<(u64, WorkerTraceStep)> {
+    let path = state_dir
+        .join("traces")
+        .join(format!("{assignment_id}.jsonl"));
+    let Ok(content) = std::fs::read(path) else {
         return Vec::new();
     };
+    let mut cursor = 0;
     content
-        .lines()
-        .filter_map(|line| serde_json::from_str::<WorkerTraceStep>(line).ok())
+        .split_inclusive(|&byte| byte == b'\n')
+        .filter(|line| line.ends_with(b"\n"))
+        .filter_map(|line| {
+            cursor += line.len() as u64;
+            let step = serde_json::from_slice::<WorkerTraceStep>(line).ok()?;
+            (step.assignment_id == assignment_id).then_some((cursor, step))
+        })
         .collect()
 }
 
@@ -328,6 +350,7 @@ pub fn build_cli_harness_spec(ctx: &WorkerLaunchContext) -> CliHarnessSpec {
 
 /// Background shell job state managed by `PiNativeDriver` for commands that exceed the 5s foreground wait.
 struct BackgroundJob {
+    command: String,
     output_buffer: Arc<Mutex<String>>,
     finished: Arc<Mutex<Option<i32>>>,
     kill_tx: Option<tokio::sync::oneshot::Sender<()>>,
@@ -432,6 +455,7 @@ impl BackgroundJobManager {
                 self.jobs.insert(
                     job_id.clone(),
                     BackgroundJob {
+                        command: cmd_str.to_owned(),
                         output_buffer: Arc::clone(&output_buffer),
                         finished,
                         kill_tx: Some(kill_tx),
@@ -585,6 +609,35 @@ pub fn pi_native_tool_specs() -> Vec<LlmToolSpec> {
             }),
         },
     ]
+}
+
+/// Preserve structured exit status even when the command produces a large log.
+/// Only the trace preview is shortened. The tool still receives the full result.
+fn record_command_result(
+    ctx: &WorkerLaunchContext,
+    seq: &mut usize,
+    command: &str,
+    result: anyhow::Result<serde_json::Value>,
+) -> String {
+    let mut value = result.unwrap_or_else(|e| serde_json::json!({ "error": e.to_string() }));
+    let message = value.to_string();
+    for key in ["output", "partial_output", "error"] {
+        if let Some(serde_json::Value::String(text)) = value.get_mut(key)
+            && let Some((end, _)) = text.char_indices().nth(4_000)
+        {
+            text.truncate(end);
+        }
+    }
+    append_worker_trace_step(
+        &ctx.state_dir,
+        seq,
+        &ctx.assignment_id,
+        &ctx.ticket_id,
+        "tool_result",
+        format!("命令结果: {command}"),
+        value.to_string(),
+    );
+    message
 }
 
 /// Runs the built-in `pi-native` ReAct loop with 5-second command auto-backgrounding and
@@ -890,27 +943,15 @@ pub async fn run_pi_native_worker<L: LlmClient>(
                         .get("command")
                         .and_then(|v| v.as_str())
                         .unwrap_or("");
-                    let res = match jobs
+                    let result = jobs
                         .run_or_background(
                             command,
                             &ctx.worktree_dir,
                             &spec.env_overrides,
                             foreground_wait,
                         )
-                        .await
-                    {
-                        Ok(val) => val.to_string(),
-                        Err(e) => serde_json::json!({ "error": e.to_string() }).to_string(),
-                    };
-                    append_worker_trace_step(
-                        &ctx.state_dir,
-                        &mut trace_seq,
-                        &ctx.assignment_id,
-                        &ctx.ticket_id,
-                        "tool_result",
-                        format!("命令结果: {command}"),
-                        res.chars().take(4_000).collect::<String>(),
-                    );
+                        .await;
+                    let res = record_command_result(ctx, &mut trace_seq, command, result);
                     messages.push(LlmMessage::tool_result(tc.id, res));
                 }
                 "job_output" => {
@@ -924,10 +965,12 @@ pub async fn run_pi_native_worker<L: LlmClient>(
                         .get("wait_seconds")
                         .and_then(|v| v.as_u64())
                         .unwrap_or(15);
-                    let res = match jobs.job_output(job_id, wait_seconds).await {
-                        Ok(val) => val.to_string(),
-                        Err(e) => serde_json::json!({ "error": e.to_string() }).to_string(),
-                    };
+                    let result = jobs.job_output(job_id, wait_seconds).await;
+                    let command = jobs
+                        .jobs
+                        .get(job_id)
+                        .map_or("job_output", |job| job.command.as_str());
+                    let res = record_command_result(ctx, &mut trace_seq, command, result);
                     messages.push(LlmMessage::tool_result(tc.id, res));
                 }
                 "kill_job" => {

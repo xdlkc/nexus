@@ -1,5 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { getWorkerTrace } from './client';
+import { watchWorkerTrace } from './traceStream';
+import type { WorkerTraceResponse } from '../types/nexus';
 
 // Keep a successful value on transient failure, but never show one ticket's
 // data under a different ticket ID. Explicit refresh takes priority over a poll.
@@ -54,6 +56,26 @@ export function usePolling<T>(
   return { data, error, loading: Boolean(key && !data && !error), refresh };
 }
 
-export function useWorkerTrace(ticketId: string | null, autoRefresh: boolean) {
-  return usePolling(ticketId, getWorkerTrace, autoRefresh);
+export function useWorkerTrace(ticketId: string | null, autoRefresh: boolean, latestAssignmentId?: string) {
+  const [data, setData] = useState<WorkerTraceResponse | null>(null);
+  const [failure, setFailure] = useState<{ key: string; message: string } | null>(null);
+  const session = useRef<ReturnType<typeof watchWorkerTrace> | null>(null);
+  const refresh = useCallback(() => session.current?.refresh(), []);
+  const assignmentId = autoRefresh ? latestAssignmentId : undefined;
+
+  useEffect(() => {
+    if (!ticketId) return;
+    session.current = watchWorkerTrace(ticketId, autoRefresh, getWorkerTrace, (trace) => {
+      setData(trace);
+      setFailure(null);
+    }, (message) => setFailure({ key: ticketId, message }));
+    return () => {
+      session.current?.close();
+      session.current = null;
+    };
+  }, [ticketId, autoRefresh, assignmentId]);
+
+  const trace = data?.ticket_id === ticketId ? data : null;
+  const error = failure?.key === ticketId ? failure.message : null;
+  return { data: trace, error, loading: Boolean(ticketId && !trace && !error), refresh };
 }

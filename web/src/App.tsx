@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { usePolling, useWorkerTrace } from './api/usePolling';
+import { matchesTraceKind, traceStepKey } from './api/traceStream';
 import {
   Activity,
   Bot,
@@ -95,8 +96,9 @@ export default function App() {
   const [savedViews, setSavedViews] = useState(loadTicketViews);
   const [viewName, setViewName] = useState('');
   const [drawerTicketId, setDrawerTicketId] = useState<string | null>(null);
-  const { data: drawerTrace, loading: drawerLoading, error: drawerError } = useWorkerTrace(
+  const { data: drawerTrace, loading: drawerLoading, error: drawerError, refresh: refreshDrawer } = useWorkerTrace(
     viewMode === 'admin' ? drawerTicketId : null, autoRefresh,
+    drawerTicketId ? overview?.state.tickets[drawerTicketId]?.assignments?.at(-1)?.id : undefined,
   );
 
   // Full-screen Trajectory Studio
@@ -104,6 +106,7 @@ export default function App() {
   const { data: fullTrace, refresh: refreshTrace, error: traceError } = useWorkerTrace(
     viewMode === 'admin' && activeTab === 'trajectory' ? selectedTraceTicketId || null : null,
     autoRefresh,
+    overview?.state.tickets[selectedTraceTicketId]?.assignments?.at(-1)?.id,
   );
   const [traceKindFilter, setTraceKindFilter] = useState<string>('all');
 
@@ -609,7 +612,7 @@ export default function App() {
           </div>
 
           <label className="flex items-center justify-between px-2 text-xs text-slate-400 cursor-pointer">
-            <span>3s 实时流式同步</span>
+            <span>自动刷新 · 实时轨迹</span>
             <input
               type="checkbox"
               checked={autoRefresh}
@@ -1009,7 +1012,7 @@ export default function App() {
                       Worker 内部执行轨迹分析器 (Step-by-Step Internal Trajectory)
                     </h2>
                     <p className="text-xs text-slate-400 mt-0.5">
-                      完整透视每个工单 Worker 内部的启动 Prompt、推理思考链 (`Reasoning`)、Shell 工具调用、标准输出与 Token 消耗。
+                      实时查看工具调用、文件变更和验证进度。刷新轨迹可查看完整执行记录。
                     </p>
                   </div>
 
@@ -1045,6 +1048,8 @@ export default function App() {
                       { id: 'all', label: '全部步骤' },
                       { id: 'thinking', label: '💭 思考推理 (Thinking)' },
                       { id: 'tool_call', label: '🔧 命令/工具调用 (Exec)' },
+                      { id: 'file_change', label: '文件变更' },
+                      { id: 'verification', label: '测试与验证' },
                       { id: 'tool_result', label: '📤 命令输出 (Stdout)' },
                       { id: 'usage', label: '📊 Token 统计' },
                       { id: 'finish', label: '✅ 完成汇报' },
@@ -1071,9 +1076,9 @@ export default function App() {
 
                 <div className="space-y-1">
                   {(fullTrace?.steps || [])
-                    .filter((s) => traceKindFilter === 'all' || s.kind === traceKindFilter)
+                    .filter((s) => matchesTraceKind(s, traceKindFilter))
                     .map((step) => (
-                      <StepTimelineItem key={`${step.assignment_id}-${step.seq}`} step={step} />
+                      <StepTimelineItem key={traceStepKey(step)} step={step} />
                     ))}
                 </div>
               </div>
@@ -1668,6 +1673,10 @@ export default function App() {
                 </p>
               </div>
               <div className="flex items-center gap-2">
+                <button type="button" onClick={refreshDrawer} title="刷新轨迹" aria-label="刷新轨迹"
+                  className="p-1.5 text-slate-400 hover:text-white">
+                  <RefreshCw className="w-4 h-4" />
+                </button>
                 <button
                   type="button"
                   onClick={() => {
@@ -1698,7 +1707,7 @@ export default function App() {
                 <div className="text-xs text-slate-400 py-8 text-center">暂无轨迹步骤</div>
               ) : (
                 (drawerTrace?.steps || []).map((step) => (
-                  <StepTimelineItem key={`${step.assignment_id}-${step.seq}`} step={step} />
+                  <StepTimelineItem key={traceStepKey(step)} step={step} />
                 ))
               )}
             </div>
