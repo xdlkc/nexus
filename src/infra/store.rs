@@ -1,5 +1,7 @@
 //! SQLite persistence (`SqliteStore` in WAL mode) for `EngineState`, source cursors, and runtime settings.
 
+mod budgets;
+
 use crate::core::engine::EngineState;
 use rusqlite::{Connection, OptionalExtension, params};
 use std::path::Path;
@@ -38,6 +40,7 @@ impl SqliteStore {
                 updated_at TEXT NOT NULL
             );",
         )?;
+        budgets::initialize(&conn)?;
         Ok(Self {
             conn: Mutex::new(conn),
         })
@@ -65,6 +68,7 @@ impl SqliteStore {
                 updated_at TEXT NOT NULL
             );",
         )?;
+        budgets::initialize(&conn)?;
         Ok(Self {
             conn: Mutex::new(conn),
         })

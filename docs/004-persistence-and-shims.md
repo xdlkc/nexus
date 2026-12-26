@@ -7,8 +7,33 @@ Nexus persists all state in `<state_dir>/nexus.db` using SQLite in `WAL` (`Write
 - `engine_state (id INTEGER PRIMARY KEY CHECK (id = 1), state_json TEXT NOT NULL, updated_at TEXT NOT NULL)`
 - `source_cursors (source_id TEXT NOT NULL, cursor_key TEXT NOT NULL, cursor_val TEXT NOT NULL, updated_at TEXT NOT NULL, PRIMARY KEY (source_id, cursor_key))`
 - `runtime_settings (key TEXT PRIMARY KEY, value_json TEXT NOT NULL, updated_at TEXT NOT NULL)`
+- `execution_debits (id, ticket_id, assignment_id, repo, target_json, credits, kind, started_at_ms)`
 
 Every domain transition (`receive_trigger`, `accept_ticket`, `switch_execution_target`, `record_worker_report`, `thread_closed`) commits atomically to `engine_state` together with any queued `OutboxMessage` and `Effect` records.
+
+### Worker execution budgets
+
+Use **Settings → 执行预算** or `GET /api/settings/budgets` to inspect the policy. A missing policy disables accounting and keeps the default 28 Pi Native turns. `POST /api/settings/budgets` replaces the policy for subsequent attempts. For example, this policy gives each ticket up to four attempts within 24 hours of creation.
+
+```json
+{
+  "policy": {
+    "ticket_credit_cap": 12,
+    "repo_daily_cap": 80,
+    "global_daily_cap": 200,
+    "max_attempts": 4,
+    "max_ticket_age_seconds": 86400,
+    "native_max_turns": 16,
+    "target_weights": { "pi-native": 1, "codex": 3, "codex:openai/example:high": 5 }
+  }
+}
+```
+
+Credits estimate worker resource allocation. Actual billing depends on the provider. A target matches the most specific weight available, in order of `harness:provider/model:effort`, `harness:provider/model`, then `harness`. The default cost is one credit. Weights, attempt limits, age limits and turn counts must be positive integers. Omit a cap or use `null` for unlimited use. A zero credit cap pauses new launches.
+
+SQLite reserves each launch, automatic continuation and Pi-to-CLI fallback separately. Failed attempts count. Slot requeues, failed workspace checks and refused launches cost nothing. Ticket credit and attempt totals span the ticket’s lifetime. Repository and global allocations reset at 00:00 UTC. When a limit prevents launch, Nexus posts one `Waiting` report. Reply to the ticket after adjusting the limit or restoring available credits.
+
+`GET /api/budgets/usage` returns daily global and repository allocations, the ten highest-consuming tickets by lifetime credits, and current budget holds. Posting `{"policy": null}` disables future debits and retains prior usage. Re-enabling the policy counts those debits at their original weights.
 
 ---
 

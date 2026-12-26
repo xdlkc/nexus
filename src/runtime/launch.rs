@@ -1,0 +1,138 @@
+//! Admit each physical worker attempt separately, including a CLI fallback on
+//! the same assignment. A budget hold must bypass normal worker error recovery.
+
+use super::{
+    HarnessKind, NexusRuntime, WorkerExecutionResult, WorkerLaunchContext, reporting_assignment,
+    run_cli_harness_worker, run_pi_native_worker,
+};
+use crate::core::engine::Engine;
+use crate::core::model::{AssignmentStatus, EffectKind, ReportStatus};
+use crate::infra::budgets::{BUDGET_HOLD, Launch, LaunchKind, Reservation};
+use crate::infra::store::SqliteStore;
+use crate::router::llm::LlmClient;
+use std::collections::BTreeSet;
+
+// Called under the engine lock after rechecking ownership. A hold ends this
+// attempt without consuming unread inputs or scheduling issue verification.
+pub(super) fn reserve_worker_launch(
+    store: &SqliteStore,
+    engine: &mut Engine,
+    launch: &Launch<'_>,
+    switch_target: bool,
+) -> anyhow::Result<Option<usize>> {
+    let ticket = engine.state.tickets.get_mut(launch.ticket_id).unwrap();
+    let issue = ticket.github_issue().is_some();
+    let assignment = ticket.latest_assignment_mut().unwrap();
+    if issue {
+        assignment.status = AssignmentStatus::Running;
+    }
+    let previous =
+        switch_target.then(|| std::mem::replace(&mut assignment.target, launch.target.clone()));
+    // A long-running Pi call or preflight can cross midnight during one tick.
+    let at = chrono::Utc::now();
+    let reason = match store.reserve_launch(launch, at, issue.then_some(&engine.state)) {
+        Ok(Reservation::Granted { native_max_turns }) => return Ok(Some(native_max_turns)),
+        Ok(Reservation::Denied { reason }) => reason,
+        Err(error) => {
+            eprintln!("Cannot reserve execution credits: {error}");
+            "Cannot verify available credits. Check the policy and database.".to_owned()
+        }
+    };
+    if let Some(target) = previous {
+        let ticket = engine.state.tickets.get_mut(launch.ticket_id).unwrap();
+        ticket.latest_assignment_mut().unwrap().target = target;
+    }
+    let now = at.to_rfc3339();
+    let summary = format!(
+        "{BUDGET_HOLD}{} {}. {reason}",
+        launch.target.harness.as_str(),
+        launch.kind.as_str()
+    );
+    let question = format!(
+        "{summary} Please review execution budgets in Settings and reply to resume once this attempt is within budget."
+    );
+    engine
+        .record_worker_report_for_inputs(
+            launch.ticket_id,
+            ReportStatus::Waiting,
+            summary,
+            Some(question),
+            None,
+            None,
+            Some(&BTreeSet::new()),
+            &now,
+        )
+        .map_err(anyhow::Error::msg)?;
+    clear_queued_launches(engine, launch.ticket_id);
+    store.save_engine_state(&engine.state, &now)?;
+    Ok(None)
+}
+
+pub(super) fn clear_queued_launches(engine: &mut Engine, ticket_id: &str) {
+    engine.state.effects.retain(|queued| match &queued.kind {
+        EffectKind::LaunchAssignment { ticket_id: tid, .. }
+        | EffectKind::DeliverInputs { ticket_id: tid, .. } => tid != ticket_id,
+        _ => true,
+    });
+}
+
+pub(super) enum WorkerRun {
+    Finished(anyhow::Result<WorkerExecutionResult>),
+    FallbackHeld,
+}
+
+impl<J, L: LlmClient> NexusRuntime<J, L> {
+    /// The first attempt already holds a reservation. Keep harness failures
+    /// distinct from a hold so only worker results enter issue verification.
+    pub(super) async fn run_harness(
+        &self,
+        mut ctx: WorkerLaunchContext,
+        launch: Launch<'_>,
+    ) -> anyhow::Result<WorkerRun> {
+        if ctx.target.harness == HarnessKind::PiNative {
+            let failure = match run_pi_native_worker(
+                &self.llm,
+                &ctx,
+                std::time::Duration::from_secs(5),
+            )
+            .await
+            {
+                Ok(result) => return Ok(WorkerRun::Finished(Ok(result))),
+                Err(error) => error,
+            };
+            let configured = if ctx.github_issue {
+                self.config
+                    .lock()
+                    .unwrap()
+                    .github_issue_worker()
+                    .filter(|target| target.harness != HarnessKind::PiNative)
+                    .cloned()
+            } else {
+                None
+            };
+            let switch_target = configured.is_some();
+            if let Some(target) = configured {
+                ctx.target = target;
+            } else {
+                ctx.target.harness = HarnessKind::Codex;
+                ctx.target.provider = "openai".to_owned();
+                ctx.target.model = "gpt-6-astra".to_owned();
+            }
+            // Pi may have been stopped or superseded while awaiting the model.
+            let mut engine = self.engine.lock().unwrap();
+            if reporting_assignment(&engine, launch.ticket_id, launch.assignment_id).is_none() {
+                return Ok(WorkerRun::Finished(Err(failure)));
+            }
+            let fallback = Launch {
+                target: &ctx.target,
+                kind: LaunchKind::Fallback,
+                ..launch
+            };
+            if reserve_worker_launch(&self.store, &mut engine, &fallback, switch_target)?.is_none()
+            {
+                return Ok(WorkerRun::FallbackHeld);
+            }
+        }
+        Ok(WorkerRun::Finished(run_cli_harness_worker(&ctx).await))
+    }
+}

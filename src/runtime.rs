@@ -1,7 +1,10 @@
 //! End-to-end `NexusRuntime` control loop coordinating Sources, Gate, Dual-Engine Router,
 //! Polymorphic Worker Pool, Outbox delivery, and SQLite persistence.
 
+mod launch;
 mod review;
+
+use launch::{WorkerRun, clear_queued_launches, reserve_worker_launch};
 
 use crate::adapters::feishu::{FeishuAdapter, IMPLICIT_TASK_ELIGIBLE};
 use crate::adapters::github::GithubAdapter;
@@ -14,6 +17,7 @@ use crate::core::model::{
     AcceptMode, AdmissionStrength, Assignment, AssignmentStatus, ChannelAddress, EffectKind,
     HarnessKind, ReportStatus, SourceKindId, Ticket,
 };
+use crate::infra::budgets::{Launch, LaunchKind};
 use crate::infra::effects::{
     mark_outbox_sent, pop_next_effect_at, record_effect_failure, retry_github_issue_eval,
 };
@@ -537,10 +541,25 @@ where
                                         }
                                         _ => None,
                                     });
+                                // Full names and short aliases of a checkout share one daily cap.
+                                let budget_repo = repo_checkout
+                                    .as_ref()
+                                    .and_then(|checkout| {
+                                        cfg.repositories
+                                            .iter()
+                                            .find(|(name, path)| {
+                                                name.contains('/') && *path == checkout
+                                            })
+                                            .map(|(name, _)| name)
+                                    })
+                                    .or(ticket.repo.as_ref())
+                                    .cloned();
                                 let reply_channel_for_progress = ticket.channels.first().cloned();
                                 (
                                     priority,
                                     ticket.short_name.clone(),
+                                    ticket.created_at.clone(),
+                                    budget_repo,
                                     assign.clone(),
                                     prompt_input_ids,
                                     prompt,
@@ -568,6 +587,8 @@ where
                     let (
                         priority,
                         short_name,
+                        ticket_created_at,
+                        budget_repo,
                         assign,
                         prompt_input_ids,
                         mut prompt,
@@ -631,6 +652,19 @@ where
                     let valid_worktree = required_repo.is_some()
                         && prepared
                         && is_issue_worktree(wt_path, repo_checkout.as_deref(), &branch).await;
+                    let launch = Launch {
+                        ticket_id,
+                        assignment_id,
+                        ticket_created_at: &ticket_created_at,
+                        repo: budget_repo.as_deref(),
+                        target: &assign.target,
+                        kind: if assign.automatic_continuation {
+                            LaunchKind::Continuation
+                        } else {
+                            LaunchKind::Launch
+                        },
+                    };
+                    let max_turns;
                     let preflight_error = if valid_worktree && profile.enabled() {
                         profile
                             .run(wt_path, &state_dir, ticket_id, assignment_id, || {
@@ -653,17 +687,11 @@ where
                         // A stop or target switch may have arrived during reactions or worktree setup.
                         let mut eng = self.engine.lock().unwrap();
                         let prerequisites_ready = eng.state.dependencies_satisfied(ticket_id);
-                        let Some(assignment) = eng
-                            .state
-                            .tickets
-                            .get_mut(ticket_id)
-                            .filter(|ticket| can_launch(ticket))
-                            .and_then(Ticket::latest_assignment_mut)
-                        else {
+                        if !eng.state.tickets.get(ticket_id).is_some_and(can_launch) {
                             self.slots.release(assignment_id);
                             self.store.save_engine_state(&eng.state, now)?;
                             continue;
-                        };
+                        }
                         if !prerequisites_ready {
                             // A parent was stopped or received a human follow-up during setup.
                             self.slots.release(assignment_id);
@@ -693,13 +721,7 @@ where
                                     Some(&empty_consumed),
                                     now,
                                 );
-                                eng.state.effects.retain(|queued| match &queued.kind {
-                                    EffectKind::LaunchAssignment { ticket_id: tid, .. }
-                                    | EffectKind::DeliverInputs { ticket_id: tid, .. } => {
-                                        tid != ticket_id
-                                    }
-                                    _ => true,
-                                });
+                                clear_queued_launches(&mut eng, ticket_id);
                                 self.slots.release(assignment_id);
                                 self.store.save_engine_state(&eng.state, now)?;
                                 // A blocked preflight has only the fixed launch checks.
@@ -713,9 +735,13 @@ where
                                 }
                                 continue;
                             }
-                            if github_issue.is_some() {
-                                assignment.status = AssignmentStatus::Running;
-                                self.store.save_engine_state(&eng.state, now)?;
+                        }
+                        match reserve_worker_launch(&self.store, &mut eng, &launch, false) {
+                            Ok(Some(turns)) => max_turns = turns,
+                            stopped => {
+                                self.slots.release(assignment_id);
+                                stopped?;
+                                continue;
                             }
                         }
                     }
@@ -792,62 +818,19 @@ where
                         state_dir: state_dir.clone(),
                         api_url,
                         prompt,
-                        max_turns: 28,
+                        max_turns,
                         github_issue: github_issue.is_some(),
                         progress_tx: Some(progress_tx),
                     };
 
-                    let exec_res = if assign.target.harness == HarnessKind::PiNative {
-                        match run_pi_native_worker(
-                            &self.llm,
-                            &ctx,
-                            std::time::Duration::from_secs(5),
-                        )
-                        .await
-                        {
-                            Ok(res) => Ok(res),
-                            Err(error) => {
-                                let mut fallback_ctx = ctx.clone();
-                                let configured = github_issue.as_ref().and_then(|_| {
-                                    self.config.lock().unwrap().github_issue_worker()
-                                        .filter(|target| target.harness != HarnessKind::PiNative).cloned()
-                                });
-                                if let Some(target) = configured {
-                                    fallback_ctx.target = target.clone();
-                                    let mut engine = self.engine.lock().unwrap();
-                                    if let Some(assignment) = engine.state.tickets.get_mut(ticket_id)
-                                        .and_then(|ticket| ticket.latest_assignment_mut())
-                                        .filter(|assignment| assignment.id == *assignment_id
-                                            && assignment.status == AssignmentStatus::Running)
-                                    {
-                                        assignment.target = target;
-                                        self.store.save_engine_state(&engine.state, now)?;
-                                    }
-                                } else {
-                                    fallback_ctx.target.harness = HarnessKind::Codex;
-                                    fallback_ctx.target.provider = "openai".to_owned();
-                                    fallback_ctx.target.model = "gpt-6-astra".to_owned();
-                                }
-                                // Pi may have been stopped or replaced while awaiting the model.
-                                let can_fallback = {
-                                    let eng = self.engine.lock().unwrap();
-                                    reporting_assignment(&eng, ticket_id, assignment_id).is_some()
-                                };
-                                if can_fallback {
-                                    run_cli_harness_worker(&fallback_ctx).await
-                                } else {
-                                    Err(error)
-                                }
-                            }
-                        }
-                    } else {
-                        run_cli_harness_worker(&ctx).await
-                    };
-
-                    drop(ctx);
+                    let run = self.run_harness(ctx, launch).await;
                     let _ = progress_forwarder.await;
-
                     self.slots.release(assignment_id);
+                    let WorkerRun::Finished(exec_res) = run? else {
+                        // Pi ran, but the fallback was denied. The waiting report is final.
+                        summary.launched_assignments += 1;
+                        continue;
+                    };
 
                     let mut review = None;
                     let (exec_res, continuation) = if let Some(issue) = &github_issue {
