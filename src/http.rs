@@ -1,6 +1,7 @@
 //! Local `axum` Management Console & Worker-Callback HTTP API (`127.0.0.1:3082`).
 
 mod changes;
+mod dependencies;
 mod stream;
 
 use crate::config::{AgentIdentityConfig, NexusConfig, ToolProbe, probe_environment};
@@ -145,6 +146,11 @@ pub fn build_http_router(state: SharedAppState) -> Router {
         .route("/api/tickets/stop", post(handle_stop_ticket))
         .route("/api/tickets/{id}/diff", get(changes::diff))
         .route("/api/tickets/{id}/rework", post(changes::rework))
+        .route(
+            "/api/tickets/{parent_id}/children",
+            post(dependencies::create),
+        )
+        .route("/api/tickets/{id}/dependencies", get(dependencies::get))
         .route("/api/triggers", post(handle_post_trigger))
         .route("/api/sop/issues", post(handle_sop_issue))
         .route("/api/chat/simulate", post(handle_simulate_chat))
@@ -301,6 +307,9 @@ fn worker_trace_snapshot(app: SharedAppState, query: WorkerTraceQuery) -> Json<s
             .cloned()
     };
 
+    let is_child = target_ticket
+        .as_ref()
+        .is_some_and(|ticket| eng.state.dependencies.contains_key(&ticket.id));
     drop(eng); // Trace files can be large. Never hold the engine while reading them.
     let Some(ticket) = target_ticket else {
         return Json(serde_json::json!({
@@ -335,8 +344,9 @@ fn worker_trace_snapshot(app: SharedAppState, query: WorkerTraceQuery) -> Json<s
                     .into_iter()
                     .map(|(cursor, step)| stream::SnapshotStep::recorded(cursor, step)),
             );
-        } else {
-            // Synthesize trajectory for historical assignments that ran before JSONL trace persistence
+        } else if !is_child || asg.latest_report.is_some() {
+            // Reconstruct historical assignments without inventing a launch
+            // for a child that is queued or was cancelled before starting.
             let mut push_historical = |step: WorkerTraceStep| steps.push(step.into());
             let mut seq = 1usize;
             let input_preview = ticket

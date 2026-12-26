@@ -38,7 +38,7 @@ export async function getWorkerModels(): Promise<WorkerModelsResponse> {
 
 type ActionResult = { ok: true; disposition?: string; [key: string]: unknown };
 
-async function postAction(url: string, payload: object): Promise<ActionResult> {
+export async function postAction(url: string, payload: object): Promise<ActionResult> {
   const response = await fetch(url, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },

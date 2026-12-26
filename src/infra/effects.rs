@@ -19,7 +19,19 @@ pub fn pop_next_effect(engine: &mut Engine) -> Option<Effect> {
 
 pub fn pop_next_effect_at(engine: &mut Engine, now_ms: i64) -> Option<Effect> {
     let index = engine.state.effects.iter().position(|effect| {
-        effect.retry_after_ms.is_none_or(|retry_at| retry_at <= now_ms)
+        if effect
+            .retry_after_ms
+            .is_some_and(|retry_at| retry_at > now_ms)
+        {
+            return false;
+        }
+        match &effect.kind {
+            EffectKind::LaunchAssignment { ticket_id, .. }
+            | EffectKind::DeliverInputs { ticket_id, .. } => {
+                engine.state.dependencies_satisfied(ticket_id)
+            }
+            EffectKind::RunEval { .. } | EffectKind::SendOutbox { .. } => true,
+        }
     })?;
     Some(engine.state.effects.remove(index))
 }

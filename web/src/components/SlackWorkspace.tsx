@@ -41,6 +41,7 @@ import type {
   Trigger,
 } from '../types/nexus';
 import { StepTimelineItem } from './StepBadge';
+import { TicketDependencies } from './TicketDependencies';
 import { WorktreeReview } from './WorktreeReview';
 
 type ChannelSelection =
@@ -1233,7 +1234,9 @@ export const SlackWorkspace: React.FC<SlackWorkspaceProps> = ({
                               </p>
                             ) : (
                               <p className="text-xs text-slate-400 italic">
-                                Worker 已启动，正在独立工作区分析上下文与执行任务...
+                                {overview?.state.dependencies?.[c.key]
+                                  ? '子工单的依赖和合并进度可在话题中查看。'
+                                  : 'Worker 已启动，正在独立工作区分析上下文与执行任务...'}
                               </p>
                             )}
                           </div>
@@ -1625,6 +1628,17 @@ export const SlackWorkspace: React.FC<SlackWorkspaceProps> = ({
               autoRefresh={autoRefresh} onRefresh={onRefresh} onNotify={onNotify} />
           ) : drawerTab === 'thread' ? (
             <>
+              {activeThread.ticket && overview && (
+                <TicketDependencies
+                  key={activeThread.ticket.id}
+                  ticketId={activeThread.ticket.id}
+                  tickets={overview.state.tickets}
+                  autoRefresh={autoRefresh}
+                  onRefresh={onRefresh}
+                  onOpen={setActiveThreadKey}
+                  onNotify={onNotify}
+                />
+              )}
               <div className="flex-1 overflow-y-auto p-4 space-y-3">
                 {activeThreadMessages.map((item) => (
                   <div
@@ -1690,7 +1704,9 @@ export const SlackWorkspace: React.FC<SlackWorkspaceProps> = ({
                 <div className="text-[11px] text-slate-400 flex items-center justify-between">
                   <span>
                     {activeThread.ticket
-                      ? `回复将直接投递给 ${activeThread.ticket.id} 并唤醒/续跑 Worker`
+                      ? overview?.state.dependencies?.[activeThread.ticket.id]
+                        ? `回复将加入 ${activeThread.ticket.id} 的上下文，满足依赖后处理`
+                        : `回复将直接投递给 ${activeThread.ticket.id} 并唤醒/续跑 Worker`
                       : '追加消息到当前话题上下文'}
                   </span>
                   <span className="font-mono text-slate-500">

@@ -424,6 +424,12 @@ where
                                 });
                                 let repo_checkout = if let Some(repo) = required_repo {
                                     cfg.repositories.get(repo).cloned()
+                                } else if eng.state.dependencies.contains_key(ticket_id) {
+                                    // A child is authorized only for its prerequisites' repository.
+                                    ticket
+                                        .dependency_repo()
+                                        .and_then(|repo| cfg.repositories.get(repo))
+                                        .cloned()
                                 } else {
                                     ticket
                                         .repo
@@ -571,6 +577,7 @@ where
                     {
                         // A stop or target switch may have arrived during reactions or worktree setup.
                         let mut eng = self.engine.lock().unwrap();
+                        let prerequisites_ready = eng.state.dependencies_satisfied(ticket_id);
                         let Some(assignment) = eng
                             .state
                             .tickets
@@ -582,6 +589,15 @@ where
                             self.store.save_engine_state(&eng.state, now)?;
                             continue;
                         };
+                        if !prerequisites_ready {
+                            // A parent was stopped or received a human follow-up during setup.
+                            self.slots.release(assignment_id);
+                            if !eng.state.effects.iter().any(|queued| queued.key == eff.key) {
+                                eng.state.effects.push(eff);
+                            }
+                            self.store.save_engine_state(&eng.state, now)?;
+                            continue;
+                        }
                         if let Some(repo) = &required_repo {
                             if !valid_worktree {
                                 let empty_consumed = BTreeSet::new();

@@ -233,6 +233,7 @@ export interface NexusOverview {
     triggers: Record<string, Trigger>;
     threads?: Record<string, Thread>;
     tickets: Record<string, Ticket>;
+    dependencies?: Record<string, { child_id: string; prerequisite_ids: string[]; created_at: string }>;
     decisions: Record<string, DecisionRecord>;
     outbox: Record<string, OutboxMessage>;
   };

@@ -1,5 +1,6 @@
 //! Core deterministic domain state machine (`Engine`).
 
+use crate::core::dependencies::TicketDependency;
 use crate::core::model::{
     AcceptMode, AdmissionStrength, Assignment, AssignmentReport, AssignmentStatus, ChannelAddress,
     Decision, DecisionOutcome, Effect, EffectKind, ExecutionTarget, FollowedThread, Mandate,
@@ -38,6 +39,8 @@ pub struct EngineState {
     pub external_index: BTreeMap<String, String>,
     pub threads: BTreeMap<String, Thread>,
     pub tickets: BTreeMap<String, Ticket>,
+    #[serde(default)]
+    pub dependencies: BTreeMap<String, TicketDependency>,
     pub decisions: BTreeMap<String, Decision>,
     #[serde(default)]
     pub signals: BTreeMap<String, Signal>,
@@ -51,12 +54,15 @@ pub struct Engine {
 }
 
 // A final review can arrive in the same poll as the PR closure.
+pub(super) fn has_unread_human_input(ticket: &Ticket) -> bool {
+    ticket
+        .inputs
+        .iter()
+        .any(|inp| inp.from_person && ticket.is_subscribed_unread_input(inp))
+}
+
 fn can_complete_from_follows(ticket: &Ticket) -> bool {
-    ticket.follows_done()
-        && !ticket
-            .inputs
-            .iter()
-            .any(|inp| inp.from_person && ticket.is_subscribed_unread_input(inp))
+    ticket.follows_done() && !has_unread_human_input(ticket)
 }
 
 fn is_unavailable_worker_model(summary: &str) -> bool {
@@ -90,7 +96,7 @@ impl Engine {
         Self { state }
     }
 
-    fn next_id(&mut self, prefix: &str) -> String {
+    pub(super) fn next_id(&mut self, prefix: &str) -> String {
         let id = format!("{prefix}-{}", self.state.next_seq);
         self.state.next_seq += 1;
         id
@@ -870,6 +876,16 @@ impl Engine {
             reason: reason.to_owned(),
             at: now.to_owned(),
         });
+        // A permanently blocked child may never reach the runtime's stale-effect check.
+        if self.state.dependencies.contains_key(ticket_id) {
+            self.state.effects.retain(|effect| {
+                !matches!(
+                    &effect.kind,
+                    EffectKind::LaunchAssignment { ticket_id: id, .. }
+                    | EffectKind::DeliverInputs { ticket_id: id, .. } if id == ticket_id
+                )
+            });
+        }
         Ok(())
     }
 
