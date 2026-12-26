@@ -48,6 +48,7 @@ import type {
   ThinkEffort,
   Ticket,
 } from './types/nexus';
+import { BudgetGovernor } from './components/BudgetGovernor';
 import { StepTimelineItem } from './components/StepBadge';
 import { IdentityMatrix } from './components/IdentityMatrix';
 import { RepoLessons } from './components/RepoLessons';
@@ -1261,6 +1262,7 @@ export default function App() {
           {/* TAB 6: SETTINGS & AGENT IDENTITY */}
           {activeTab === 'settings' && (
             <div className="space-y-6">
+              <BudgetGovernor autoRefresh={autoRefresh} tickets={overview?.state.tickets} />
               <IdentityMatrix
                 status={identityStatus}
                 loading={identityLoading}
