@@ -162,6 +162,7 @@ impl Engine {
                 && !ticket.assignments.iter().any(|assignment| &assignment.target == target)
                 && ticket.latest_assignment().is_some_and(|assignment| {
                     assignment.status == AssignmentStatus::Ended
+                        && !assignment.interrupted_by_restart
                         && assignment.latest_report.as_ref().is_some_and(|report| {
                             matches!(report.status, ReportStatus::Blocked | ReportStatus::Failed)
                                 && report.question.is_none()
@@ -234,7 +235,11 @@ impl Engine {
         // 1. Fan out to active/resumable ownership subscriptions.
         for ticket_id in subscribed_ids {
             let can_deliver = match self.state.tickets.get(&ticket_id) {
-                Some(t) if t.is_open() => true,
+                Some(t) if t.is_open() => {
+                    from_person
+                        || t.latest_assignment()
+                            .is_none_or(|a| !a.interrupted_by_restart)
+                }
                 Some(t) => {
                     // Ended ticket: only a human message resumes it, provided a person did not manually stop it.
                     from_person && !t.ended.as_ref().map(|e| e.by_person_stop).unwrap_or(false)
@@ -465,6 +470,7 @@ impl Engine {
             ended_at: None,
             latest_report: None,
             automatic_continuation: false,
+            interrupted_by_restart: false,
             pending_report: None,
         };
 
@@ -623,6 +629,7 @@ impl Engine {
             ended_at: None,
             latest_report: None,
             automatic_continuation: false,
+            interrupted_by_restart: false,
             pending_report: None,
         });
         ticket.delivery_error = None;
@@ -727,6 +734,7 @@ impl Engine {
                         Some(latest.id.clone())
                     }
                     AssignmentStatus::Running => return None,
+                    AssignmentStatus::Ended if latest.interrupted_by_restart => return None,
                     AssignmentStatus::Ended => None,
                 }
             } else {
@@ -795,6 +803,7 @@ impl Engine {
             }
             assignment.status = AssignmentStatus::Ended;
             assignment.ended_at = Some(now.to_owned());
+            assignment.interrupted_by_restart = true;
             assignment.latest_report = Some(AssignmentReport {
                 status: ReportStatus::Blocked,
                 summary,
