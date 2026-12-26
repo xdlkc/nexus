@@ -7,6 +7,7 @@ use crate::core::gate::SourceAdmissionPolicy;
 use crate::core::model::{AcceptMode, AdmissionStrength, ExecutionTarget, ProactiveRule};
 use crate::router::jev_http::HttpJevConfig;
 use crate::router::orchestrator::RouterLlmConfig;
+use crate::workers::preflight::WorkspaceProfile;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -74,6 +75,9 @@ pub struct NexusConfig {
     #[serde(default)]
     pub default_repo: Option<String>,
     pub repositories: BTreeMap<String, PathBuf>,
+    /// Full owner/name keys only. Unconfigured repositories skip launch checks.
+    #[serde(default)]
+    pub workspace_profiles: BTreeMap<String, WorkspaceProfile>,
     pub allowed_actors: HashSet<String>,
     pub allowed_bots: HashSet<String>,
     pub proactive_rules: Vec<ProactiveRule>,
@@ -102,6 +106,7 @@ impl NexusConfig {
             agent_identity: AgentIdentityConfig::default(),
             default_repo: Some("xdlkc/nexus".to_owned()),
             repositories: BTreeMap::new(),
+            workspace_profiles: BTreeMap::new(),
             allowed_actors: HashSet::new(),
             allowed_bots: HashSet::from(["ci-bot".to_owned(), "github-actions[bot]".to_owned()]),
             proactive_rules: vec![ProactiveRule {
@@ -122,11 +127,41 @@ impl NexusConfig {
         state_dir.join("config.json")
     }
 
+    pub(crate) fn validate_workspace_profiles(&self) -> anyhow::Result<()> {
+        for repo in self.workspace_profiles.keys() {
+            crate::sop::Github::new("gh".into(), repo.clone())?;
+        }
+        Ok(())
+    }
+
+    pub fn workspace_profile(&self, repo: &str) -> WorkspaceProfile {
+        // A local short alias may refer to different owners. Resolve it only
+        // against the actual configured checkout, never by basename alone.
+        let canonical = if repo.contains('/') {
+            Some(repo)
+        } else {
+            self.repositories.get(repo).and_then(|checkout| {
+                let mut matches = self.repositories.iter().filter(|(name, path)| {
+                    *path == checkout
+                        && name.split_once('/').is_some_and(|(_, short)| short == repo)
+                });
+                let (name, _) = matches.next()?;
+                matches.next().is_none().then_some(name.as_str())
+            })
+        };
+        canonical
+            .and_then(|name| self.workspace_profiles.get(name))
+            .copied()
+            .unwrap_or_default()
+    }
+
     pub fn load_or_default(state_dir: &Path) -> anyhow::Result<Self> {
         let path = Self::config_file_path(state_dir);
         if path.exists() {
             let raw = std::fs::read_to_string(&path)?;
-            Ok(serde_json::from_str(&raw)?)
+            let cfg: Self = serde_json::from_str(&raw)?;
+            cfg.validate_workspace_profiles()?;
+            Ok(cfg)
         } else {
             Ok(Self::default_with_state_dir(state_dir.to_path_buf()))
         }

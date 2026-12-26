@@ -173,6 +173,11 @@ export interface RouterLlmConfig {
   max_turns: number;
 }
 
+export type WorkspaceProfile =
+  | { profile: 'disabled' }
+  | { profile: 'rust-locked' }
+  | { profile: 'rust-web'; bootstrap: boolean };
+
 export interface NexusConfig {
   state_dir: string;
   worktree_root: string;
@@ -181,6 +186,7 @@ export interface NexusConfig {
   max_concurrent_workers: number;
   default_repo?: string | null;
   repositories: Record<string, string>;
+  workspace_profiles?: Record<string, WorkspaceProfile>;
   allowed_actors: string[];
   feishu: {
     source_id: string;

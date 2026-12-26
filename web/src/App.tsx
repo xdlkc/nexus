@@ -50,6 +50,7 @@ import type {
 } from './types/nexus';
 import { StepTimelineItem } from './components/StepBadge';
 import { IdentityMatrix } from './components/IdentityMatrix';
+import { WorkspaceProfiles } from './components/WorkspaceProfiles';
 import { SearchableSelect } from './components/SearchableSelect';
 import { SignalInbox } from './components/SignalInbox';
 import { SlackWorkspace } from './components/SlackWorkspace';
@@ -1047,6 +1048,7 @@ export default function App() {
                   <div className="flex flex-wrap items-center gap-1.5">
                     {[
                       { id: 'all', label: '全部步骤' },
+                      { id: 'preflight', label: '启动检查' },
                       { id: 'thinking', label: '💭 思考推理 (Thinking)' },
                       { id: 'tool_call', label: '🔧 命令/工具调用 (Exec)' },
                       { id: 'file_change', label: '文件变更' },
@@ -1612,6 +1614,7 @@ export default function App() {
           {/* TAB 7: TOOLCHAIN & IDENTITY MATRIX */}
           {activeTab === 'toolchain' && (
             <div className="space-y-5">
+              {overview && <WorkspaceProfiles config={overview.config} onSaved={loadOverview} />}
               <IdentityMatrix
                 status={identityStatus}
                 loading={identityLoading}
