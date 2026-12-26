@@ -47,6 +47,15 @@ pub struct Engine {
     pub state: EngineState,
 }
 
+// A final review can arrive in the same poll as the PR closure.
+fn can_complete_from_follows(ticket: &Ticket) -> bool {
+    ticket.follows_done()
+        && !ticket
+            .inputs
+            .iter()
+            .any(|inp| inp.from_person && ticket.is_subscribed_unread_input(inp))
+}
+
 fn is_unavailable_worker_model(summary: &str) -> bool {
     let summary = summary.to_ascii_lowercase();
     [
@@ -966,7 +975,8 @@ impl Engine {
                 return Ok(());
             }
 
-            if status == ReportStatus::Ready && (ticket.follows.is_empty() || ticket.follows_done())
+            if status == ReportStatus::Ready
+                && (ticket.follows.is_empty() || can_complete_from_follows(ticket))
             {
                 ticket.ended = Some(TicketEnd {
                     outcome: "completed".to_owned(),
@@ -1107,7 +1117,7 @@ impl Engine {
         thread.subscribed_tickets.insert(ticket_id.to_owned());
     }
 
-    /// Marks an external Thread (such as a GitHub PR) closed or merged, completing any Tickets waiting on it.
+    /// Records closure immediately, leaving Tickets with unread human replies open for the Worker.
     pub fn thread_closed(&mut self, thread_key: &str, outcome: &str, now: &str) {
         let close_record = ThreadCloseOutcome {
             outcome: outcome.to_owned(),
@@ -1132,7 +1142,7 @@ impl Engine {
                         touched = true;
                     }
                 }
-                if touched && ticket.follows_done() {
+                if touched && can_complete_from_follows(ticket) {
                     ticket.ended = Some(TicketEnd {
                         outcome: outcome.to_owned(),
                         by_person_stop: false,
