@@ -3,6 +3,19 @@ import type { ThinkEffort } from '../types/nexus';
 
 export type ReviewFinding = string | { path: string; new_line: number; comment: string };
 
+// These are snapshots of the reviewed packet. IDs are local to that packet.
+export type ReviewCitation =
+  | { kind: 'file'; id: string; path: string }
+  | { kind: 'check'; id: string; name: string; detail: string };
+
+export interface CriterionAssessment {
+  criterion_id: number;
+  text: string;
+  status: 'supported' | 'contradicted' | 'unknown';
+  reason: string;
+  citations: ReviewCitation[];
+}
+
 export interface ReviewRecord {
   assignment_id: string;
   pr_url: string;
@@ -14,6 +27,7 @@ export interface ReviewRecord {
   verdict: 'approve' | 'flag' | 'block';
   rationale: string;
   findings: ReviewFinding[];
+  criteria?: CriterionAssessment[];
   incomplete: boolean;
   at: string;
 }

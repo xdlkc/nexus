@@ -403,6 +403,39 @@ pub enum ReviewFinding {
     },
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CriterionStatus {
+    Supported,
+    Contradicted,
+    Unknown,
+}
+
+/// Resolved from the reviewed packet. A later evidence refresh can reorder
+/// checks or change their conclusions, even on the same commit.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum ReviewCitation {
+    File {
+        id: String,
+        path: String,
+    },
+    Check {
+        id: String,
+        name: String,
+        detail: String,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CriterionAssessment {
+    pub criterion_id: usize,
+    pub text: String,
+    pub status: CriterionStatus,
+    pub reason: String,
+    pub citations: Vec<ReviewCitation>,
+}
+
 /// Identity, commit and time are supplied by Nexus, never by the model.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ReviewRecord {
@@ -416,6 +449,8 @@ pub struct ReviewRecord {
     pub verdict: ReviewVerdict,
     pub rationale: String,
     pub findings: Vec<ReviewFinding>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub criteria: Vec<CriterionAssessment>,
     /// A fail-closed flag raised by Nexus when the reviewer could not decide.
     pub incomplete: bool,
     pub at: String,

@@ -4,7 +4,8 @@
 use super::{IssueDelivery, NexusRuntime, reporting_assignment};
 use crate::config::ReviewerConfig;
 use crate::core::model::{
-    AssignmentReport, ReportStatus, ReviewFinding, ReviewRecord, ReviewVerdict, Ticket,
+    AssignmentReport, CriterionStatus, ReportStatus, ReviewFinding, ReviewRecord, ReviewVerdict,
+    Ticket,
 };
 use crate::infra::store::SqliteStore;
 use crate::router::llm::LlmClient;
@@ -55,7 +56,7 @@ impl<J, L: LlmClient> NexusRuntime<J, L> {
             let ticket = &engine.state.tickets[ticket_id];
             prepare_review(config, &engine.state, ticket, consumed, &patch, &bundle)?
         };
-        let record = run_review(&self.llm, request, config.timeout_seconds, &bundle).await;
+        let record = run_review(&self.llm, request, config.timeout_seconds).await;
 
         // Recheck publication and local ownership after the slow model call.
         // The caller checks the running assignment again under the commit lock.
@@ -142,6 +143,17 @@ fn apply_review(out: &mut WorkerExecutionResult, record: &ReviewRecord) {
         return;
     }
     let mut details = record.rationale.clone();
+    for row in &record.criteria {
+        let status = match row.status {
+            CriterionStatus::Supported => continue,
+            CriterionStatus::Unknown => "unverified",
+            CriterionStatus::Contradicted => "contradicted",
+        };
+        details.push_str(&format!(
+            "\n- Criterion #{} ({status}) {} — {}",
+            row.criterion_id, row.text, row.reason
+        ));
+    }
     for finding in &record.findings {
         details.push_str("\n- ");
         match finding {
