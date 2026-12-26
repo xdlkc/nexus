@@ -5,9 +5,10 @@ import {
   type DiffFile, type DiffLine, type ReviewDraft,
 } from '../api/changes';
 import { getCheckpoints, type CheckpointView } from '../api/checkpoints';
+import type { ReviewFinding } from '../api/review';
 import { usePolling } from '../api/usePolling';
-import { CheckpointBar } from './CheckpointBar';
 import type { Ticket } from '../types/nexus';
+import { CheckpointBar } from './CheckpointBar';
 import { EvidenceCard } from './EvidenceCard';
 
 interface ReviewProps {
@@ -54,6 +55,19 @@ export function WorktreeReview({ ticket, autoRefresh, onRefresh, onNotify }: Rev
     setSendError('');
     setDraft(previous => selectAddition(diff, path, line, previous));
     editor.current?.focus();
+  }, [diff]);
+
+  // A finding can only seed a draft. The human still chooses an addition
+  // for general concerns and explicitly submits through the normal rework API.
+  const prefillFinding = useCallback((finding: ReviewFinding) => {
+    if (!diff) return;
+    setSendError('');
+    if (typeof finding === 'string') {
+      setDraft({ anchor: null, comment: finding, request_id: '' });
+    } else {
+      const selected = selectAddition(diff, finding.path, finding.new_line, null);
+      setDraft({ ...selected, comment: finding.comment });
+    }
   }, [diff]);
 
   async function submit() {
@@ -123,8 +137,9 @@ export function WorktreeReview({ ticket, autoRefresh, onRefresh, onNotify }: Rev
       <div key={index} className="min-h-0 flex-1 overflow-y-auto p-3 space-y-3">
         {ticket.origin_thread_key?.startsWith('github:issue:') && assignment && ownedPrs?.length === 1 &&
           (!diff || diff.assignment_id === assignment.id) && (
-            <EvidenceCard key={`${assignment.id}:${ownedPrs[0].thread_key}`}
-              ticketId={ticket.id} assignmentId={assignment.id} diffHead={diff?.head_oid} refreshDiff={refresh} />
+            <EvidenceCard key={`${assignment.id}:${assignment.status}:${ownedPrs[0].thread_key}`}
+              ticketId={ticket.id} assignmentId={assignment.id} diffHead={diff?.head_oid} refreshDiff={refresh}
+              onUseFinding={view || !diff || draft || readOnly || error || sending ? undefined : prefillFinding} />
           )}
         {loading && <p className="py-8 text-center text-slate-400">正在读取工作区变更…</p>}
         {preview && !preview.files.length && !preview.truncated && (
@@ -139,6 +154,8 @@ export function WorktreeReview({ ticket, autoRefresh, onRefresh, onNotify }: Rev
           <div className="flex items-center justify-between gap-2">
             {current && draft.anchor ? (
               <code className="truncate text-sky-300">{draft.anchor.path}:{draft.anchor.new_line}</code>
+            ) : !draft.request_id ? (
+              <p className="text-sky-300">请选择绿色新增行，再发回修改。</p>
             ) : (
               <p role="alert" className="text-amber-300">原位置已失效，草稿已保留。请重新选择新增行。</p>
             )}

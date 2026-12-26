@@ -1,6 +1,8 @@
 //! End-to-end `NexusRuntime` control loop coordinating Sources, Gate, Dual-Engine Router,
 //! Polymorphic Worker Pool, Outbox delivery, and SQLite persistence.
 
+mod review;
+
 use crate::adapters::feishu::{FeishuAdapter, IMPLICIT_TASK_ELIGIBLE};
 use crate::adapters::github::GithubAdapter;
 use crate::adapters::im_channels::DingtalkAdapter;
@@ -27,12 +29,18 @@ use crate::workers::driver::{
     WorkerExecutionResult, WorkerLaunchContext, run_cli_harness_worker, run_pi_native_worker,
 };
 use crate::workers::worktree::{
-    WorktreeGuard, capture_git_status_diff, check_issue_delivery, is_issue_worktree,
-    prepare_worktree,
+    VerifiedIssuePr, WorktreeGuard, capture_git_status_diff, is_issue_worktree, prepare_worktree,
+    review::ReviewTarget, verify_issue_pr,
 };
 use std::collections::BTreeSet;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
+
+struct IssueDelivery {
+    repo: String,
+    number: u64,
+    gh_bin: PathBuf,
+}
 
 /// Summary of work performed during a single `NexusRuntime::tick` cycle.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -409,14 +417,18 @@ where
                                     Some(&eng.state),
                                     Some(&cfg.state_dir),
                                 );
-                                let github_issue = ticket.github_issue().map(|(repo, _)| {
+                                let github_issue = ticket.github_issue().map(|(repo, number)| {
                                     let gh_bin = if cfg.github.gh_bin == Path::new("gh") {
                                         cfg.state_dir.join("worker-bin").join("gh-agent")
                                     } else {
                                         cfg.github.gh_bin.clone()
                                     };
                                     let gh_bin = std::fs::canonicalize(&gh_bin).unwrap_or(gh_bin);
-                                    (repo.to_owned(), gh_bin)
+                                    IssueDelivery {
+                                        repo: repo.to_owned(),
+                                        number,
+                                        gh_bin,
+                                    }
                                 });
                                 let profile = ticket
                                     .repo
@@ -783,8 +795,8 @@ where
 
                     self.slots.release(assignment_id);
 
-                    let done_at = chrono::Utc::now().to_rfc3339();
-                    let (exec_res, continuation) = if let Some((repo, gh_bin)) = &github_issue {
+                    let mut review = None;
+                    let (exec_res, continuation) = if let Some(issue) = &github_issue {
                         let mut out = exec_res.unwrap_or_else(|error| WorkerExecutionResult {
                             status: ReportStatus::Failed,
                             summary: format!("Worker could not finish: {error}"),
@@ -802,35 +814,62 @@ where
                             };
                             current.pending_report.clone()
                         };
-                        if let Some(report) = reported {
+                        if let Some(report) = &reported {
                             out.status = report.status;
-                            out.summary = report.summary;
-                            out.question = report.question;
+                            out.summary = report.summary.clone();
+                            out.question = report.question.clone();
                             out.pull_request_thread_key = None;
-                            out.pull_request_url = report.pull_request_url;
+                            out.pull_request_url = report.pull_request_url.clone();
                         }
-                        let problem =
-                            issue_delivery_problem(wt_path, gh_bin, repo, &branch, &mut out).await;
-                        let continuation = if let Some(problem) = problem {
-                            out.status = ReportStatus::Blocked;
-                            out.question = None;
-                            out.summary = format!(
-                                "GitHub issue not delivered: {problem}.\n\n{}",
-                                out.summary
-                            );
-                            Some(capture_git_status_diff(wt_path).await)
-                        } else {
-                            None
+                        let verified =
+                            issue_delivery_problem(wt_path, issue, &branch, &mut out).await;
+                        // Only publication failures qualify for an automatic continuation.
+                        // A review hold must reach the person on this same assignment.
+                        let continuation = match verified {
+                            Err(problem) => {
+                                out.status = ReportStatus::Blocked;
+                                out.question = None;
+                                out.summary = format!(
+                                    "GitHub issue not delivered: {problem}.\n\n{}",
+                                    out.summary
+                                );
+                                Some(capture_git_status_diff(wt_path).await)
+                            }
+                            Ok(Some(pr)) if out.status == ReportStatus::Ready => {
+                                let reviewer = self.config.lock().unwrap().reviewer.clone();
+                                if let Some(config) = reviewer {
+                                    let target = ReviewTarget {
+                                        assignment_id: assignment_id.clone(),
+                                        branch,
+                                        checkout: repo_checkout.expect("validated issue checkout"),
+                                        dir: wt_path.to_path_buf(),
+                                    };
+                                    let result = self
+                                        .review_issue(
+                                            ticket_id,
+                                            &target,
+                                            issue,
+                                            &pr,
+                                            &prompt_input_ids,
+                                            &config,
+                                        )
+                                        .await;
+                                    review = Some((reported, result));
+                                }
+                                None
+                            }
+                            Ok(_) => None,
                         };
                         (Ok(out), continuation)
                     } else {
                         (exec_res, None)
                     };
+                    let done_at = chrono::Utc::now().to_rfc3339();
                     let mut eng = self.engine.lock().unwrap();
                     let still_current =
                         reporting_assignment(&eng, ticket_id, assignment_id).is_some();
                     match exec_res {
-                        Ok(worker_out) => {
+                        Ok(mut worker_out) => {
                             let continued = still_current
                                 && continuation.as_ref().is_some_and(|git_status| {
                                     eng.continue_issue_assignment(
@@ -843,6 +882,20 @@ where
                                     )
                                 });
                             if still_current && !continued {
+                                if let Some((reported, result)) = review {
+                                    let ticket = eng
+                                        .state
+                                        .tickets
+                                        .get_mut(ticket_id)
+                                        .expect("checked by reporting_assignment");
+                                    review::finalize(
+                                        &self.store,
+                                        ticket,
+                                        &mut worker_out,
+                                        reported,
+                                        result,
+                                    );
+                                }
                                 let _ = eng.record_worker_report_for_inputs(
                                     ticket_id,
                                     worker_out.status,
@@ -929,11 +982,10 @@ where
 
 async fn issue_delivery_problem(
     worktree: &Path,
-    gh_bin: &Path,
-    repo: &str,
+    issue: &IssueDelivery,
     branch: &str,
     out: &mut WorkerExecutionResult,
-) -> Option<&'static str> {
+) -> Result<Option<VerifiedIssuePr>, &'static str> {
     let reported_url = out.pull_request_url.take();
     let reported_pr = out.pull_request_thread_key.take().is_some() || reported_url.is_some();
     if out.status == ReportStatus::Dropped
@@ -943,44 +995,45 @@ async fn issue_delivery_problem(
                 .as_ref()
                 .is_some_and(|question| !question.trim().is_empty()))
     {
-        return None;
+        return Ok(None);
     }
 
-    match check_issue_delivery(worktree, gh_bin, repo, branch, reported_pr).await {
-        Ok(Some((thread, url))) => {
+    let repo = &issue.repo;
+    match verify_issue_pr(worktree, &issue.gh_bin, repo, branch, reported_pr).await? {
+        Some(pr) => {
+            let url = &pr.url;
             if let Some(summary) = out.summary.trim().strip_prefix("Read-only: ")
                 && !summary.trim().is_empty()
             {
                 out.summary = summary.to_owned();
             }
-            if let Some(reported_url) = reported_url.filter(|reported| reported != &url) {
-                out.summary = out.summary.replace(&reported_url, &url);
+            if let Some(reported_url) = reported_url.filter(|reported| reported != url) {
+                out.summary = out.summary.replace(&reported_url, url);
             }
-            if !out.summary.contains(&url) {
+            if !out.summary.contains(url) {
                 out.summary.push_str(&format!("\n\nPR: {url}"));
             }
-            out.pull_request_thread_key = Some(thread);
-            out.pull_request_url = Some(url);
+            out.pull_request_thread_key = Some(format!("github:pr:{repo}#{}", pr.number));
+            out.pull_request_url = Some(url.clone());
             if matches!(out.status, ReportStatus::Ready | ReportStatus::Waiting) {
-                None
+                Ok(Some(pr))
             } else {
-                Some("the PR is published, but the worker reported unfinished work")
+                Err("the PR is published, but the worker reported unfinished work")
             }
         }
-        Ok(None) if out.status == ReportStatus::Ready => {
+        None if out.status == ReportStatus::Ready => {
             if let Some(summary) = out.summary.trim().strip_prefix("Read-only: ")
                 && !summary.trim().is_empty()
             {
                 out.summary = summary.to_owned();
-                None
+                Ok(None)
             } else {
-                Some("no pull request was published and no completed read-only result was reported")
+                Err("no pull request was published and no completed read-only result was reported")
             }
         }
-        Ok(None) => {
-            Some("the worker stopped without a finished result or a specific question for a person")
+        None => {
+            Err("the worker stopped without a finished result or a specific question for a person")
         }
-        Err(problem) => Some(problem),
     }
 }
 

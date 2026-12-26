@@ -82,6 +82,13 @@ pub async fn is_issue_worktree(dir: &Path, checkout: Option<&Path>, branch: &str
     }
 }
 
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct VerifiedIssuePr {
+    pub number: u64,
+    pub url: String,
+    pub head_oid: String,
+}
+
 pub async fn check_issue_delivery(
     dir: &Path,
     gh_bin: &Path,
@@ -89,6 +96,19 @@ pub async fn check_issue_delivery(
     branch: &str,
     reported_pr: bool,
 ) -> Result<Option<(String, String)>, &'static str> {
+    Ok(verify_issue_pr(dir, gh_bin, repo, branch, reported_pr)
+        .await?
+        .map(|pr| (format!("github:pr:{repo}#{}", pr.number), pr.url)))
+}
+
+/// Keep the exact commit verified against GitHub through delivery finalization.
+pub(crate) async fn verify_issue_pr(
+    dir: &Path,
+    gh_bin: &Path,
+    repo: &str,
+    branch: &str,
+    reported_pr: bool,
+) -> Result<Option<VerifiedIssuePr>, &'static str> {
     if git_text(dir, &["branch", "--show-current"])
         .await
         .as_deref()
@@ -150,7 +170,11 @@ pub async fn check_issue_delivery(
                 .strip_prefix(&prefix)
                 .and_then(|part| part.parse::<u64>().ok())
         {
-            return Ok(Some((format!("github:pr:{repo}#{number}"), url.to_owned())));
+            return Ok(Some(VerifiedIssuePr {
+                number,
+                url: url.to_owned(),
+                head_oid: head,
+            }));
         }
     }
     Err("there is no open or merged pull request containing the issue branch's current commit")
