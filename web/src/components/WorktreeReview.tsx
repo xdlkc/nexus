@@ -6,6 +6,7 @@ import {
 } from '../api/changes';
 import { usePolling } from '../api/usePolling';
 import type { Ticket } from '../types/nexus';
+import { EvidenceCard } from './EvidenceCard';
 
 interface ReviewProps {
   ticket: Ticket;
@@ -24,6 +25,7 @@ export function WorktreeReview({ ticket, autoRefresh, onRefresh, onNotify }: Rev
   const index = Math.min(page, pages.length - 1);
   const editor = useRef<HTMLTextAreaElement>(null);
   const assignment = ticket.assignments.at(-1);
+  const ownedPrs = ticket.follows?.filter(f => f.own && f.thread_key.startsWith('github:pr:'));
   const readOnly = diff?.truncated
     ? '变更超出 128 KiB 预览上限，已截断。当前仅供审阅。'
     : !ticket.origin_thread_key?.startsWith('github:issue:')
@@ -98,6 +100,11 @@ export function WorktreeReview({ ticket, autoRefresh, onRefresh, onNotify }: Rev
       </div>
 
       <div key={index} className="min-h-0 flex-1 overflow-y-auto p-3 space-y-3">
+        {ticket.origin_thread_key?.startsWith('github:issue:') && assignment && ownedPrs?.length === 1 &&
+          (!diff || diff.assignment_id === assignment.id) && (
+            <EvidenceCard key={`${assignment.id}:${ownedPrs[0].thread_key}`}
+              ticketId={ticket.id} assignmentId={assignment.id} diffHead={diff?.head_oid} refreshDiff={refresh} />
+          )}
         {loading && <p className="py-8 text-center text-slate-400">正在读取工作区变更…</p>}
         {diff && !diff.files.length && !diff.truncated && (
           <p className="py-8 text-center text-slate-400">工作区暂无变更</p>

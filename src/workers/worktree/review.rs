@@ -27,16 +27,24 @@ impl ReviewTarget {
             .map_err(|_| "Git review timed out")?
     }
 
-    async fn read(&self) -> Result<DiffSnapshot, &'static str> {
-        let dir = &self.dir;
+    /// Check the assignment's repository and branch without materializing a diff.
+    pub(crate) async fn head_oid(&self) -> Result<String, &'static str> {
         if !self.checkout.join(".git").exists()
-            || !is_issue_worktree(dir, Some(&self.checkout), &self.branch).await
+            || !is_issue_worktree(&self.dir, Some(&self.checkout), &self.branch).await
         {
             return Err("The worktree does not match the configured repository and ticket branch");
         }
-        let head_oid = git_text(dir, &["rev-parse", "--verify", "HEAD"])
+        // Read the validated branch by name even if a checkout switches HEAD
+        // between the ownership check and rev-parse.
+        let reference = format!("refs/heads/{}", self.branch);
+        git_text(&self.checkout, &["rev-parse", "--verify", &reference])
             .await
-            .ok_or(GIT_ERROR)?;
+            .ok_or(GIT_ERROR)
+    }
+
+    async fn read(&self) -> Result<DiffSnapshot, &'static str> {
+        let dir = &self.dir;
+        let head_oid = self.head_oid().await?;
         let default_ref = git_text(dir, &["symbolic-ref", "-q", "refs/remotes/origin/HEAD"])
             .await
             .unwrap_or_else(|| "refs/remotes/origin/main".to_owned());
