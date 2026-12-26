@@ -20,6 +20,7 @@ use crate::router::orchestrator::RouterLlmConfig;
 use crate::workers::driver::{
     WorkerTraceStep, extract_github_pr_reference, read_worker_trace_records,
 };
+use crate::workers::preflight::WorkspaceProfile;
 use axum::{
     Json, Router,
     extract::{Path as AxumPath, Query, State},
@@ -115,6 +116,7 @@ pub struct UpdateConfigPayload {
     pub dingtalk_chat_ids: Option<Vec<String>>,
     pub dingtalk_robot_code: Option<String>,
     pub github_repos: Option<Vec<String>>,
+    pub workspace_profiles: Option<BTreeMap<String, WorkspaceProfile>>,
     pub default_repo: Option<String>,
     pub allowed_actors: Option<Vec<String>>,
     pub default_target: Option<ExecutionTarget>,
@@ -519,6 +521,19 @@ async fn handle_update_config(
     if let Some(repos) = payload.github_repos {
         cfg.github.repos = repos;
         cfg.sync_local_repositories();
+    }
+    if let Some(profiles) = payload.workspace_profiles {
+        // Patch only the selected repositories so concurrent saves cannot
+        // overwrite another repository's profile from a stale overview.
+        cfg.workspace_profiles.extend(profiles);
+        if cfg.validate_workspace_profiles().is_err() {
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(
+                    serde_json::json!({"ok": false, "error": "工作区配置需要完整的 owner/repo 仓库名"}),
+                ),
+            );
+        }
     }
     if let Some(def_repo) = payload.default_repo {
         cfg.default_repo = if def_repo.trim().is_empty() {

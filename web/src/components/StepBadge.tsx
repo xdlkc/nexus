@@ -13,18 +13,21 @@ import {
   MessageSquare,
 } from 'lucide-react';
 import type { WorkerTraceStep } from '../types/nexus';
+import { preflightResult } from '../api/preflight';
 
 export const StepTimelineItem = React.memo(function StepTimelineItem({ step, defaultExpanded = false }: {
   step: WorkerTraceStep;
   defaultExpanded?: boolean;
 }) {
-  const isLong = (step.detail || '').length > 260 || (step.detail || '').split('\n').length > 6;
+  const check = step.kind === 'preflight' ? preflightResult(step.detail) : null;
+  const detail = check?.message ?? step.detail ?? '';
+  const isLong = detail.length > 260 || detail.split('\n').length > 6;
   const [manualExpansion, setExpanded] = useState<boolean>();
-  const expanded = manualExpansion ?? (defaultExpanded || !isLong);
+  const expanded = manualExpansion ?? (check?.passed === false || defaultExpanded || !isLong);
 
   const { delta } = step;
-  const meta = getStepMeta(delta?.kind === 'file_change' || delta?.kind === 'verification'
-    ? delta.kind : step.kind);
+  const kind = delta?.kind === 'file_change' || delta?.kind === 'verification' ? delta.kind : step.kind;
+  const meta = getStepMeta(check?.passed === false ? 'preflight_failed' : kind);
 
   return (
     <div className="relative pl-7 pb-4 last:pb-0 group">
@@ -48,7 +51,7 @@ export const StepTimelineItem = React.memo(function StepTimelineItem({ step, def
             >
               {meta.label}
             </span>
-            <span className={`text-xs font-medium text-slate-200 ${step.kind === 'file_change' ? 'break-all' : 'truncate'}`}>
+            <span className={`text-xs font-medium text-slate-200 ${step.kind === 'file_change' || check ? 'break-all' : 'truncate'}`}>
               {step.title}
             </span>
           </div>
@@ -69,7 +72,7 @@ export const StepTimelineItem = React.memo(function StepTimelineItem({ step, def
                   </>
                 ) : (
                   <>
-                    <ChevronRight className="w-3 h-3" /> 展开 ({step.detail.length} chars)
+                    <ChevronRight className="w-3 h-3" /> 展开 ({detail.length} chars)
                   </>
                 )}
               </button>
@@ -91,15 +94,15 @@ export const StepTimelineItem = React.memo(function StepTimelineItem({ step, def
           </div>
         )}
 
-        {step.detail && (
+        {detail && (
           <div className="mt-2.5">
             {step.kind === 'thinking' ? (
               <div className="text-xs leading-relaxed text-amber-100/90 bg-amber-500/5 border border-amber-500/20 rounded-lg px-3 py-2 whitespace-pre-wrap">
-                {expanded ? step.detail : step.detail.slice(0, 260) + (isLong ? ' …' : '')}
+                {expanded ? detail : detail.slice(0, 260) + (isLong ? ' …' : '')}
               </div>
             ) : (
               <pre className="text-[11.5px] leading-relaxed font-mono text-slate-300 bg-[#070a10] border border-slate-800/90 rounded-lg p-3 overflow-x-auto whitespace-pre-wrap break-words max-h-96 overflow-y-auto">
-                {expanded ? step.detail : step.detail.slice(0, 260) + (isLong ? '\n... (点击右上角展开完整输出)' : '')}
+                {expanded ? detail : detail.slice(0, 260) + (isLong ? '\n... (点击右上角展开完整输出)' : '')}
               </pre>
             )}
           </div>
@@ -143,9 +146,10 @@ function getStepMeta(kind: string) {
         bgClass: 'bg-cyan-500/10',
         badgeClass: 'bg-cyan-500/10 text-cyan-300 border-cyan-500/30',
       };
+    case 'preflight':
     case 'verification':
       return {
-        label: 'VERIFY',
+        label: kind === 'preflight' ? '启动检查' : 'VERIFY',
         icon: <ListChecks className="w-3 h-3 text-sky-400" />,
         ringClass: 'border-sky-500/40',
         bgClass: 'bg-sky-500/10',
@@ -177,9 +181,10 @@ function getStepMeta(kind: string) {
         bgClass: 'bg-emerald-500/15',
         badgeClass: 'bg-emerald-500/15 text-emerald-300 border-emerald-500/40',
       };
+    case 'preflight_failed':
     case 'error':
       return {
-        label: 'ERROR',
+        label: kind === 'preflight_failed' ? '启动检查失败' : 'ERROR',
         icon: <AlertTriangle className="w-3 h-3 text-rose-400" />,
         ringClass: 'border-rose-500/50',
         bgClass: 'bg-rose-500/15',

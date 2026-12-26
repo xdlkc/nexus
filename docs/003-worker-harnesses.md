@@ -19,6 +19,24 @@ Every `Ticket` owns a dedicated directory `<worktree_root>/<short_name>` on bran
 2. **`capture_git_status_diff(worktree_dir)`**:
    - Captures `git status --short` + `git diff --stat` when switching `(HarnessKind, provider, model, ThinkEffort)` so the incoming Harness receives an exact snapshot inside its `HandoffCard`.
 
+### Workspace launch checks
+
+Select a profile per repository in **Toolchain → 工作区启动检查** or send a partial update to `POST /api/config`. Use full `owner/name` keys. Omitted repositories keep their settings. New and legacy configurations default to `disabled`.
+
+```json
+{
+  "workspace_profiles": {
+    "example/library": { "profile": "rust-locked" },
+    "example/console": { "profile": "rust-web", "bootstrap": true }
+  }
+}
+```
+
+- `rust-locked` requires `Cargo.toml` and `Cargo.lock`, probes Cargo and runs `cargo metadata --locked --format-version 1` with a 30-second timeout. The launch prompt recommends `cargo test --locked`.
+- `rust-web` also validates `web/package.json` and `web/package-lock.json`, probes Node and npm, and recommends `cd web && npm run build`. Each version probe has a five-second timeout. With `bootstrap: true`, a missing `web/node_modules` triggers `npm ci --ignore-scripts --no-audit --no-fund` in `web/` with a two-minute timeout. Installation is off by default.
+
+Checks run in the verified worktree before the harness starts. A failure leaves the assignment blocked and its inputs unread. Inspect the `preflight` steps in the ticket trace, fix the reported problem in the preserved worktree or host toolchain, then send a follow-up to retry. If an interrupted installation left a partial `web/node_modules` directory, move it aside before retrying. To switch checks off, save `{"profile":"disabled"}` for that repository.
+
 ---
 
 ## 3. Unified `WorkerHarnessDriver` & Concrete Drivers

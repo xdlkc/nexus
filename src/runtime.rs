@@ -417,10 +417,17 @@ where
                                     let gh_bin = std::fs::canonicalize(&gh_bin).unwrap_or(gh_bin);
                                     (repo.to_owned(), gh_bin)
                                 });
-                                // A reviewed signal authorizes exactly the selected repository.
-                                // Reuse the issue checkout guard, including on later assignments.
+                                let profile = ticket
+                                    .repo
+                                    .as_deref()
+                                    .map(|repo| cfg.workspace_profile(repo))
+                                    .unwrap_or_default();
+                                // Reviewed signals and environment setup both require the
+                                // selected repository. Never bootstrap a fallback checkout.
                                 let required_repo = ticket.repo.as_ref().filter(|_| {
-                                    github_issue.is_some() || ticket.approved_spec.is_some()
+                                    github_issue.is_some()
+                                        || ticket.approved_spec.is_some()
+                                        || profile.enabled()
                                 });
                                 let repo_checkout = if let Some(repo) = required_repo {
                                     cfg.repositories.get(repo).cloned()
@@ -493,6 +500,7 @@ where
                                     assign.clone(),
                                     prompt_input_ids,
                                     prompt,
+                                    profile,
                                     repo_checkout,
                                     required_repo.cloned(),
                                     github_issue,
@@ -517,7 +525,8 @@ where
                         short_name,
                         assign,
                         prompt_input_ids,
-                        prompt,
+                        mut prompt,
+                        profile,
                         repo_checkout,
                         required_repo,
                         github_issue,
@@ -574,6 +583,17 @@ where
                     let valid_worktree = required_repo.is_some()
                         && prepared
                         && is_issue_worktree(wt_path, repo_checkout.as_deref(), &branch).await;
+                    let preflight_error = if valid_worktree && profile.enabled() {
+                        profile
+                            .run(wt_path, &state_dir, ticket_id, assignment_id, || {
+                                let eng = self.engine.lock().unwrap();
+                                eng.state.tickets.get(ticket_id).is_some_and(can_launch)
+                            })
+                            .await
+                            .err()
+                    } else {
+                        None
+                    };
                     {
                         // A stop or target switch may have arrived during reactions or worktree setup.
                         let mut eng = self.engine.lock().unwrap();
@@ -599,12 +619,24 @@ where
                             continue;
                         }
                         if let Some(repo) = &required_repo {
-                            if !valid_worktree {
+                            let problem = if valid_worktree {
+                                preflight_error
+                            } else {
+                                Some(format!(
+                                    "Cannot prepare `{branch}` for `{repo}`. Check the configured checkout and preserved worktree before retrying."
+                                ))
+                            };
+                            if let Some(reason) = problem {
                                 let empty_consumed = BTreeSet::new();
                                 let _ = eng.record_worker_report_for_inputs(
-                                    ticket_id, ReportStatus::Blocked,
-                                    format!("Cannot prepare `{branch}` for `{repo}`. Check the configured checkout and preserved worktree before retrying."),
-                                    None, None, None, Some(&empty_consumed), now,
+                                    ticket_id,
+                                    ReportStatus::Blocked,
+                                    reason,
+                                    None,
+                                    None,
+                                    None,
+                                    Some(&empty_consumed),
+                                    now,
                                 );
                                 eng.state.effects.retain(|queued| match &queued.kind {
                                     EffectKind::LaunchAssignment { ticket_id: tid, .. }
@@ -624,6 +656,7 @@ where
                         }
                     }
 
+                    profile.append_verification(&mut prompt);
                     let (progress_tx, mut progress_rx) =
                         tokio::sync::mpsc::unbounded_channel::<String>();
                     let progress_engine = Arc::clone(&self.engine);
