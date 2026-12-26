@@ -186,7 +186,7 @@ pub fn parse_github_issues_json(
             id: format!("gh-item-{repo}-{number}"),
             source_id: cfg.source_id.clone(),
             source_kind: SourceKindId::Github,
-            external_id: format!("item-{number}"),
+            external_id: format!("item-{repo}-{number}"),
             thread_key,
             actor_id: login,
             actor_is_bot: false,

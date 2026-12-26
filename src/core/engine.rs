@@ -194,6 +194,20 @@ impl Engine {
             return IntakeDisposition::Duplicate;
         }
 
+        // Legacy GitHub item keys omitted the repo, but the indexed trigger ID
+        // has always included it. Only suppress a repeat of that same item.
+        if trigger.source_kind == crate::core::model::SourceKindId::Github
+            && let Some((_, number)) = trigger
+                .external_id
+                .strip_prefix("item-")
+                .and_then(|item| item.rsplit_once('-'))
+        {
+            let legacy_key = format!("{}:item-{number}", trigger.source_id);
+            if self.state.external_index.get(&legacy_key) == Some(&trigger.id) {
+                return IntakeDisposition::Duplicate;
+            }
+        }
+
         let trigger_id = trigger.id.clone();
         let thread_key = trigger.thread_key.clone();
         let from_person = !trigger.actor_is_bot;
