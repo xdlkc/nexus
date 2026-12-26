@@ -151,6 +151,11 @@ pub fn build_http_router(state: SharedAppState) -> Router {
             post(dependencies::create),
         )
         .route("/api/tickets/{id}/dependencies", get(dependencies::get))
+        .route("/api/tickets/{id}/evidence", get(changes::evidence::read))
+        .route(
+            "/api/tickets/{id}/evidence/refresh",
+            post(changes::evidence::refresh),
+        )
         .route("/api/triggers", post(handle_post_trigger))
         .route("/api/sop/issues", post(handle_sop_issue))
         .route("/api/chat/simulate", post(handle_simulate_chat))

@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 use std::future::Future;
 
 mod github;
-pub use github::{Github, GithubExecutor, Input, verify_checksums};
+pub use github::{Github, GithubExecutor, Input, evidence, verify_checksums};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ValueEnum)]
 #[serde(rename_all = "kebab-case")]

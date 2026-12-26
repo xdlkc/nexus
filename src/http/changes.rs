@@ -1,5 +1,7 @@
 //! Ticket-scoped worktree review. Never use a client path as a Git argument.
 
+pub(super) mod evidence;
+
 use super::{AxumPath, Engine, Json, SharedAppState, State, StatusCode, header};
 use crate::core::model::{DiffSnapshot, Ticket, TicketInput, TicketInputKind};
 use crate::workers::worktree::review::ReviewTarget;

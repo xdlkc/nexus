@@ -20,10 +20,13 @@ const { outputText } = ts.transpileModule(readFileSync(filename, 'utf8'), {
 const loadReview = compileFunction(outputText, ['exports', 'require'], { filename });
 
 // Render the real drawer component with a fixed poll result and no HTTP server.
-async function render(diff) {
+async function render(diff, ticketFields = {}) {
   const api = await changes;
   const component = {};
   loadReview(component, name => {
+    if (name === './EvidenceCard') return {
+      EvidenceCard: ({ ticketId, assignmentId, diffHead }) => `evidence(${ticketId},${assignmentId},${diffHead})`,
+    };
     if (name === '../api/changes') return api;
     if (name === '../api/usePolling') return { usePolling: () => ({ data: diff }) };
     return web(name);
@@ -32,6 +35,7 @@ async function render(diff) {
     ticket: {
       id: 'tkt-1', short_name: 'work-1', origin_thread_key: 'github:issue:example/widget#7',
       assignments: [{ id: diff.assignment_id, status: 'running' }],
+      follows: [], ...ticketFields,
     },
     autoRefresh: false,
   }));
@@ -53,6 +57,20 @@ const diff = {
   assignment_id: 'asg-1', base_oid: 'abcdef01', head_oid: 'abcdef02', revision: 'r1',
   truncated: false, files: [file],
 };
+
+test('the Changes drawer scopes evidence to the current issue assignment and one owned PR', async () => {
+  const owned = { own: true, thread_key: 'github:pr:example/widget#8' };
+  const follows = [owned];
+  assert.match(await render(diff, { follows }), /evidence\(tkt-1,asg-1,abcdef02\)/);
+  for (const ticket of [
+    { follows: [{ ...owned, own: false }] },
+    { follows: [owned, { ...owned, thread_key: 'github:pr:example/widget#9' }] },
+    { follows, origin_thread_key: 'chat:1' },
+    { follows, assignments: [{ id: 'asg-2' }] },
+  ]) {
+    assert.doesNotMatch(await render(diff, ticket), /evidence\(/);
+  }
+});
 
 test('unified rows show old and new numbers, with only additions selectable', async () => {
   const html = await render(diff);

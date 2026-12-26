@@ -1,5 +1,8 @@
+pub mod evidence;
+
 use super::{Execution, Executor, Node, RepositoryFeatures};
 use anyhow::{Context, Result, bail, ensure};
+use evidence::{CheckOutcome, classify_checks};
 use serde::{Deserialize, de::DeserializeOwned};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -12,6 +15,7 @@ use tokio::process::Command;
 
 const RELEASE_WORKFLOW: &str = ".github/workflows/release.yml";
 
+#[derive(PartialEq, Eq)]
 pub struct Github {
     executable: PathBuf,
     repo: String,
@@ -70,6 +74,14 @@ impl Github {
             error_message(&out)
         );
         String::from_utf8(out.stdout).context("GitHub CLI returned non-UTF-8 output")
+    }
+
+    async fn pr_view<T: DeserializeOwned>(&self, number: u64, fields: &str) -> Result<T> {
+        let number = number.to_string();
+        let args = [
+            "pr", "view", &number, "--repo", &self.repo, "--json", fields,
+        ];
+        decode(&self.raw(&args, false).await?)
     }
 
     async fn call(&self, args: &[&str], download: bool) -> Result<Output> {
@@ -297,6 +309,14 @@ struct IssueReference {
     repository: IssueRepository,
 }
 
+impl IssueReference {
+    fn matches(&self, repo: &str, issue: u64) -> bool {
+        self.number == issue
+            && format!("{}/{}", self.repository.owner.login, self.repository.name)
+                .eq_ignore_ascii_case(repo)
+    }
+}
+
 #[derive(Deserialize)]
 struct IssueRepository {
     name: String,
@@ -309,7 +329,11 @@ struct IssueOwner {
 }
 
 #[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct Check {
+    name: Option<String>,
+    workflow_name: Option<String>,
+    context: Option<String>,
     status: Option<String>,
     conclusion: Option<String>,
     state: Option<String>,
@@ -373,21 +397,15 @@ impl GithubExecutor {
     }
 
     async fn pr(&self) -> Result<PullRequest> {
-        let number = self.pr_number()?.to_string();
-        let pr: PullRequest = decode(&self.github.raw(&[
-            "pr", "view", &number, "--repo", &self.github.repo,
-            "--json", "state,url,isDraft,baseRefName,mergeCommit,closingIssuesReferences,statusCheckRollup",
-        ], false).await?)?;
+        let pr: PullRequest = self.github.pr_view(
+            self.pr_number()?,
+            "state,url,isDraft,baseRefName,mergeCommit,closingIssuesReferences,statusCheckRollup",
+        ).await?;
         if let Some(issue) = self.input.issue {
             ensure!(
                 pr.closing_issues_references
                     .iter()
-                    .any(|reference| reference.number == issue
-                        && format!(
-                            "{}/{}",
-                            reference.repository.owner.login, reference.repository.name
-                        )
-                        .eq_ignore_ascii_case(&self.github.repo)),
+                    .any(|reference| reference.matches(&self.github.repo, issue)),
                 "PR does not close the specified issue in this repository"
             );
         }
@@ -502,29 +520,18 @@ impl GithubExecutor {
                 pr.url
             )));
         }
-        ensure!(
-            !pr.status_check_rollup.is_empty(),
-            "no checks are reported for this PR"
-        );
-        let mut waiting = false;
-        for check in pr.status_check_rollup {
-            match (
-                check.status.as_deref().unwrap_or_default(),
-                check.conclusion.as_deref().unwrap_or_default(),
-                check.state.as_deref().unwrap_or_default(),
-            ) {
-                ("COMPLETED", "SUCCESS" | "SKIPPED" | "NEUTRAL", _) | ("", "", "SUCCESS") => {}
-                ("COMPLETED", _, _) | ("", "", "FAILURE" | "ERROR") => {
-                    bail!("a PR check failed: {}", pr.url);
-                }
-                _ => waiting = true,
-            }
+        match classify_checks(pr.status_check_rollup).outcome {
+            CheckOutcome::Missing => bail!("no checks are reported for this PR"),
+            CheckOutcome::Failed => bail!("a PR check failed: {}", pr.url),
+            CheckOutcome::Pending => Ok(Execution::Waiting(format!(
+                "PR checks are not finished: {}",
+                pr.url
+            ))),
+            CheckOutcome::Success => Ok(Execution::Completed(format!(
+                "PR checks passed: {}",
+                pr.url
+            ))),
         }
-        Ok(if waiting {
-            Execution::Waiting(format!("PR checks are not finished: {}", pr.url))
-        } else {
-            Execution::Completed(format!("PR checks passed: {}", pr.url))
-        })
     }
 
     async fn wait_merge(&self) -> Result<Execution> {
