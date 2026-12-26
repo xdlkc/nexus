@@ -175,33 +175,39 @@ pub fn append_worker_trace_step(
 /// Reads all persisted `WorkerTraceStep`s from `<state_dir>/traces/<assignment_id>.jsonl`.
 pub fn read_worker_trace_steps(state_dir: &Path, assignment_id: &str) -> Vec<WorkerTraceStep> {
     read_worker_trace_records(state_dir, assignment_id)
-        .into_iter()
         .map(|(_, step)| step)
         .collect()
 }
 
 /// Pair each committed record with its end offset in the exact bytes we read.
 /// A concurrent append may leave even a valid JSON object without its newline.
-pub(crate) fn read_worker_trace_records(
+pub(crate) fn read_worker_trace_records<'a>(
     state_dir: &Path,
-    assignment_id: &str,
-) -> Vec<(u64, WorkerTraceStep)> {
+    assignment_id: &'a str,
+) -> impl Iterator<Item = (u64, WorkerTraceStep)> + 'a {
+    use std::io::{BufRead, BufReader};
+
     let path = state_dir
         .join("traces")
         .join(format!("{assignment_id}.jsonl"));
-    let Ok(content) = std::fs::read(path) else {
-        return Vec::new();
-    };
+    // Lesson extraction needs only one record at a time, even for long
+    // trajectories containing large prompts and tool output.
+    let mut reader = std::fs::File::open(path).ok().map(BufReader::new);
+    let mut line = Vec::new();
     let mut cursor = 0;
-    content
-        .split_inclusive(|&byte| byte == b'\n')
-        .filter(|line| line.ends_with(b"\n"))
-        .filter_map(|line| {
-            cursor += line.len() as u64;
-            let step = serde_json::from_slice::<WorkerTraceStep>(line).ok()?;
-            (step.assignment_id == assignment_id).then_some((cursor, step))
-        })
-        .collect()
+    std::iter::from_fn(move || loop {
+        line.clear();
+        let bytes = reader.as_mut()?.read_until(b'\n', &mut line).ok()?;
+        if !line.ends_with(b"\n") {
+            return None;
+        }
+        cursor += bytes as u64;
+        if let Ok(step) = serde_json::from_slice::<WorkerTraceStep>(&line)
+            && step.assignment_id == assignment_id
+        {
+            return Some((cursor, step));
+        }
+    })
 }
 
 /// Command line specification constructed for an external CLI Worker Harness.
@@ -1220,7 +1226,7 @@ impl CliStreamTracker {
                 let exit_code = val
                     .pointer("/item/exit_code")
                     .and_then(|v| v.as_i64())
-                    .unwrap_or(0);
+                    .map_or_else(|| "unknown".to_owned(), |code| code.to_string());
                 let agg_out = val
                     .pointer("/item/aggregated_output")
                     .and_then(|v| v.as_str())

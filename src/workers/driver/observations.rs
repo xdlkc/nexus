@@ -6,6 +6,15 @@ use super::WorkerTraceStep;
 use serde::Serialize;
 use serde_json::Value;
 
+/// Only these fixed labels can be used to learn from a command result.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum CommandFamily {
+    Check(&'static str),
+    InstallWeb,
+    Push,
+    CreatePr,
+}
+
 #[derive(Debug, Serialize)]
 pub struct TraceDelta {
     /// Byte immediately following the record's newline, scoped to one assignment.
@@ -17,6 +26,8 @@ pub struct TraceDelta {
     pub path: Option<String>,
     pub exit_code: Option<i64>,
     pub title: String,
+    #[serde(skip)]
+    pub(crate) family: Option<CommandFamily>,
 }
 
 impl TraceDelta {
@@ -30,6 +41,7 @@ impl TraceDelta {
             path: None,
             exit_code: None,
             title: String::new(),
+            family: None,
         };
         match step.kind.as_str() {
             "tool_call" | "tool_result" => delta.describe_tool(step),
@@ -82,12 +94,12 @@ impl TraceDelta {
             self.command(rest.split_once("): ").map_or("", |(_, cmd)| cmd), verb);
         } else if let Some(command) = title.strip_prefix("命令结果: ") {
             let result = json(&step.detail);
-            self.exit_code = result["exit_code"].as_i64();
             let label = if result["backgrounded"] == true || result["running"] == true {
                 "后台运行"
             } else if result.get("error").is_some() {
                 "执行失败"
             } else {
+                self.exit_code = result["exit_code"].as_i64();
                 verb
             };
             self.command(command, label);
@@ -158,12 +170,66 @@ impl TraceDelta {
 
     fn command(&mut self, command: &str, verb: &str) {
         self.tool.get_or_insert_with(|| "run_command".into());
-        if let Some(check) = verification_label(command) {
+        let check = verification_label(command);
+        if self.exit_code.is_some() {
+            self.family = completed_family(command, check);
+        }
+        if let Some(check) = check {
             self.kind = "verification";
             self.title = format!("{verb} · {check}");
         } else {
             self.title = verb.into();
         }
+    }
+}
+
+fn command_body(command: &str) -> &str {
+    let mut cmd = command.trim_start();
+    while let Some((word, rest)) = cmd.split_once(' ')
+        && (word.contains('=')
+            || matches!(
+                word.rsplit('/').next().unwrap_or_default(),
+                "sh" | "bash" | "zsh" | "-lc" | "-c" | "npx" | "python" | "python3" | "-m"
+            ))
+    {
+        cmd = rest.trim_start().trim_start_matches(['\'', '"']);
+    }
+    cmd
+}
+
+// A stream badge can describe one part of a pipeline. For a lesson we must
+// also be able to attribute the exit status to that particular command.
+fn completed_family(command: &str, check: Option<&'static str>) -> Option<CommandFamily> {
+    use CommandFamily::*;
+    let cmd = command_body(command)
+        .trim_end()
+        .trim_end_matches(['\'', '"']);
+    let web = cmd.strip_prefix("cd web && ");
+    let cmd = web.unwrap_or(cmd).trim_start();
+    if cmd.contains([';', '&', '|', '(', '\n', '`']) {
+        return None;
+    }
+    let mut words = cmd.split_ascii_whitespace();
+    let first = words.next()?;
+    let second = words.next();
+    if words
+        .clone()
+        .any(|arg| arg == "--dry-run" || (arg == "-n" && first == "git"))
+    {
+        return None;
+    }
+    let third = words.next();
+    match (first, second, third) {
+        ("git", Some("push"), _) => Some(Push),
+        ("gh" | "gh-agent", Some("pr"), Some("create")) => Some(CreatePr),
+        ("npm", Some("ci" | "install"), _) => Some(InstallWeb),
+        ("cargo", Some("test"), Some("--locked")) => Some(Check("cargo test --locked")),
+        ("cargo", Some("test"), Some("--workspace")) => Some(Check("cargo test --workspace")),
+        ("npm", Some("run"), Some("build")) if web.is_some() => {
+            Some(Check("cd web && npm run build"))
+        }
+        ("npm", Some("test"), _) if web.is_some() => Some(Check("cd web && npm test")),
+        _ => check.map(Check),
     }
 }
 
@@ -190,16 +256,7 @@ fn verification_label(command: &str) -> Option<&'static str> {
         "jest",
     ];
     command.split([';', '&', '|', '(', '\n']).find_map(|part| {
-        let mut cmd = part.trim_start();
-        while let Some((word, rest)) = cmd.split_once(' ')
-            && (word.contains('=')
-                || matches!(
-                    word.rsplit('/').next()?,
-                    "sh" | "bash" | "zsh" | "-lc" | "-c" | "npx" | "python" | "python3" | "-m"
-                ))
-        {
-            cmd = rest.trim_start().trim_start_matches(['\'', '"']);
-        }
+        let cmd = command_body(part);
         CHECKS.iter().copied().find(|check| {
             cmd.strip_prefix(check).is_some_and(|suffix| {
                 suffix.is_empty() || suffix.starts_with([' ', '\t', '\'', '"', ')'])

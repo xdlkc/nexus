@@ -23,11 +23,12 @@ use crate::router::jev::JevClassifier;
 use crate::router::llm::LlmClient;
 use crate::router::orchestrator::evaluate_thread_batch;
 use crate::workers::dispatcher::{
-    WorkerSlots, build_worker_prompt_with_memory, infer_launch_priority,
+    WorkerSlots, append_repo_lessons, build_worker_prompt_with_memory, infer_launch_priority,
 };
 use crate::workers::driver::{
     WorkerExecutionResult, WorkerLaunchContext, run_cli_harness_worker, run_pi_native_worker,
 };
+use crate::workers::lessons::{CompletedTrajectory, ticket_repo};
 use crate::workers::worktree::{
     VerifiedIssuePr, WorktreeGuard, capture_git_status_diff, is_issue_worktree, prepare_worktree,
     review::ReviewTarget, verify_issue_pr,
@@ -315,6 +316,7 @@ where
                 }
             }
 
+            let mut trajectory = None;
             match &eff.kind {
                 EffectKind::RunEval { thread_key, .. } => {
                     let (rules, llm_cfg) = {
@@ -464,6 +466,13 @@ where
                                         .or_else(|| cfg.repositories.values().next())
                                         .cloned()
                                 };
+                                // Never attach lessons to a short alias or a different
+                                // repository's fallback checkout.
+                                let lesson_repo = ticket_repo(ticket)
+                                    .filter(|repo| {
+                                        cfg.repositories.get(*repo) == repo_checkout.as_ref()
+                                    })
+                                    .map(str::to_owned);
                                 let reaction_msg_id = ticket
                                     .inputs
                                     .iter()
@@ -515,6 +524,7 @@ where
                                     prompt,
                                     profile,
                                     repo_checkout,
+                                    lesson_repo,
                                     required_repo.cloned(),
                                     github_issue,
                                     cfg.state_dir.clone(),
@@ -541,6 +551,7 @@ where
                         mut prompt,
                         profile,
                         repo_checkout,
+                        lesson_repo,
                         required_repo,
                         github_issue,
                         state_dir,
@@ -609,6 +620,13 @@ where
                     } else {
                         None
                     };
+                    let completed_trace = |engine: &Engine| {
+                        let ticket = engine.state.tickets.get(ticket_id)?;
+                        if ticket.repo.as_ref()? != lesson_repo.as_ref()? {
+                            return None;
+                        }
+                        CompletedTrajectory::from_ticket(ticket, assignment_id)
+                    };
                     {
                         // A stop or target switch may have arrived during reactions or worktree setup.
                         let mut eng = self.engine.lock().unwrap();
@@ -662,6 +680,15 @@ where
                                 });
                                 self.slots.release(assignment_id);
                                 self.store.save_engine_state(&eng.state, now)?;
+                                // A blocked preflight has only the fixed launch checks.
+                                let trace = completed_trace(&eng);
+                                drop(eng);
+                                if valid_worktree
+                                    && let Some(trace) = trace
+                                    && trace.record(&self.store, &state_dir).is_err()
+                                {
+                                    eprintln!("Could not save workspace lessons");
+                                }
                                 continue;
                             }
                             if github_issue.is_some() {
@@ -671,6 +698,11 @@ where
                         }
                     }
 
+                    if let Some(repo) = &lesson_repo
+                        && append_repo_lessons(&mut prompt, &self.store, repo).is_err()
+                    {
+                        eprintln!("Could not load repository lessons for {assignment_id}");
+                    }
                     profile.append_verification(&mut prompt);
                     let (progress_tx, mut progress_rx) =
                         tokio::sync::mpsc::unbounded_channel::<String>();
@@ -735,7 +767,7 @@ where
                         assignment_id: assignment_id.clone(),
                         target: assign.target.clone(),
                         worktree_dir: wt_path.to_path_buf(),
-                        state_dir,
+                        state_dir: state_dir.clone(),
                         api_url,
                         prompt,
                         max_turns: 28,
@@ -915,6 +947,7 @@ where
                             if let Ok(cfg) = self.config.lock() {
                                 consolidate_memory_file(&cfg, &eng.state);
                             }
+                            trajectory = completed_trace(&eng).map(|trace| (trace, state_dir));
                         }
                         Err(e) => {
                             if still_current {
@@ -972,6 +1005,16 @@ where
                             self.store.save_engine_state(&eng.state, now)?;
                         }
                     }
+                }
+            }
+            if let Some((trace, state_dir)) = trajectory {
+                // Read the JSONL outside the engine lock. Finish before the next
+                // queued assignment assembles its prompt.
+                let store = Arc::clone(&self.store);
+                let saved =
+                    tokio::task::spawn_blocking(move || trace.record(&store, &state_dir)).await;
+                if !matches!(saved, Ok(Ok(()))) {
+                    eprintln!("Could not save repository lessons");
                 }
             }
         }

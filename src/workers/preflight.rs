@@ -21,7 +21,7 @@ pub enum WorkspaceProfile {
     },
 }
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PreflightCheck {
     Manifest(&'static str),
     Probe(&'static str),
@@ -151,6 +151,23 @@ const METADATA_ARGS: &[&str] = &["metadata", "--locked", "--format-version", "1"
 const NPM_CI_ARGS: &[&str] = &["ci", "--ignore-scripts", "--no-audit", "--no-fund"];
 
 impl PreflightCheck {
+    /// Resolve the fixed check from a recorded result. Discard the diagnostic
+    /// and never treat the recorded label itself as a command or path.
+    pub(super) fn observed(detail: &str) -> Option<(Self, bool)> {
+        #[derive(Deserialize)]
+        struct Outcome<'a> {
+            check: &'a str,
+            passed: bool,
+        }
+        let outcome: Outcome = serde_json::from_str(detail).ok()?;
+        let all = WorkspaceProfile::RustWeb { bootstrap: true };
+        let check = all
+            .checks()
+            .into_iter()
+            .find(|c| c.label() == outcome.check)?;
+        Some((check, outcome.passed))
+    }
+
     fn label(self) -> String {
         match self {
             Self::Manifest(path) => path.into(),

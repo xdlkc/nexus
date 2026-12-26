@@ -2,6 +2,7 @@
 
 mod changes;
 mod dependencies;
+mod lessons;
 mod stream;
 
 use crate::config::{AgentIdentityConfig, NexusConfig, ToolProbe, probe_environment};
@@ -181,6 +182,11 @@ pub fn build_http_router(state: SharedAppState) -> Router {
             "/api/memory",
             get(handle_get_memory).post(handle_save_memory),
         )
+        .route("/api/memory/lessons", get(lessons::list))
+        .route(
+            "/api/memory/lessons/{fingerprint}/mute",
+            post(lessons::mute),
+        )
         .route("/api/worker/models", get(handle_worker_models))
         .route("/api/worker/report", post(handle_worker_report))
         .route("/api/worker/read", get(handle_worker_read))
@@ -342,8 +348,9 @@ fn worker_trace_snapshot(app: SharedAppState, query: WorkerTraceQuery) -> Json<s
         {
             continue;
         }
-        let mut disk_steps = read_worker_trace_records(&state_dir, &asg.id);
-        disk_steps.retain(|(_, step)| step.ticket_id == ticket.id);
+        let disk_steps: Vec<_> = read_worker_trace_records(&state_dir, &asg.id)
+            .filter(|(_, step)| step.ticket_id == ticket.id)
+            .collect();
         if ticket.is_open()
             && asg.status != AssignmentStatus::Ended
             && ticket.latest_assignment().is_some_and(|a| a.id == asg.id)

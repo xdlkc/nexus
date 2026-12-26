@@ -359,6 +359,16 @@ async fn invalid_web_lock_and_failed_tool_block_without_leaking_output() {
     assert!(!step.detail.contains("private-diagnostic"));
     assert!(f.runtime.llm.0.lock().unwrap().is_empty());
     assert_eq!(f.calls("npm"), "--version\n");
+
+    f.mock("npm", "exit 0");
+    f.follow_up();
+    assert_eq!(f.drain().await, 1);
+    let lessons = nexus::workers::lessons::list(&f.runtime.store, REPO).unwrap();
+    // The lockfile was repaired on the second attempt. Only npm was repaired on the third.
+    assert_eq!(lessons.len(), 2);
+    assert!(lessons.iter().all(|l| (l.failures, l.successes) == (1, 1)));
+    assert!(!json!(lessons).to_string().contains("private-diagnostic"));
+    assert_eq!(f.calls("npm"), "--version\n--version\n");
 }
 
 async fn request(f: &Fixture, uri: &str, payload: Option<Value>) -> (StatusCode, Value) {
@@ -557,6 +567,11 @@ fi"#,
     f.follow_up();
     assert_eq!(f.drain().await, 1);
     assert_eq!(f.calls("npm").matches("ci ").count(), 2);
+    let lessons = nexus::workers::lessons::list(&f.runtime.store, REPO).unwrap();
+    assert_eq!(lessons.len(), 1);
+    assert_eq!((lessons[0].failures, lessons[0].successes), (2, 1));
+    assert_eq!(lessons[0].evidence_assignment_ids.len(), 3);
+    assert!(f.runtime.llm.0.lock().unwrap()[0].contains(&lessons[0].guidance));
 }
 
 #[test]

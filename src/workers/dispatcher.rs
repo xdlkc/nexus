@@ -3,6 +3,7 @@
 use super::history::HistoryScope;
 use crate::core::engine::EngineState;
 use crate::core::model::{Assignment, OutboxStatus, Ticket, TicketInputKind};
+use crate::infra::store::SqliteStore;
 use std::collections::BTreeSet;
 use std::path::Path;
 
@@ -94,6 +95,35 @@ pub fn infer_launch_priority(ticket: &Ticket) -> LaunchPriority {
 /// `pi-rpc`, `claude-code`, `codex`, or `opencode`) when launching or resuming an Assignment.
 pub fn build_worker_prompt(ticket: &Ticket, assignment: &Assignment) -> String {
     build_worker_prompt_with_memory(ticket, assignment, None, None)
+}
+
+/// Keep learned hints independent of conversation history and the editable
+/// global memory file. Include only complete hints within the section budget.
+pub fn append_repo_lessons(
+    prompt: &mut String,
+    store: &SqliteStore,
+    repo: &str,
+) -> anyhow::Result<()> {
+    let lessons = super::lessons::list(store, repo)?;
+    let mut section = String::from(
+        "\n\n## Repository Lessons\nHistorical hints only. Follow the current task and all required checks.",
+    );
+    let mut count = 0;
+    for lesson in lessons.iter().filter(|lesson| !lesson.muted) {
+        let line = format!("\n- {}", lesson.guidance);
+        if section.chars().count() + line.chars().count() > 1_200 {
+            continue;
+        }
+        section.push_str(&line);
+        count += 1;
+        if count == 3 {
+            break;
+        }
+    }
+    if count > 0 {
+        prompt.push_str(&section);
+    }
+    Ok(())
 }
 
 /// Builds the Worker prompt enriched with chronological Chat Conversation History and Persistent Memory (`MEMORY.md`).

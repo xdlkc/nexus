@@ -1,7 +1,7 @@
 import type { NexusConfig, WorkspaceProfile } from '../types/nexus';
 import { postAction } from './client.ts';
 
-function fullName(repo: string) {
+export function fullName(repo: string) {
   const parts = repo.split('/');
   return parts.length === 2 && parts.every(part =>
     part !== '.' && part !== '..' && /^[A-Za-z0-9_.-]+$/.test(part));
