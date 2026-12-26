@@ -3,13 +3,14 @@ use nexus::adapters::feishu::{
     parse_feishu_messages_json,
 };
 use nexus::adapters::github::{
-    parse_github_issue_comments_json, parse_github_pr_state_json, parse_github_review_comments_json,
+    GithubAdapterConfig, parse_github_issue_comments_json, parse_github_issues_json,
+    parse_github_pr_state_json, parse_github_review_comments_json,
 };
 use nexus::config::NexusConfig;
-use nexus::core::engine::Engine;
+use nexus::core::engine::{Engine, IntakeDisposition};
 use nexus::core::model::{
     AcceptMode, AdmissionStrength, AssignmentStatus, EffectKind, HarnessKind, ReportStatus,
-    TaskKind, ThinkEffort, Ticket, TicketStage,
+    TaskKind, ThinkEffort, Ticket, TicketStage, Trigger,
 };
 use nexus::infra::store::SqliteStore;
 use nexus::router::jev_http::HeuristicJevClassifier;
@@ -113,6 +114,112 @@ fn feishu_and_github_json_parsers_extract_threads_directives_and_mentions() {
         })),
         Some("merged".to_owned())
     );
+}
+
+fn github_item_pair(second_is_pr: bool) -> [Trigger; 2] {
+    let cfg = GithubAdapterConfig::default();
+    let parse = |repo: &str, is_pr: bool| {
+        let mut raw = serde_json::json!([{
+            "number": 8, "created_at": "2026-11-03T04:00:00Z",
+            "user": {"login": "alice"}, "title": "@nexus fix the parser"
+        }]);
+        if is_pr {
+            raw[0]["pull_request"] = serde_json::json!({});
+        }
+        let (mut items, _) = parse_github_issues_json(&cfg, repo, &raw, None);
+        assert_eq!(items.len(), 1);
+        items.pop().unwrap()
+    };
+    [
+        parse("acme/nexus", false),
+        parse("acme/nexus-tools", second_is_pr),
+    ]
+}
+
+fn reload_engine(engine: &Engine) -> anyhow::Result<Engine> {
+    let store = SqliteStore::open_in_memory()?;
+    store.save_engine_state(&engine.state, "2026-11-03T04:00:00Z")?;
+    Ok(Engine::from_state(store.load_engine_state()?.unwrap()))
+}
+
+#[test]
+fn github_item_numbers_are_repo_scoped() -> anyhow::Result<()> {
+    for (is_pr, second_thread) in [
+        (false, "github:issue:acme/nexus-tools#8"),
+        (true, "github:pr:acme/nexus-tools#8"),
+    ] {
+        let [first, second] = github_item_pair(is_pr);
+        let mut engine = Engine::new("/tmp/nexus-wt");
+        assert_eq!(first.source_id, second.source_id);
+        for (item, id, thread) in [
+            (&first, "gh-item-acme/nexus-8", "github:issue:acme/nexus#8"),
+            (&second, "gh-item-acme/nexus-tools-8", second_thread),
+        ] {
+            assert_eq!(item.id, id);
+            assert_eq!(
+                engine.receive_trigger(item.clone(), AdmissionStrength::Explicit),
+                IntakeDisposition::QueuedForEval {
+                    thread_key: thread.to_owned(),
+                    batch_size: 1,
+                }
+            );
+            assert_eq!(engine.state.threads[thread].queued_trigger_ids, [id]);
+        }
+        assert_eq!(first.external_id, "item-acme/nexus-8");
+        assert_eq!(second.external_id, "item-acme/nexus-tools-8");
+        assert_eq!(engine.state.threads.len(), 2);
+
+        let mut restored = reload_engine(&engine)?;
+        for item in [first, second] {
+            assert_eq!(
+                restored.receive_trigger(item, AdmissionStrength::Explicit),
+                IntakeDisposition::Duplicate
+            );
+        }
+        assert_eq!(restored.state, engine.state);
+    }
+    Ok(())
+}
+
+#[test]
+fn legacy_github_item_repoll_is_idempotent() -> anyhow::Result<()> {
+    let [first, second] = github_item_pair(false);
+    let mut legacy = first.clone();
+    legacy.external_id = "item-8".to_owned();
+    let mut engine = Engine::new("/tmp/nexus-wt");
+    engine.receive_trigger(legacy, AdmissionStrength::Explicit);
+    let legacy_key = format!("{}:item-8", first.source_id);
+    assert_eq!(engine.state.external_index[&legacy_key], first.id);
+    engine.state.effects.clear(); // Accept the legacy issue in place of RunEval.
+    engine
+        .accept_ticket(
+            &first.id,
+            "Fix the parser",
+            Some("acme/nexus".to_owned()),
+            AdmissionStrength::Explicit,
+            vec![],
+            TaskKind::QuickCode.default_target(),
+            None,
+            &first.at,
+        )
+        .unwrap();
+
+    let mut restored = reload_engine(&engine)?;
+    assert_eq!(
+        restored.receive_trigger(first, AdmissionStrength::Explicit),
+        IntakeDisposition::Duplicate
+    );
+    assert_eq!(restored.state, engine.state);
+    assert_eq!(
+        restored.receive_trigger(second, AdmissionStrength::Explicit),
+        IntakeDisposition::QueuedForEval {
+            thread_key: "github:issue:acme/nexus-tools#8".to_owned(),
+            batch_size: 1,
+        }
+    );
+    assert_eq!(restored.state.threads.len(), 2);
+    assert_eq!(restored.state.tickets, engine.state.tickets);
+    Ok(())
 }
 
 #[test]
