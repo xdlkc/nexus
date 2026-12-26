@@ -1,7 +1,7 @@
 use nexus::core::engine::{Engine, IntakeDisposition};
 use nexus::core::model::{
-    AdmissionStrength, ChannelAddress, ExecutionTarget, HarnessKind, OutboxPurpose, ReportStatus,
-    SourceKindId, ThinkEffort, TicketStage, Trigger,
+    AdmissionStrength, AssignmentStatus, ChannelAddress, EffectKind, ExecutionTarget, HarnessKind,
+    OutboxPurpose, ReportStatus, SourceKindId, TaskKind, ThinkEffort, TicketStage, Trigger,
 };
 use nexus::core::recall::RecallCaller;
 use std::collections::BTreeMap;
@@ -27,6 +27,169 @@ fn make_feishu_trigger(id: &str, ext: &str, thread: &str, text: &str, addressed:
         }),
         at: "2026-11-03T01:00:00Z".to_owned(),
         meta: BTreeMap::new(),
+    }
+}
+
+const PR_THREAD: &str = "github:pr:acme/widget#42";
+const MERGE_TIME: &str = "2026-11-03T01:05:00Z";
+
+fn ready_ticket_with_pr() -> (Engine, String) {
+    let mut engine = Engine::new("/tmp/nexus-worktrees");
+    let origin = make_feishu_trigger("origin", "100", "feishu:topic:100", "Fix retries", true);
+    engine.receive_trigger(origin, AdmissionStrength::Explicit);
+    let ticket_id = engine
+        .accept_ticket(
+            "origin",
+            "Fix retries",
+            Some("acme/widget".to_owned()),
+            AdmissionStrength::Explicit,
+            vec![],
+            TaskKind::QuickCode.default_target(),
+            None,
+            "2026-11-03T01:00:00Z",
+        )
+        .unwrap();
+    engine
+        .record_worker_report(
+            &ticket_id,
+            ReportStatus::Ready,
+            "Opened PR #42",
+            None,
+            Some(PR_THREAD.to_owned()),
+            None,
+            "2026-11-03T01:04:00Z",
+        )
+        .unwrap();
+    engine.state.effects.clear();
+    (engine, ticket_id)
+}
+
+fn pr_comment(id: &str, text: &str) -> Trigger {
+    Trigger {
+        id: id.to_owned(),
+        source_id: "github".to_owned(),
+        source_kind: SourceKindId::Github,
+        external_id: id.to_owned(),
+        thread_key: PR_THREAD.to_owned(),
+        actor_id: "reviewer".to_owned(),
+        actor_is_bot: false,
+        addressed_agent: false,
+        text: text.to_owned(),
+        reply_to_trigger_id: None,
+        inline_target: None,
+        reply_channel: Some(ChannelAddress::GithubIssueComment {
+            source_id: "github".to_owned(),
+            repo: "acme/widget".to_owned(),
+            number: 42,
+        }),
+        at: MERGE_TIME.to_owned(),
+        meta: BTreeMap::new(),
+    }
+}
+
+fn pull_end_notices(engine: &Engine) -> usize {
+    engine
+        .state
+        .outbox
+        .values()
+        .filter(|msg| msg.purpose == OutboxPurpose::PullEndNotice)
+        .count()
+}
+
+#[test]
+fn merge_preserves_unread_human_followup() {
+    let (mut engine, ticket_id) = ready_ticket_with_pr();
+    let original_id = engine.state.tickets[&ticket_id].inputs[0].id.clone();
+    engine.receive_trigger(
+        pr_comment("review", "How many retries are allowed?"),
+        AdmissionStrength::Inferred,
+    );
+    let ticket = &engine.state.tickets[&ticket_id];
+    let reply_id = ticket.inputs.last().unwrap().id.clone();
+    let pending = ticket.latest_assignment().unwrap().clone();
+    assert_eq!(pending.status, AssignmentStatus::Pending);
+
+    for _ in 0..2 {
+        engine.thread_closed(PR_THREAD, "merged", MERGE_TIME);
+        let ticket = &engine.state.tickets[&ticket_id];
+        let closed = &ticket.follows[0].closed;
+        assert_eq!(closed.as_ref().unwrap().outcome, "merged");
+        assert_eq!(closed, &engine.state.threads[PR_THREAD].closed_outcome);
+        assert!(ticket.is_open());
+        assert_eq!(ticket.latest_assignment(), Some(&pending));
+        assert!(engine.state.effects.iter().any(|effect| matches!(
+            &effect.kind,
+            EffectKind::LaunchAssignment { assignment_id, .. } if assignment_id == &pending.id
+        )));
+        assert_eq!(pull_end_notices(&engine), 0);
+    }
+
+    let report_ready = |engine: &mut Engine, input_id| {
+        engine
+            .record_worker_report_for_inputs(
+                &ticket_id,
+                ReportStatus::Ready,
+                "Checked retry limits",
+                None,
+                None,
+                None,
+                Some(&[input_id].into()),
+                MERGE_TIME,
+            )
+            .unwrap();
+    };
+    report_ready(&mut engine, original_id);
+    let ticket = &engine.state.tickets[&ticket_id];
+    assert!(ticket.is_open());
+    assert!(ticket.is_subscribed_unread_input(ticket.inputs.last().unwrap()));
+    assert_eq!(pull_end_notices(&engine), 0);
+
+    report_ready(&mut engine, reply_id);
+    let ticket = &engine.state.tickets[&ticket_id];
+    assert!(ticket.inputs.last().unwrap().read_by_worker);
+    assert_eq!(ticket.ended.as_ref().unwrap().outcome, "completed");
+}
+
+#[test]
+fn merge_ignores_non_actionable_inputs() {
+    let (mut engine, ticket_id) = ready_ticket_with_pr();
+    let mut bot = pr_comment("ci", "Checks passed");
+    bot.actor_is_bot = true;
+    engine.receive_trigger(bot, AdmissionStrength::Inferred);
+    engine.receive_trigger(
+        pr_comment("unrelated", "Tag a release too"),
+        AdmissionStrength::Inferred,
+    );
+    assert!(
+        engine
+            .handback_trigger(&ticket_id, "unrelated", "Separate task", MERGE_TIME)
+            .unwrap()
+    );
+
+    let context = "feishu:topic:context";
+    engine.receive_trigger(
+        make_feishu_trigger("topic", "200", context, "Release notes", true),
+        AdmissionStrength::Explicit,
+    );
+    let thread = engine.state.threads.get_mut(context).unwrap();
+    thread.context_only_tickets.insert(ticket_id.clone());
+    let ticket = engine.state.tickets.get_mut(&ticket_id).unwrap();
+    ticket.context_subscriptions.insert(context.to_owned());
+    engine.receive_trigger(
+        make_feishu_trigger("context", "201", context, "Release is planned", false),
+        AdmissionStrength::Inferred,
+    );
+    let inputs = &engine.state.tickets[&ticket_id].inputs;
+    assert_eq!(
+        inputs.iter().filter(|input| !input.read_by_worker).count(),
+        3
+    );
+
+    for _ in 0..2 {
+        engine.thread_closed(PR_THREAD, "merged", MERGE_TIME);
+        let ticket = &engine.state.tickets[&ticket_id];
+        assert_eq!(ticket.ended.as_ref().unwrap().outcome, "merged");
+        assert_eq!(pull_end_notices(&engine), 1);
     }
 }
 
