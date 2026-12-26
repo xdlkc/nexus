@@ -118,6 +118,7 @@ async fn run_sop(action: SopCommands) -> anyhow::Result<()> {
         ),
     };
     let cfg = NexusConfig::load_or_default(&selection.state_dir)?;
+    let release_policy = cfg.release_risk_policy(&selection.repo).cloned();
     let github = Github::new(cfg.github.gh_bin, selection.repo.clone())?;
     let features = match selection.goal {
         Goal::Issue => RepositoryFeatures::default(),
@@ -152,6 +153,9 @@ async fn run_sop(action: SopCommands) -> anyhow::Result<()> {
     };
     append(&mut audit, &start)?;
     let mut executor = GithubExecutor::new(github, input, format!("http://{}", cfg.http_addr), audit_path);
+    if let Some(policy) = release_policy {
+        executor = executor.with_release_policy(policy);
+    }
     nexus::sop::run(&plan, permissions, &mut executor, |event| {
         append(&mut audit, &serde_json::to_value(event)?)
     }).await
@@ -363,7 +367,8 @@ async fn main() -> anyhow::Result<()> {
                 store,
                 config: shared_cfg,
             };
-            let router = build_http_router(app_state);
+            let router = build_http_router(app_state)
+                .into_make_service_with_connect_info::<std::net::SocketAddr>();
             let listener = tokio::net::TcpListener::bind(&cfg.http_addr).await?;
             println!("Nexus Control Plane listening on http://{}", cfg.http_addr);
 

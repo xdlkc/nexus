@@ -6,7 +6,7 @@
 //! - Syncing Feishu group chat member `open_id`s into the Gate allowlist
 //! - Delivering <= 100-word in-thread replies via `/open-apis/im/v1/messages/<message_id>/reply`
 
-use crate::adapters::traits::{ChannelAdapter, SourceAdapter, SourcePollOutput};
+use crate::adapters::traits::{ChannelAdapter, LITERAL_USER_TEXT, SourceAdapter, SourcePollOutput};
 use crate::core::gate::parse_inline_target_directive;
 use crate::core::model::{ChannelAddress, OutboxMessage, SourceKindId, Trigger};
 use crate::core::recall::validate_im_word_limit;
@@ -331,9 +331,15 @@ pub fn parse_feishu_messages_json(
             .unwrap_or("group");
         let mentioned_bot =
             is_feishu_message_addressed(cfg, chat_type, &extracted_text, mentioned_bot);
-        let meta = feishu_message_meta(item, mentioned_bot);
-
         let (cleaned_text, inline_target) = parse_inline_target_directive(&extracted_text);
+        let meta = feishu_message_meta(
+            item,
+            mentioned_bot,
+            raw_content,
+            &cleaned_text,
+            item["sender"]["sender_type"] == "user"
+                && item.get("chat_id").is_none_or(|id| id == chat_id),
+        );
         let thread_key = format!("feishu:topic:{chat_id}:{root_id}");
 
         let at_iso = chrono::DateTime::from_timestamp_millis(create_time_ms as i64)
@@ -485,9 +491,14 @@ pub fn parse_feishu_event_ndjson(
         }
         let mentioned_bot =
             is_feishu_message_addressed(cfg, chat_type, &extracted_text, mentioned_bot);
-        let meta = feishu_message_meta(&item, mentioned_bot);
-
         let (cleaned_text, inline_target) = parse_inline_target_directive(&extracted_text);
+        let meta = feishu_message_meta(
+            &item,
+            mentioned_bot,
+            raw_content,
+            &cleaned_text,
+            item["sender_type"] == "user" && sender_id != "unknown" && chat_id != "oc_unknown",
+        );
         let thread_key = format!("feishu:topic:{chat_id}:{root_id}");
 
         let at_iso = chrono::DateTime::from_timestamp_millis(create_time_ms as i64)
@@ -523,13 +534,25 @@ pub fn parse_feishu_event_ndjson(
 fn feishu_message_meta(
     item: &serde_json::Value,
     addressed: bool,
+    raw: &str,
+    cleaned: &str,
+    user: bool,
 ) -> BTreeMap<String, serde_json::Value> {
     let mut meta = BTreeMap::new();
-    if !addressed
-        && item["mentions"]
-            .as_array()
-            .is_some_and(|mentions| !mentions.is_empty())
+    let mentions = item["mentions"].as_array().is_some_and(|m| !m.is_empty());
+    if user
+        && !mentions
+        && item
+            .get("msg_type")
+            .or_else(|| item.get("message_type"))
+            .is_none_or(|v| v == "text")
+        && (raw == cleaned
+            || serde_json::from_str::<serde_json::Value>(raw)
+                .is_ok_and(|body| body["text"].as_str() == Some(cleaned)))
     {
+        meta.insert(LITERAL_USER_TEXT.to_owned(), true.into());
+    }
+    if !addressed && mentions {
         meta.insert(MENTIONS_OTHERS.to_owned(), true.into());
     }
     meta
@@ -684,12 +707,52 @@ impl ChannelAdapter for FeishuAdapter {
     fn can_deliver(&self, address: &ChannelAddress) -> bool {
         matches!(
             address,
-            ChannelAddress::FeishuTopic { source_id, .. } if source_id == &self.config.source_id
+            ChannelAddress::FeishuTopic { source_id, .. }
+            | ChannelAddress::GenericIm { source_id, source_kind: SourceKindId::Feishu, thread_id: None, .. }
+                if source_id == &self.config.source_id
         )
     }
 
     async fn send_message(&self, message: &OutboxMessage) -> anyhow::Result<()> {
         validate_im_word_limit(&message.body).map_err(|e| anyhow::anyhow!(e))?;
+
+        // A release request starts a new conversation and has no message to reply to.
+        if let ChannelAddress::GenericIm {
+            source_kind: SourceKindId::Feishu,
+            conversation_id,
+            thread_id: None,
+            ..
+        } = &message.channel
+        {
+            anyhow::ensure!(
+                message.ticket_id.is_none()
+                    && message.purpose == crate::core::model::OutboxPurpose::Attention,
+                "only standalone attention notices can start Feishu chats"
+            );
+            let payload = serde_json::json!({
+                "receive_id": conversation_id,
+                "msg_type": "text",
+                "content": serde_json::json!({ "text": message.body }).to_string(),
+            })
+            .to_string();
+            let output = self
+                .build_command()
+                .args([
+                    "api",
+                    "POST",
+                    "/open-apis/im/v1/messages",
+                    "--params",
+                    r#"{"receive_id_type":"chat_id"}"#,
+                    "--data",
+                    &payload,
+                    "--as",
+                    "bot",
+                ])
+                .output()
+                .await?;
+            anyhow::ensure!(output.status.success(), "lark-cli chat delivery failed");
+            return Ok(());
+        }
 
         let ChannelAddress::FeishuTopic {
             reply_to_message_id,

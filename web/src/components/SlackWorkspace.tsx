@@ -29,8 +29,9 @@ import {
   Zap,
 } from 'lucide-react';
 import { sendWorkspaceMessage } from '../api/client';
+import { approvalStatus, getApprovals } from '../api/approvals';
 import { matchesTraceKind, traceStepKey } from '../api/traceStream';
-import { useWorkerTrace } from '../api/usePolling';
+import { usePolling, useWorkerTrace } from '../api/usePolling';
 import type {
   HarnessCatalog,
   HarnessKind,
@@ -40,6 +41,7 @@ import type {
   Ticket,
   Trigger,
 } from '../types/nexus';
+import { ApprovalInbox } from './ApprovalInbox';
 import { StepTimelineItem } from './StepBadge';
 import { TicketDependencies } from './TicketDependencies';
 import { WorktreeReview } from './WorktreeReview';
@@ -439,8 +441,11 @@ export const SlackWorkspace: React.FC<SlackWorkspaceProps> = ({
   }, [overview]);
 
   // Sidebar counters
+  const approvals = usePolling(channel.kind === 'inbox' ? 'approvals' : null, getApprovals, autoRefresh);
+  const approvalRows = approvals.data ?? Object.values(overview?.state.approvals ?? {});
+  const pendingApprovals = approvalRows.filter(r => approvalStatus(r) === 'pending').length;
   const stats = useMemo(() => {
-    let inboxCount = 0;
+    let inboxCount = pendingApprovals;
     let activeCount = 0;
     const repoActiveCounts: Record<string, number> = {};
     const repoInboxCounts: Record<string, number> = {};
@@ -462,7 +467,7 @@ export const SlackWorkspace: React.FC<SlackWorkspaceProps> = ({
     }
 
     return { inboxCount, activeCount, repoActiveCounts, repoInboxCounts };
-  }, [allThreads]);
+  }, [allThreads, pendingApprovals]);
 
   // Visible threads for current channel & filters
   const visibleThreads = useMemo(() => {
@@ -547,7 +552,7 @@ export const SlackWorkspace: React.FC<SlackWorkspaceProps> = ({
         : channel.kind === 'source'
         ? `source:${channel.source}`
         : channel.kind;
-    if (prevChannelSignatureRef.current !== sig && visibleThreads.length > 0) {
+    if (prevChannelSignatureRef.current !== sig && (visibleThreads.length > 0 || channel.kind === 'inbox')) {
       prevChannelSignatureRef.current = sig;
       if (channel.kind !== 'inbox' && channel.kind !== 'active') {
         requestAnimationFrame(() => {
@@ -734,7 +739,7 @@ export const SlackWorkspace: React.FC<SlackWorkspaceProps> = ({
       case 'inbox':
         return {
           title: '待我决策与验收 (Action Inbox)',
-          subtitle: '聚焦需要你拍板回答的问题、阻塞异常与已完成待验收的 PR 成果',
+          subtitle: '审阅发布请求、处理阻塞问题与验收 PR 成果',
           icon: <Inbox className="w-4 h-4 text-amber-400" />,
           repoUrl: null,
         };
@@ -1093,7 +1098,7 @@ export const SlackWorkspace: React.FC<SlackWorkspaceProps> = ({
 
             <button
               type="button"
-              onClick={() => { void onRefresh(); void refreshTrace(); }}
+              onClick={() => { void onRefresh(); void refreshTrace(); void approvals.refresh(); }}
               className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-slate-800/80 hover:bg-slate-700/80 text-[11px] text-slate-300 border border-slate-700/60 transition cursor-pointer"
               title="立即同步"
             >
@@ -1107,7 +1112,12 @@ export const SlackWorkspace: React.FC<SlackWorkspaceProps> = ({
           ref={feedScrollRef}
           className="flex-1 overflow-y-auto px-4 sm:px-6 py-5 space-y-4"
         >
-          {visibleThreads.length === 0 ? (
+          {channel.kind === 'inbox' && <>
+            {approvals.loading && <p role="status" className="text-xs text-slate-400">正在同步发布审批…</p>}
+            {approvals.error && <p role="alert" className="text-xs text-amber-300">发布审批同步失败。{approvals.error}</p>}
+            <ApprovalInbox requests={approvals.data ?? []} onResolved={() => { void approvals.refresh(); void onRefresh(); }} />
+          </>}
+          {visibleThreads.length === 0 && !(channel.kind === 'inbox' && (approvalRows.length || approvals.loading || approvals.error)) ? (
             <div className="max-w-lg mx-auto my-12 rounded-2xl border border-dashed border-slate-800 bg-[#0d121d]/60 p-8 text-center space-y-3">
               <div className="w-11 h-11 rounded-2xl bg-indigo-500/15 border border-indigo-500/30 flex items-center justify-center mx-auto">
                 {channel.kind === 'inbox' ? (

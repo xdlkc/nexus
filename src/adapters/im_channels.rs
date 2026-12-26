@@ -7,7 +7,7 @@
 //! - Attaching emoji reactions (`OK`, `赞`, etc.) via `dws chat +messages-add-emoji`
 //! - Replying in group chats as the dedicated DingTalk Bot (`奈克斯`, `--robot-code`) with message quote (`--reply --ref-sender`)
 
-use crate::adapters::traits::{ChannelAdapter, SourceAdapter, SourcePollOutput};
+use crate::adapters::traits::{ChannelAdapter, LITERAL_USER_TEXT, SourceAdapter, SourcePollOutput};
 use crate::core::gate::parse_inline_target_directive;
 use crate::core::model::{ChannelAddress, OutboxMessage, SourceKindId, Trigger};
 use crate::core::recall::validate_im_word_limit;
@@ -293,12 +293,12 @@ pub fn parse_dingtalk_messages_json(
             continue;
         }
 
-        let raw_text = item
+        let original = item
             .get("text")
             .or_else(|| item.get("content"))
             .and_then(|v| v.as_str())
-            .unwrap_or("")
-            .trim();
+            .unwrap_or("");
+        let raw_text = original.trim();
         if raw_text.is_empty() {
             continue;
         }
@@ -322,6 +322,16 @@ pub fn parse_dingtalk_messages_json(
         };
 
         let mut meta = BTreeMap::new();
+        if item["sendType"] == "user"
+            && original == cleaned_text
+            && item
+                .get("openConversationId")
+                .or_else(|| item.get("conversationId"))
+                .is_none_or(|id| id == chat_id)
+            && item.get("msgType").is_none_or(|kind| kind == "text")
+        {
+            meta.insert(LITERAL_USER_TEXT.to_owned(), true.into());
+        }
         meta.insert(
             "conversation_id".to_owned(),
             serde_json::Value::String(chat_id.to_owned()),
