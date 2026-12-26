@@ -7,7 +7,7 @@ use nexus::adapters::github::{
 };
 use nexus::config::NexusConfig;
 use nexus::core::engine::Engine;
-use nexus::core::model::{AcceptMode, HarnessKind, ThinkEffort, TicketStage};
+use nexus::core::model::{AcceptMode, EffectKind, HarnessKind, ThinkEffort, TicketStage};
 use nexus::infra::store::SqliteStore;
 use nexus::router::jev_http::HeuristicJevClassifier;
 use nexus::router::llm::{
@@ -23,6 +23,14 @@ fn write_executable_script(path: &Path, script: &str) {
     let mut perms = std::fs::metadata(path).unwrap().permissions();
     perms.set_mode(0o755);
     std::fs::set_permissions(path, perms).unwrap();
+}
+
+struct UnusedLlm;
+
+impl LlmClient for UnusedLlm {
+    async fn complete(&self, _: &LlmCompletionRequest) -> anyhow::Result<LlmCompletionResponse> {
+        panic!("Polling should never invoke the LLM")
+    }
 }
 
 #[test]
@@ -301,12 +309,6 @@ EVENTS
     let mut engine = Engine::new(cfg.worktree_root.to_string_lossy());
     engine.state.accept_mode = Some(AcceptMode::Auto);
     let engine = Arc::new(Mutex::new(engine));
-    struct UnusedLlm;
-    impl LlmClient for UnusedLlm {
-        async fn complete(&self, _: &LlmCompletionRequest) -> anyhow::Result<LlmCompletionResponse> {
-            panic!("Polling should never invoke the LLM")
-        }
-    }
     let mut runtime = NexusRuntime::new(
         Arc::clone(&engine),
         store,
@@ -336,6 +338,100 @@ EVENTS
     }
     drop(runtime);
     std::fs::remove_dir_all(tmp_dir).unwrap();
+}
+
+#[tokio::test]
+async fn poll_checkpoint_rolls_back_and_replays_once() -> anyhow::Result<()> {
+    const NOW: &str = "2026-11-03T04:00:00Z";
+    const KEY: &str = "latest_create_time_ms";
+    const PRIOR: &str = "1730592000000";
+    const TRIGGER: &str = "feishu-msg-om_checkpoint";
+
+    let tmp_dir =
+        std::env::temp_dir().join(format!("nexus-poll-checkpoint-{}", std::process::id()));
+    std::fs::create_dir(&tmp_dir)?;
+    let mut cfg = NexusConfig::default_with_state_dir(tmp_dir.clone());
+    cfg.feishu.chat_ids = vec!["oc_dev".to_owned()];
+    cfg.feishu.lark_bin = tmp_dir.join("mock-lark-cli");
+    write_executable_script(
+        &cfg.feishu.lark_bin,
+        r#"#!/bin/sh
+if [ "$1" = event ]; then
+  echo '{"message_id":"om_checkpoint","chat_id":"oc_dev","create_time":"1730592000001","sender_id":"ou_alice","content":"@nexus fix the parser"}'
+else
+  echo '{"data":{"items":[]}}'
+fi
+"#,
+    );
+    let source_id = &cfg.feishu.source_id;
+    let start = |store, state| {
+        NexusRuntime::new(
+            Arc::new(Mutex::new(Engine::from_state(state))),
+            Arc::new(store),
+            Arc::new(Mutex::new(cfg.clone())),
+            HeuristicJevClassifier,
+            UnusedLlm,
+        )
+    };
+
+    for table in ["source_cursors", "engine_state"] {
+        let db_path = tmp_dir.join(format!("{table}.db"));
+        let store = SqliteStore::open(&db_path)?;
+        let initial = Engine::new(cfg.worktree_root.to_string_lossy()).state;
+        let before = serde_json::to_value(&initial)?;
+        store.save_engine_state(&initial, NOW)?;
+        store.set_cursor(source_id, KEY, PRIOR, NOW)?;
+        rusqlite::Connection::open(&db_path)?.execute_batch(&format!(
+            "CREATE TRIGGER fail_poll BEFORE UPDATE ON {table}
+             BEGIN SELECT RAISE(ABORT, 'failed {table} write'); END;"
+        ))?;
+
+        let mut runtime = start(store, initial)?;
+        let mut summary = RuntimeTickSummary::default();
+        let err = runtime.poll_sources(&mut summary, NOW).await.unwrap_err();
+        assert!(err.to_string().contains(table), "{err}");
+        assert_eq!(summary, RuntimeTickSummary::default());
+        assert_eq!(
+            serde_json::to_value(&runtime.engine.lock().unwrap().state)?,
+            before
+        );
+        drop(runtime);
+
+        let store = SqliteStore::open(&db_path)?;
+        let restored = store.load_engine_state()?.unwrap();
+        assert_eq!(serde_json::to_value(&restored)?, before);
+        assert_eq!(store.get_cursor(source_id, KEY)?.as_deref(), Some(PRIOR));
+        rusqlite::Connection::open(&db_path)?.execute_batch("DROP TRIGGER fail_poll")?;
+
+        let mut runtime = start(store, restored)?;
+        for _ in 0..2 {
+            runtime.poll_sources(&mut summary, NOW).await?;
+            assert_eq!(summary.polled_triggers, 1);
+        }
+        let live = serde_json::to_value(&runtime.engine.lock().unwrap().state)?;
+        drop(runtime);
+
+        let store = SqliteStore::open(&db_path)?;
+        let saved = store.load_engine_state()?.unwrap();
+        assert_eq!(serde_json::to_value(&saved)?, live);
+        assert_eq!(saved.triggers.len(), 1);
+        let thread = &saved.triggers[TRIGGER].thread_key;
+        assert_eq!(saved.threads[thread].queued_trigger_ids, [TRIGGER]);
+        assert_eq!(saved.effects.len(), 1);
+        assert_eq!(
+            saved.effects[0].kind,
+            EffectKind::RunEval {
+                thread_key: thread.clone(),
+                trigger_ids: vec![TRIGGER.to_owned()],
+            }
+        );
+        assert_eq!(
+            store.get_cursor(source_id, KEY)?.as_deref(),
+            Some("1730592000001")
+        );
+    }
+    std::fs::remove_dir_all(tmp_dir)?;
+    Ok(())
 }
 
 #[test]
