@@ -1,4 +1,5 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { usePolling, useWorkerTrace } from './api/usePolling';
 import {
   Activity,
   Bot,
@@ -29,7 +30,6 @@ import {
   getIdentityStatus,
   getOverview,
   getWorkerModels,
-  getWorkerTrace,
   saveMemoryContent,
   setAcceptMode,
   stopTicket,
@@ -45,7 +45,6 @@ import type {
   NexusOverview,
   ThinkEffort,
   Ticket,
-  WorkerTraceResponse,
 } from './types/nexus';
 import { StepTimelineItem } from './components/StepBadge';
 import { IdentityMatrix } from './components/IdentityMatrix';
@@ -65,11 +64,21 @@ export default function App() {
     typeof window !== 'undefined' && window.location.hash === '#admin' ? 'admin' : 'workspace'
   );
   const [activeTab, setActiveTab] = useState<ActiveTab>('tickets');
-  const [overview, setOverview] = useState<NexusOverview | null>(null);
   const [identityStatus, setIdentityStatus] = useState<IdentityStatusResponse | null>(null);
   const [identityLoading, setIdentityLoading] = useState(false);
+  const [identityError, setIdentityError] = useState<string | null>(null);
   const [autoRefresh, setAutoRefresh] = useState(true);
   const [toast, setToast] = useState<string | null>(null);
+  const toastTimer = useRef<number | undefined>(undefined);
+  const [pending, setPending] = useState<Set<string>>(new Set());
+  const inspectTools = viewMode === 'admin' && activeTab === 'toolchain';
+  const readOverview = useCallback(
+    (_key: string, signal: AbortSignal) => getOverview(inspectTools, signal),
+    [inspectTools],
+  );
+  const { data: overview, error: overviewError, refresh: loadOverview } = usePolling(
+    'overview', readOverview, autoRefresh,
+  );
 
   // Quick command dispatch bar
   const [quickPrompt, setQuickPrompt] = useState('');
@@ -79,12 +88,16 @@ export default function App() {
   const [ticketSearch, setTicketSearch] = useState('');
   const [repoFilter, setRepoFilter] = useState<string>('all');
   const [drawerTicketId, setDrawerTicketId] = useState<string | null>(null);
-  const [drawerTrace, setDrawerTrace] = useState<WorkerTraceResponse | null>(null);
-  const [drawerLoading, setDrawerLoading] = useState(false);
+  const { data: drawerTrace, loading: drawerLoading, error: drawerError } = useWorkerTrace(
+    viewMode === 'admin' ? drawerTicketId : null, autoRefresh,
+  );
 
   // Full-screen Trajectory Studio
   const [selectedTraceTicketId, setSelectedTraceTicketId] = useState<string>('');
-  const [fullTrace, setFullTrace] = useState<WorkerTraceResponse | null>(null);
+  const { data: fullTrace, refresh: refreshTrace, error: traceError } = useWorkerTrace(
+    viewMode === 'admin' && activeTab === 'trajectory' ? selectedTraceTicketId || null : null,
+    autoRefresh,
+  );
   const [traceKindFilter, setTraceKindFilter] = useState<string>('all');
 
   // Mid-Flight Switch Modal
@@ -102,24 +115,17 @@ export default function App() {
 
   // System Config Form
   const [cfgDirty, setCfgDirty] = useState(false);
-  const [botName, setBotName] = useState('奈克斯');
+  const [targetDirty, setTargetDirty] = useState(false);
   const [feishuProfile, setFeishuProfile] = useState('cli_aa62798efef8dcec');
-  const [replyInThread, setReplyInThread] = useState(false);
-  const [ackReaction, setAckReaction] = useState('OnIt');
   const [wakeKeywords, setWakeKeywords] = useState('奈克斯, nexus');
   const [chatIds, setChatIds] = useState('');
   const [dingtalkChatIds, setDingtalkChatIds] = useState('cidrlrbHu3h3bSaJWi6oDzOKA==');
   const [dingtalkRobotCode, setDingtalkRobotCode] = useState('dingztmnesaskuiyqfup');
   const [githubRepos, setGithubRepos] = useState('xdlkc/nexus, xdlkc/clipboard-history');
   const [defaultRepo, setDefaultRepo] = useState('xdlkc/nexus');
-  const [allowedActors, setAllowedActors] = useState('');
   const [gitUserName, setGitUserName] = useState('Nexus Agent (奈克斯)');
   const [gitUserEmail, setGitUserEmail] = useState('246123951+lkc12138-cloud@users.noreply.github.com');
   const [githubBotLogin, setGithubBotLogin] = useState('lkc12138-cloud');
-  const [githubAgentToken, setGithubAgentToken] = useState('');
-  const [isolateGhConfig, setIsolateGhConfig] = useState(true);
-  const [gwsAccount, setGwsAccount] = useState('');
-  const [dwsProfile, setDwsProfile] = useState('');
   const [defHarness, setDefHarness] = useState<HarnessKind>('codex');
   const [defProvider, setDefProvider] = useState('openai');
   const [defModel, setDefModel] = useState('gpt-6-astra');
@@ -137,77 +143,84 @@ export default function App() {
   const [jevTestOutput, setJevTestOutput] = useState<string | null>(null);
 
   const notify = (msg: string) => {
+    window.clearTimeout(toastTimer.current);
     setToast(msg);
-    setTimeout(() => setToast(null), 2800);
+    toastTimer.current = window.setTimeout(() => setToast(null), 4000);
   };
+  useEffect(() => () => window.clearTimeout(toastTimer.current), []);
 
-  const loadOverview = async () => {
+  async function runAction(name: string, action: () => Promise<void>) {
+    if (pending.has(name)) return;
+    setPending((current) => new Set(current).add(name));
     try {
-      const data = await getOverview();
-      setOverview(data);
-
-      if (!memoryDirty && typeof data.memory === 'string') {
-        setMemoryDraft(data.memory);
-      }
-
-      if (!cfgDirty && data.config) {
-        const c = data.config;
-        setBotName(c.feishu?.bot_name || '奈克斯');
-        setFeishuProfile(c.feishu?.profile || '');
-        setReplyInThread(Boolean(c.feishu?.reply_in_thread));
-        setAckReaction(c.feishu?.ack_reaction || '');
-        setWakeKeywords((c.feishu?.wake_keywords || []).join(', '));
-        setChatIds((c.feishu?.chat_ids || []).join(', '));
-        setDingtalkChatIds((c.dingtalk?.chat_ids || []).join(', '));
-        setDingtalkRobotCode(c.dingtalk?.robot_code || 'dingztmnesaskuiyqfup');
-        setGithubRepos((c.github?.repos || []).join(', '));
-        setDefaultRepo(c.default_repo || 'xdlkc/nexus');
-        setAllowedActors((c.allowed_actors || []).join(', '));
-
-        const aid = c.agent_identity || ({} as NexusOverview['config']['agent_identity']);
-        setGitUserName(aid.git_user_name || 'Nexus Agent (奈克斯)');
-        setGitUserEmail(aid.git_user_email || '246123951+lkc12138-cloud@users.noreply.github.com');
-        setGithubBotLogin(c.github?.bot_login || 'lkc12138-cloud');
-        setGithubAgentToken(aid.github_agent_token || '');
-        setIsolateGhConfig(Boolean(aid.isolate_gh_config));
-        setGwsAccount(aid.gws_account || '');
-        setDwsProfile(aid.dws_profile || '');
-
-        const dt = c.proactive_rules?.[0]?.default_target;
-        if (dt) {
-          setDefHarness(dt.harness || 'codex');
-          setDefProvider(dt.provider || 'openai');
-          setDefModel(dt.model || 'gpt-6-astra');
-          setDefThink(dt.think_effort || 'medium');
-        }
-
-        if (c.jev && c.jev.protocol) {
-          setJevMode(c.jev.protocol);
-          setJevBaseUrl(c.jev.base_url || '');
-          setJevModel(c.jev.model || 'jev-1');
-          setJevApiKey(c.jev.api_key || '');
-        } else {
-          setJevMode('heuristic');
-        }
-
-        if (c.router_llm) {
-          setRouterProvider(c.router_llm.provider || 'anthropic');
-          setRouterModel(c.router_llm.model || 'claude-sonnet-4-6');
-          setRouterThink(c.router_llm.think_effort || 'medium');
-        }
-      }
-    } catch {
-      // silent retry on next poll
+      await action();
+    } catch (error) {
+      notify(`${name}失败。${error instanceof Error ? error.message : '请检查服务状态'}`);
+    } finally {
+      setPending((current) => {
+        const next = new Set(current);
+        next.delete(name);
+        return next;
+      });
     }
-  };
+  }
+
+  // Check dirty flags when the response is committed, not when it was requested.
+  useEffect(() => {
+    if (!overview) return;
+    const data = overview;
+    if (!memoryDirty && typeof data.memory === 'string') {
+      setMemoryDraft(data.memory);
+    }
+
+    if (!cfgDirty && data.config) {
+      const c = data.config;
+      setFeishuProfile(c.feishu?.profile || '');
+      setWakeKeywords((c.feishu?.wake_keywords || []).join(', '));
+      setChatIds((c.feishu?.chat_ids || []).join(', '));
+      setDingtalkChatIds((c.dingtalk?.chat_ids || []).join(', '));
+      setDingtalkRobotCode(c.dingtalk?.robot_code || '');
+      setGithubRepos((c.github?.repos || []).join(', '));
+      setDefaultRepo(c.default_repo || '');
+
+      const aid = c.agent_identity || ({} as NexusOverview['config']['agent_identity']);
+      setGitUserName(aid.git_user_name || 'Nexus Agent (奈克斯)');
+      setGitUserEmail(aid.git_user_email || '246123951+lkc12138-cloud@users.noreply.github.com');
+      setGithubBotLogin(c.github?.bot_login || 'lkc12138-cloud');
+
+      const dt = c.proactive_rules?.[0]?.default_target;
+      if (dt) {
+        setDefHarness(dt.harness || 'codex');
+        setDefProvider(dt.provider || 'openai');
+        setDefModel(dt.model || 'gpt-6-astra');
+        setDefThink(dt.think_effort || 'medium');
+      }
+
+      if (c.jev && c.jev.protocol) {
+        setJevMode(c.jev.protocol);
+        setJevBaseUrl(c.jev.base_url || '');
+        setJevModel(c.jev.model || 'jev-1');
+        setJevApiKey(c.jev.api_key || '');
+      } else {
+        setJevMode('heuristic');
+      }
+
+      if (c.router_llm) {
+        setRouterProvider(c.router_llm.provider || 'anthropic');
+        setRouterModel(c.router_llm.model || 'claude-sonnet-4-6');
+        setRouterThink(c.router_llm.think_effort || 'medium');
+      }
+    }
+  }, [overview]);
 
   const loadIdentity = async () => {
     setIdentityLoading(true);
     try {
       const st = await getIdentityStatus();
       setIdentityStatus(st);
-    } catch {
-      // ignore
+      setIdentityError(null);
+    } catch (error) {
+      setIdentityError(error instanceof Error ? error.message : '请检查服务状态');
     } finally {
       setIdentityLoading(false);
     }
@@ -223,6 +236,7 @@ export default function App() {
 
   const switchViewMode = (mode: ViewMode, adminTab?: ActiveTab) => {
     setViewMode(mode);
+    if (mode === 'workspace') setDrawerTicketId(null);
     if (adminTab) setActiveTab(adminTab);
     if (typeof window !== 'undefined') {
       const targetHash = mode === 'admin' ? '#admin' : '#workspace';
@@ -233,26 +247,16 @@ export default function App() {
   };
 
   useEffect(() => {
-    loadOverview();
-    loadIdentity();
     getWorkerModels()
       .then((res) => setHarnessCatalogs(res.harnesses || {}))
       .catch(() => {});
   }, []);
 
   useEffect(() => {
-    if (!autoRefresh) return;
-    const timer = setInterval(() => {
-      loadOverview();
-      if (drawerTicketId) {
-        getWorkerTrace(drawerTicketId).then(setDrawerTrace).catch(() => {});
-      }
-      if (activeTab === 'trajectory' && selectedTraceTicketId) {
-        getWorkerTrace(selectedTraceTicketId).then(setFullTrace).catch(() => {});
-      }
-    }, 3000);
-    return () => clearInterval(timer);
-  }, [autoRefresh, drawerTicketId, activeTab, selectedTraceTicketId, memoryDirty, cfgDirty]);
+    if (viewMode === 'admin' && (activeTab === 'settings' || activeTab === 'toolchain')) {
+      void loadIdentity();
+    }
+  }, [viewMode, activeTab]);
 
   // Sorted tickets (newest first)
   const tickets = useMemo(() => {
@@ -268,12 +272,6 @@ export default function App() {
     }
   }, [tickets, selectedTraceTicketId]);
 
-  useEffect(() => {
-    if (activeTab === 'trajectory' && selectedTraceTicketId) {
-      getWorkerTrace(selectedTraceTicketId).then(setFullTrace).catch(() => {});
-    }
-  }, [activeTab, selectedTraceTicketId]);
-
   const filteredTickets = useMemo(() => {
     return tickets.filter((t) => {
       if (repoFilter !== 'all' && (t.repo || 'xdlkc/nexus') !== repoFilter) return false;
@@ -288,26 +286,19 @@ export default function App() {
     });
   }, [tickets, repoFilter, ticketSearch]);
 
-  const openTrajectoryDrawer = async (ticketId: string) => {
-    setDrawerTicketId(ticketId);
-    setDrawerLoading(true);
-    try {
-      const tr = await getWorkerTrace(ticketId);
-      setDrawerTrace(tr);
-    } finally {
-      setDrawerLoading(false);
-    }
-  };
+  const openTrajectoryDrawer = (ticketId: string) => setDrawerTicketId(ticketId);
 
   const handleQuickDispatch = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!quickPrompt.trim()) return;
+    if (!quickPrompt.trim() || dispatching) return;
     setDispatching(true);
     try {
       await dispatchSimulatedChat(quickPrompt.trim());
-      setQuickPrompt('');
-      notify('已注入双引擎路由队列并创建 Worker 任务！');
+      setQuickPrompt((draft) => draft === quickPrompt ? '' : draft);
+      notify('任务消息已提交');
       await loadOverview();
+    } catch (error) {
+      notify(`派发失败。${error instanceof Error ? error.message : '请检查服务状态'}`);
     } finally {
       setDispatching(false);
     }
@@ -320,6 +311,7 @@ export default function App() {
   };
 
   const handleSaveConfig = async () => {
+    if (!overview) return;
     const splitCsv = (s: string) =>
       s
         .split(',')
@@ -327,32 +319,25 @@ export default function App() {
         .filter(Boolean);
     const jevEnabled = jevMode !== 'heuristic';
     await updateSystemConfig({
-      bot_name: botName.trim(),
       feishu_profile: feishuProfile.trim(),
       github_bot_login: githubBotLogin.trim(),
-      reply_in_thread: replyInThread,
-      ack_reaction: ackReaction,
       wake_keywords: splitCsv(wakeKeywords),
       chat_ids: splitCsv(chatIds),
       dingtalk_chat_ids: splitCsv(dingtalkChatIds),
       dingtalk_robot_code: dingtalkRobotCode.trim(),
       github_repos: splitCsv(githubRepos),
-      default_repo: defaultRepo.trim() || 'xdlkc/nexus',
-      allowed_actors: splitCsv(allowedActors),
+      default_repo: defaultRepo.trim(),
       agent_identity: {
+        ...overview.config.agent_identity,
         git_user_name: gitUserName.trim() || 'Nexus Agent (奈克斯)',
         git_user_email: gitUserEmail.trim() || '246123951+lkc12138-cloud@users.noreply.github.com',
-        github_agent_token: githubAgentToken.trim() || null,
-        isolate_gh_config: isolateGhConfig,
-        gws_account: gwsAccount.trim() || null,
-        dws_profile: dwsProfile.trim() || null,
       },
-      default_target: {
+      default_target: targetDirty ? {
         harness: defHarness,
         provider: defProvider.trim() || 'openai',
         model: defModel.trim() || 'gpt-6-astra',
         think_effort: defThink,
-      },
+      } : undefined,
       jev_enabled: jevEnabled,
       jev: jevEnabled
         ? {
@@ -366,11 +351,12 @@ export default function App() {
         provider: routerProvider.trim() || 'anthropic',
         model: routerModel.trim() || 'claude-sonnet-4-6',
         think_effort: routerThink,
-        max_turns: 4,
+        max_turns: overview.config.router_llm?.max_turns ?? 4,
       },
     });
     setCfgDirty(false);
-    notify('系统配置与独立工作空间垫片已保存并热更新生效！');
+    setTargetDirty(false);
+    notify('配置已保存');
     await loadOverview();
     await loadIdentity();
   };
@@ -409,11 +395,11 @@ export default function App() {
     setSwitchThink(target.think_effort as ThinkEffort);
   };
 
-  const handleStopTicket = async (ticketId: string) => {
+  const handleStopTicket = (ticketId: string) => runAction(`终止工单 ${ticketId}`, async () => {
     await stopTicket(ticketId);
     notify(`已终止工单 ${ticketId}`);
     await loadOverview();
-  };
+  });
 
   const decisionList = useMemo(() => {
     if (!overview?.state?.decisions) return [];
@@ -456,6 +442,21 @@ export default function App() {
     }
     return items.sort((a, b) => (b.at || '').localeCompare(a.at || ''));
   }, [overview]);
+
+  const adminTabs: Array<{
+    id: ActiveTab;
+    label: string;
+    icon: typeof Activity;
+    badge?: string;
+  }> = [
+    { id: 'tickets', label: '活跃工单与热切换', icon: Layers, badge: String(tickets.length) },
+    { id: 'trajectory', label: 'Worker 内部轨迹', icon: Terminal, badge: autoRefresh ? 'LIVE' : undefined },
+    { id: 'conversation', label: '群聊上下文与回复流', icon: MessageSquare, badge: String(chatStream.length) },
+    { id: 'decisions', label: '双引擎路由与 Jev', icon: Activity, badge: String(decisionList.length) },
+    { id: 'memory', label: '长期记忆 (MEMORY.md)', icon: BookOpen },
+    { id: 'settings', label: '独立身份与系统配置', icon: Settings },
+    { id: 'toolchain', label: '工具链与隔离探针', icon: Wrench },
+  ];
 
   return (
     <div className="min-h-screen flex flex-col bg-[#07090e] text-slate-100">
@@ -505,12 +506,21 @@ export default function App() {
             活跃工单 <strong className="text-slate-200 font-mono">{openTicketCount}</strong> / {tickets.length}
           </span>
           <span className="hidden sm:inline-flex items-center gap-1 font-mono text-[11px] text-indigo-300">
-            @{overview?.config?.github?.bot_login || 'lkc12138-cloud'}
+            @{overview?.config?.github?.bot_login || '未配置'}
           </span>
         </div>
       </div>
 
-      {viewMode === 'workspace' ? (
+      {overviewError && (
+        <div role="alert" className="bg-amber-950 text-amber-100 text-sm px-4 py-2 flex items-center justify-center gap-4">
+          <span>同步失败。{overviewError}{overview ? '，仍显示上次数据。' : ''}</span>
+          <button onClick={loadOverview} className="underline shrink-0">重新加载</button>
+        </div>
+      )}
+
+      {!overview ? (
+        !overviewError && <p role="status" className="m-auto text-slate-400 text-sm">正在同步工作台…</p>
+      ) : viewMode === 'workspace' ? (
         <SlackWorkspace
           overview={overview}
           harnessCatalogs={harnessCatalogs}
@@ -525,7 +535,7 @@ export default function App() {
       ) : (
         <div className="flex-1 flex min-w-0">
           {/* LEFT SIDEBAR */}
-          <aside className="w-64 shrink-0 border-r border-slate-800/80 bg-[#0a0d14]/95 backdrop-blur-xl flex flex-col justify-between p-4 sticky top-11 h-[calc(100vh-44px)]">
+          <aside className="w-64 shrink-0 border-r border-slate-800/80 bg-[#0a0d14]/95 backdrop-blur-xl hidden lg:flex flex-col justify-between p-4 sticky top-11 h-[calc(100vh-44px)] overflow-y-auto">
             <div>
               {/* Brand Header */}
               <div className="flex items-center gap-3 px-2 py-2.5 mb-5">
@@ -545,56 +555,17 @@ export default function App() {
 
           {/* Navigation */}
           <nav className="space-y-1">
-            <SidebarButton
-              active={activeTab === 'tickets'}
-              onClick={() => setActiveTab('tickets')}
-              icon={<Layers className="w-4 h-4" />}
-              label="活跃工单与热切换"
-              badge={String(tickets.length)}
-            />
-            <SidebarButton
-              active={activeTab === 'trajectory'}
-              onClick={() => setActiveTab('trajectory')}
-              icon={<Terminal className="w-4 h-4" />}
-              label="Worker 内部轨迹"
-              badge="LIVE"
-              badgeColor="emerald"
-            />
-            <SidebarButton
-              active={activeTab === 'conversation'}
-              onClick={() => setActiveTab('conversation')}
-              icon={<MessageSquare className="w-4 h-4" />}
-              label="群聊上下文与回复流"
-              badge={String(chatStream.length)}
-            />
-            <SidebarButton
-              active={activeTab === 'decisions'}
-              onClick={() => setActiveTab('decisions')}
-              icon={<Activity className="w-4 h-4" />}
-              label="双引擎路由与 Jev"
-              badge={String(decisionList.length)}
-            />
-            <SidebarButton
-              active={activeTab === 'memory'}
-              onClick={() => setActiveTab('memory')}
-              icon={<BookOpen className="w-4 h-4" />}
-              label="长期记忆 (MEMORY.md)"
-            />
-            <SidebarButton
-              active={activeTab === 'settings'}
-              onClick={() => setActiveTab('settings')}
-              icon={<Settings className="w-4 h-4" />}
-              label="独立身份与系统配置"
-            />
-            <SidebarButton
-              active={activeTab === 'toolchain'}
-              onClick={() => {
-                setActiveTab('toolchain');
-                loadIdentity();
-              }}
-              icon={<Wrench className="w-4 h-4" />}
-              label="工具链与隔离探针"
-            />
+            {adminTabs.map(({ id, label, icon: Icon, badge }) => (
+              <SidebarButton
+                key={id}
+                active={activeTab === id}
+                onClick={() => setActiveTab(id)}
+                icon={<Icon className="w-4 h-4" />}
+                label={label}
+                badge={badge}
+                badgeColor={id === 'trajectory' ? 'emerald' : 'indigo'}
+              />
+            ))}
           </nav>
         </div>
 
@@ -616,7 +587,7 @@ export default function App() {
                 独立 GitHub
               </span>
               <code className="text-emerald-300 font-mono text-[11px]">
-                @{identityStatus?.github?.agent_login || overview?.config?.github?.bot_login || 'lkc12138-cloud'}
+                @{identityStatus?.github?.agent_login || overview?.config?.github?.bot_login || '未配置'}
               </code>
             </div>
             <div className="flex items-center justify-between">
@@ -641,9 +612,24 @@ export default function App() {
 
       {/* MAIN WORKSPACE */}
       <div className="flex-1 flex flex-col min-w-0">
+        <nav className="lg:hidden flex items-center gap-3 px-3 py-2 border-b border-slate-800">
+          <select
+            aria-label="后台页面"
+            value={activeTab}
+            onChange={(event) => setActiveTab(event.target.value as ActiveTab)}
+            className="min-w-0 flex-1 rounded-lg px-2 py-2 text-sm bg-slate-900 border border-slate-700"
+          >
+            {adminTabs.map(({ id, label }) => <option key={id} value={id}>{label}</option>)}
+          </select>
+          <label className="flex items-center gap-1.5 text-xs text-slate-300">
+            <input type="checkbox" checked={autoRefresh} onChange={(e) => setAutoRefresh(e.target.checked)} />
+            自动刷新
+          </label>
+        </nav>
+
         {/* TOP COMMAND HEADER */}
-        <header className="sticky top-11 z-20 border-b border-slate-800/80 bg-[#07090e]/85 backdrop-blur-xl px-6 py-3.5 flex flex-wrap items-center justify-between gap-4">
-          <form onSubmit={handleQuickDispatch} className="flex-1 min-w-[320px] max-w-2xl flex items-center gap-2">
+        <header className={`${activeTab === 'tickets' ? 'flex' : 'hidden md:flex'} lg:sticky top-11 z-20 border-b border-slate-800/80 bg-[#07090e]/85 backdrop-blur-xl px-3 sm:px-6 py-3.5 flex-wrap items-center justify-between gap-4`}>
+          <form onSubmit={handleQuickDispatch} className="flex-1 min-w-0 basis-80 max-w-2xl flex items-center gap-2">
             <div className="relative flex-1">
               <Sparkles className="w-4 h-4 text-indigo-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
               <input
@@ -672,7 +658,8 @@ export default function App() {
                 <button
                   key={m}
                   type="button"
-                  onClick={() => handleAcceptModeChange(m)}
+                  disabled={pending.has('切换准入模式')}
+                  onClick={() => runAction('切换准入模式', () => handleAcceptModeChange(m))}
                   className={`px-3 py-1 rounded-lg text-xs font-medium transition cursor-pointer ${
                     acceptMode === m
                       ? m === 'auto'
@@ -689,9 +676,8 @@ export default function App() {
         </header>
 
         {/* CONTENT BODY */}
-        <main className="p-6 space-y-6 max-w-[1600px] w-full mx-auto">
-          {/* BENTO KPI ROW */}
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+        <main className="p-3 sm:p-6 space-y-6 max-w-[1600px] w-full mx-auto">
+          <div className={`${activeTab === 'tickets' ? 'grid' : 'hidden md:grid'} grid-cols-2 xl:grid-cols-4 gap-2 sm:gap-4`}>
             <KpiCard
               title="活跃工单 / 历史总工单"
               value={`${openTicketCount} / ${tickets.length}`}
@@ -700,9 +686,9 @@ export default function App() {
               accent="indigo"
             />
             <KpiCard
-              title="奈克斯独立 GitHub 身份"
-              value={`@${identityStatus?.github?.agent_login || overview?.config?.github?.bot_login || 'lkc12138-cloud'}`}
-              subtitle={`宿主机本机 CLI: @${identityStatus?.github?.host_login || 'xdlkc'} (完全隔离)`}
+              title="GitHub 身份"
+              value={`@${identityStatus?.github?.agent_login || overview?.config?.github?.bot_login || '未配置'}`}
+              subtitle={identityStatus ? `宿主机 @${identityStatus.github.host_login || '未知'} · ${identityStatus.github.isolated ? '已隔离' : '共享登录'}` : '可在身份设置中探测'}
               icon={<Shield className="w-4 h-4 text-emerald-400" />}
               accent="emerald"
             />
@@ -727,7 +713,7 @@ export default function App() {
             <div className="space-y-4">
               {/* Filter Bar */}
               <div className="flex flex-wrap items-center justify-between gap-3 bg-[#0c1018] border border-slate-800/80 rounded-2xl p-4">
-                <div className="flex items-center gap-2 flex-1 min-w-[260px]">
+                <div className="flex flex-col sm:flex-row sm:items-center gap-2 flex-1 min-w-0 basis-64">
                   <div className="relative flex-1 max-w-md">
                     <Search className="w-4 h-4 text-slate-500 absolute left-3 top-1/2 -translate-y-1/2" />
                     <input
@@ -948,15 +934,12 @@ export default function App() {
                       }))}
                       searchPlaceholder="搜索工单号、仓库或标题..."
                       allowCustom={false}
-                      className="min-w-[340px]"
+                      className="w-full sm:min-w-[340px]"
                     />
 
                     <button
                       type="button"
-                      onClick={() =>
-                        selectedTraceTicketId &&
-                        getWorkerTrace(selectedTraceTicketId).then(setFullTrace)
-                      }
+                      onClick={refreshTrace}
                       className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-xs font-medium text-white transition cursor-pointer"
                     >
                       <RefreshCw className="w-3.5 h-3.5" /> 刷新轨迹
@@ -964,6 +947,7 @@ export default function App() {
                   </div>
                 </div>
 
+                {traceError && <p role="alert" className="text-xs text-amber-300">无法更新轨迹。{traceError}</p>}
                 {/* Step Kind Filter Pills */}
                 <div className="flex flex-wrap items-center justify-between gap-2 pb-4 mb-4 border-b border-slate-800/80">
                   <div className="flex flex-wrap items-center gap-1.5">
@@ -1053,13 +1037,15 @@ export default function App() {
                   />
                   <button
                     type="button"
-                    onClick={async () => {
+                    disabled={!jevTestInput.trim() || pending.has('分诊')}
+                    onClick={() => runAction('分诊', async () => {
+                      setJevTestOutput(null);
                       const res = await testJevTriage(jevTestInput);
                       setJevTestOutput(JSON.stringify(res, null, 2));
-                    }}
+                    })}
                     className="px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-xs font-semibold text-white cursor-pointer"
                   >
-                    运行 Jev 分诊
+                    {pending.has('分诊') ? '分诊中…' : '运行 Jev 分诊'}
                   </button>
                 </div>
                 {jevTestOutput && (
@@ -1069,7 +1055,7 @@ export default function App() {
                 )}
               </div>
 
-              <div className="rounded-2xl border border-slate-800/90 bg-[#0b0f17] overflow-hidden">
+              <div className="rounded-2xl border border-slate-800/90 bg-[#0b0f17] overflow-x-auto">
                 <table className="w-full text-left border-collapse text-xs">
                   <thead>
                     <tr className="border-b border-slate-800 bg-[#0e131f]/70 text-[11px] text-slate-400 uppercase">
@@ -1109,22 +1095,24 @@ export default function App() {
           {/* TAB 5: PERSISTENT MEMORY */}
           {activeTab === 'memory' && (
             <div className="rounded-2xl border border-slate-800/90 bg-[#0b0f17] p-5 space-y-4">
-              <div className="flex items-center justify-between">
+              <div className="flex flex-wrap items-center justify-between gap-3">
                 <div>
                   <h2 className="text-base font-semibold text-white">
-                    持久化长期记忆库 (`.nexus/MEMORY.md`)
+                    长期记忆
                   </h2>
                   <p className="text-xs text-slate-400 mt-0.5">
-                    每次启动 Worker 时自动挂载此 Markdown 与近期群聊上下文，讨论中敲定的结论或 Idea 会由奈克斯自动追加。
+                    Worker 启动时会读取 MEMORY.md。{memoryDirty ? '当前有未保存的修改。' : ''}
                   </p>
                 </div>
                 <button
                   type="button"
-                  onClick={async () => {
+                  disabled={!memoryDirty || pending.has('保存记忆')}
+                  onClick={() => runAction('保存记忆', async () => {
                     await saveMemoryContent(memoryDraft);
                     setMemoryDirty(false);
-                    notify('MEMORY.md 已保存！');
-                  }}
+                    notify('MEMORY.md 已保存');
+                    await loadOverview();
+                  })}
                   className="px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-xs font-semibold text-white cursor-pointer"
                 >
                   保存 MEMORY.md
@@ -1132,6 +1120,8 @@ export default function App() {
               </div>
               <textarea
                 rows={18}
+                aria-label="长期记忆"
+                readOnly={pending.has('保存记忆')}
                 value={memoryDraft}
                 onChange={(e) => {
                   setMemoryDraft(e.target.value);
@@ -1148,11 +1138,12 @@ export default function App() {
               <IdentityMatrix
                 status={identityStatus}
                 loading={identityLoading}
+                error={identityError}
                 onRefresh={loadIdentity}
               />
 
-              <div className="rounded-2xl border border-slate-800/90 bg-[#0b0f17] p-6 space-y-6">
-                <div className="flex items-center justify-between border-b border-slate-800 pb-4">
+              <fieldset disabled={pending.has('保存配置')} className="min-w-0 rounded-2xl border border-slate-800/90 bg-[#0b0f17] p-6 space-y-6">
+                <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-800 pb-4">
                   <div>
                     <h2 className="text-base font-semibold text-white">
                       奈克斯独立身份、仓库绑定与双引擎路由配置
@@ -1163,7 +1154,8 @@ export default function App() {
                   </div>
                   <button
                     type="button"
-                    onClick={handleSaveConfig}
+                    disabled={!cfgDirty || pending.has('保存配置')}
+                    onClick={() => runAction('保存配置', handleSaveConfig)}
                     className="px-5 py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-xs font-semibold text-white shadow-lg shadow-indigo-600/25 cursor-pointer"
                   >
                     保存并热更新配置
@@ -1338,6 +1330,7 @@ export default function App() {
                                 setDefProvider(nextOpts.recommendedProvider);
                                 setDefModel(nextOpts.recommendedModel);
                                 setDefThink(nextOpts.recommendedThink);
+                                setTargetDirty(true);
                                 setCfgDirty(true);
                               }}
                               options={[
@@ -1368,6 +1361,7 @@ export default function App() {
                                   true
                                 );
                                 setDefModel(nextOpts.recommendedModel);
+                                setTargetDirty(true);
                                 setCfgDirty(true);
                               }}
                               options={providers.map((p) => ({
@@ -1384,6 +1378,7 @@ export default function App() {
                               value={defModel}
                               onChange={(nextM) => {
                                 setDefModel(nextM);
+                                setTargetDirty(true);
                                 setCfgDirty(true);
                               }}
                               options={models}
@@ -1396,6 +1391,7 @@ export default function App() {
                               value={defThink}
                               onChange={(nextT) => {
                                 setDefThink(nextT as ThinkEffort);
+                                setTargetDirty(true);
                                 setCfgDirty(true);
                               }}
                               options={thinkEfforts.map((te) => ({
@@ -1509,7 +1505,7 @@ export default function App() {
                     );
                   })()}
                 </div>
-              </div>
+              </fieldset>
             </div>
           )}
 
@@ -1519,10 +1515,11 @@ export default function App() {
               <IdentityMatrix
                 status={identityStatus}
                 loading={identityLoading}
+                error={identityError}
                 onRefresh={loadIdentity}
               />
 
-              <div className="rounded-2xl border border-slate-800/90 bg-[#0b0f17] overflow-hidden">
+              <div className="rounded-2xl border border-slate-800/90 bg-[#0b0f17] overflow-x-auto">
                 <div className="p-4 border-b border-slate-800 font-semibold text-sm text-white">
                   宿主机 CLI 工具链安装探针
                 </div>
@@ -1563,8 +1560,8 @@ export default function App() {
       )}
 
       {/* SLIDE-OVER TRAJECTORY DRAWER */}
-      {drawerTicketId && (
-        <div className="fixed inset-0 z-40 flex justify-end bg-black/60 backdrop-blur-sm">
+      {viewMode === 'admin' && drawerTicketId && (
+        <div className="fixed inset-0 z-[55] flex justify-end bg-black/60 backdrop-blur-sm">
           <div className="w-full max-w-3xl bg-[#090d15] border-l border-slate-800 h-full flex flex-col shadow-2xl">
             <div className="p-4 border-b border-slate-800 flex items-center justify-between">
               <div>
@@ -1577,7 +1574,7 @@ export default function App() {
                   </h3>
                 </div>
                 <p className="text-[11px] text-slate-400 mt-0.5">
-                  共 {drawerTrace?.steps?.length || 0} 个执行步骤 · 实时自动同步中
+                  共 {drawerTrace?.steps?.length || 0} 个执行步骤 · {autoRefresh ? '自动刷新中' : '已暂停刷新'}
                 </p>
               </div>
               <div className="flex items-center gap-2">
@@ -1594,6 +1591,7 @@ export default function App() {
                 </button>
                 <button
                   type="button"
+                  aria-label="关闭轨迹"
                   onClick={() => setDrawerTicketId(null)}
                   className="p-1.5 rounded-lg hover:bg-slate-800 text-slate-400 hover:text-white cursor-pointer"
                 >
@@ -1603,6 +1601,7 @@ export default function App() {
             </div>
 
             <div className="flex-1 overflow-y-auto p-5">
+              {drawerError && <p role="alert" className="text-xs text-amber-300">无法更新轨迹。{drawerError}</p>}
               {drawerLoading ? (
                 <div className="text-xs text-slate-400 py-8 text-center">正在加载内部轨迹...</div>
               ) : (drawerTrace?.steps || []).length === 0 ? (
@@ -1733,7 +1732,8 @@ export default function App() {
               </button>
               <button
                 type="button"
-                onClick={async () => {
+                disabled={pending.has('热切换')}
+                onClick={() => runAction('热切换', async () => {
                   await switchWorkerTarget({
                     ticket_id: switchModalTicket.id,
                     harness: switchHarness,
@@ -1744,8 +1744,8 @@ export default function App() {
                   });
                   setSwitchModalTicket(null);
                   notify(`已热切换 ${switchModalTicket.id} 执行引擎！`);
-                  loadOverview();
-                }}
+                  await loadOverview();
+                })}
                 className="px-4 py-1.5 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-xs font-semibold text-white"
               >
                 确认热切换
@@ -1757,7 +1757,7 @@ export default function App() {
 
       {/* TOAST */}
       {toast && (
-        <div className="fixed bottom-5 right-5 z-50 px-4 py-2.5 rounded-xl bg-indigo-600 text-white text-xs font-medium shadow-xl border border-indigo-400/30">
+        <div role="status" className="pointer-events-none fixed max-w-[calc(100vw-2.5rem)] top-14 right-5 z-[60] px-4 py-2.5 rounded-xl bg-indigo-600 text-white text-xs font-medium shadow-xl border border-indigo-400/30">
           {toast}
         </div>
       )}
@@ -1776,6 +1776,7 @@ const SidebarButton: React.FC<{
   <button
     type="button"
     onClick={onClick}
+    aria-current={active ? 'page' : undefined}
     className={`w-full flex items-center justify-between px-3 py-2.5 rounded-xl text-xs font-medium transition cursor-pointer ${
       active
         ? 'bg-indigo-600/15 text-indigo-300 border border-indigo-500/30 shadow-sm'

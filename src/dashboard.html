@@ -822,6 +822,8 @@
     let latestOverview = null;
     let memoryDirty = false;
     let configDirty = false;
+    let targetDirty = false;
+    let overviewRequest = null;
     let selectedTraceTicketId = null;
     let expandedInlineTicketId = null;
     let inlineTraceCache = {};
@@ -830,7 +832,10 @@
       document.getElementById('memory-editor').addEventListener('input', () => { memoryDirty = true; });
       ['cfg-bot-name','cfg-reply-in-thread','cfg-ack-reaction','cfg-wake-keywords','cfg-chat-ids','cfg-github-repos','cfg-default-repo','cfg-allowed-actors','cfg-git-user-name','cfg-git-user-email','cfg-github-bot-login','cfg-github-agent-token','cfg-isolate-gh-config','cfg-feishu-profile','cfg-gws-account','cfg-dws-profile','cfg-default-harness','cfg-default-provider','cfg-default-model','cfg-default-think','cfg-jev-mode','cfg-jev-base-url','cfg-jev-model','cfg-jev-api-key','cfg-router-provider','cfg-router-model','cfg-router-think'].forEach(id => {
         const el = document.getElementById(id);
-        if (el) el.addEventListener('input', () => { configDirty = true; });
+        if (el) el.addEventListener('input', () => {
+          configDirty = true;
+          if (id.startsWith('cfg-default-') && id !== 'cfg-default-repo') targetDirty = true;
+        });
       });
       ['cfg-default', 'switch'].forEach(prefix => {
         document.getElementById(prefix + '-harness').addEventListener('change', () => updateModelChoices(prefix, 'harness'));
@@ -838,7 +843,7 @@
       });
       fetchOverview();
       setInterval(() => {
-        if (autoRefresh) fetchOverview();
+        if (autoRefresh && !document.hidden && !overviewRequest) fetchOverview();
       }, 3000);
     });
 
@@ -943,7 +948,10 @@
       document.getElementById('tab-' + tabId).classList.add('active');
       if (btn) btn.classList.add('active');
       if (tabId === 'trajectory') fetchWorkerTrace();
-      if (tabId === 'toolchain') probeIdentityStatus();
+      if (tabId === 'toolchain') {
+        probeIdentityStatus();
+        fetchOverview();
+      }
     }
 
     async function inspectTrajectory(ticketId) {
@@ -1048,13 +1056,21 @@
     }
 
     async function fetchOverview() {
+      overviewRequest?.abort();
+      const controller = new AbortController();
+      overviewRequest = controller;
+      const tools = document.getElementById('tab-toolchain').classList.contains('active');
       try {
-        const res = await fetch('/api/overview');
+        const res = await fetch('/api/overview?toolchain=' + tools, { signal: controller.signal });
+        if (!res.ok) throw new Error('HTTP ' + res.status);
         const data = await res.json();
+        if (controller.signal.aborted) return;
         latestOverview = data;
         renderOverview(data);
       } catch (e) {
-        console.error('Failed to fetch overview:', e);
+        if (!controller.signal.aborted) showToast('同步失败。' + e.message);
+      } finally {
+        if (overviewRequest === controller) overviewRequest = null;
       }
     }
 
@@ -1318,26 +1334,39 @@
       </tr>`).join('');
     }
 
+    async function postAction(url, payload) {
+      try {
+        const response = await fetch(url, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(payload)
+        });
+        const data = await response.json().catch(() => null);
+        if (!response.ok || data?.ok !== true) {
+          throw new Error(data?.error || (response.ok ? '服务未确认操作结果' : 'HTTP ' + response.status));
+        }
+        if (['FilteredOut', 'Duplicate'].includes(data.disposition)) {
+          throw new Error('消息未派发，请检查准入规则或是否重复提交');
+        }
+        return data;
+      } catch (error) {
+        showToast('操作失败。' + error.message);
+        return null;
+      }
+    }
+
     async function setAcceptMode(mode) {
-      await fetch('/api/settings/accept-mode', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ accept_mode: mode })
-      });
-      showToast('已切换准入模式为: ' + mode.toUpperCase());
+      if (!await postAction('/api/settings/accept-mode', { accept_mode: mode })) return;
+      showToast('已切换准入模式为 ' + mode.toUpperCase());
       fetchOverview();
     }
 
     async function saveMemory() {
       const content = document.getElementById('memory-editor').value;
-      const res = await fetch('/api/memory', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ content })
-      });
-      if (res.ok) {
-        memoryDirty = false;
+      if (await postAction('/api/memory', { content })) {
+        memoryDirty = document.getElementById('memory-editor').value !== content;
         showToast('长期记忆 MEMORY.md 已保存！');
+        fetchOverview();
       }
     }
 
@@ -1366,13 +1395,8 @@
       const outEl = document.getElementById('test-jev-output');
       outEl.style.display = 'block';
       outEl.textContent = '正在执行 Jev 分诊评估...';
-      const res = await fetch('/api/jev/test', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ text })
-      });
-      const data = await res.json();
-      outEl.textContent = JSON.stringify(data, null, 2);
+      const data = await postAction('/api/jev/test', { text });
+      outEl.textContent = data ? JSON.stringify(data, null, 2) : '分诊失败，请重试。';
     }
 
     async function probeIdentityStatus() {
@@ -1442,6 +1466,7 @@
     }
 
     async function saveConfig() {
+      if (!latestOverview?.config) return showToast('请先加载当前配置');
       const splitCsv = (s) => s.split(',').map(x => x.trim()).filter(Boolean);
       const jevMode = document.getElementById('cfg-jev-mode').value;
       const jevEnabled = jevMode !== 'heuristic';
@@ -1457,6 +1482,7 @@
         default_repo: document.getElementById('cfg-default-repo').value.trim() || 'xdlkc/nexus',
         allowed_actors: splitCsv(document.getElementById('cfg-allowed-actors').value),
         agent_identity: {
+          ...latestOverview?.config?.agent_identity,
           git_user_name: document.getElementById('cfg-git-user-name').value.trim() || 'Nexus Agent (奈克斯)',
           git_user_email: document.getElementById('cfg-git-user-email').value.trim() || 'nexus-agent@users.noreply.github.com',
           github_agent_token: document.getElementById('cfg-github-agent-token').value.trim() || null,
@@ -1464,12 +1490,12 @@
           gws_account: document.getElementById('cfg-gws-account').value.trim() || null,
           dws_profile: document.getElementById('cfg-dws-profile').value.trim() || null,
         },
-        default_target: {
+        default_target: targetDirty ? {
           harness: document.getElementById('cfg-default-harness').value,
           provider: document.getElementById('cfg-default-provider').value.trim() || 'openai',
           model: document.getElementById('cfg-default-model').value.trim() || 'gpt-6-astra',
           think_effort: document.getElementById('cfg-default-think').value
-        },
+        } : undefined,
         jev_enabled: jevEnabled,
         jev: jevEnabled ? {
           protocol: jevMode,
@@ -1482,15 +1508,11 @@
           provider: document.getElementById('cfg-router-provider').value.trim() || 'anthropic',
           model: document.getElementById('cfg-router-model').value.trim() || 'claude-sonnet-4-6',
           think_effort: document.getElementById('cfg-router-think').value || 'medium',
-          max_turns: 4
+          max_turns: latestOverview?.config?.router_llm?.max_turns ?? 4
         }
       };
-      const res = await fetch('/api/config', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(payload)
-      });
-      if (res.ok) {
+      if (await postAction('/api/config', payload)) {
+        targetDirty = false;
         configDirty = false;
         showToast('配置已保存并热更新生效！');
         fetchOverview();
@@ -1501,24 +1523,15 @@
       const input = document.getElementById('quick-msg-input');
       const text = input.value.trim();
       if (!text) return;
-      const res = await fetch('/api/chat/simulate', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ text })
-      });
-      if (res.ok) {
-        input.value = '';
+      if (await postAction('/api/chat/simulate', { text })) {
+        if (input.value.trim() === text) input.value = '';
         showToast('任务消息已注入双引擎队列！');
         fetchOverview();
       }
     }
 
     async function stopTicket(ticketId) {
-      await fetch('/api/tickets/stop', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ ticket_id: ticketId, reason: '管理后台手动终止工单' })
-      });
+      if (!await postAction('/api/tickets/stop', { ticket_id: ticketId, reason: '管理后台手动终止工单' })) return;
       showToast('已终止工单 ' + ticketId);
       fetchOverview();
     }
@@ -1546,12 +1559,7 @@
         think_effort: document.getElementById('switch-think').value,
         reason: document.getElementById('switch-reason').value.trim() || '管理后台热切换'
       };
-      const res = await fetch('/api/worker/switch-target', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(payload)
-      });
-      if (res.ok) {
+      if (await postAction('/api/worker/switch-target', payload)) {
         closeSwitchModal();
         showToast('已热切换工单执行引擎！');
         fetchOverview();

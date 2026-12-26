@@ -14,13 +14,15 @@ import type { IdentityStatusResponse } from '../types/nexus';
 export const IdentityMatrix: React.FC<{
   status: IdentityStatusResponse | null;
   loading: boolean;
+  error: string | null;
   onRefresh: () => void;
-}> = ({ status, loading, onRefresh }) => {
-  if (!status) {
+}> = ({ status, loading, error, onRefresh }) => {
+  if (!status || error) {
     return (
       <div className="rounded-2xl border border-slate-800/80 bg-[#0c1018] p-5 text-sm text-slate-400 flex items-center justify-between">
-        <span>正在探测宿主机本地 CLI 与奈克斯独立工作空间隔离状态...</span>
+        <span>{error && !loading ? `身份探测失败。${error}` : '正在探测身份与工作空间…'}</span>
         <button
+          disabled={loading}
           onClick={onRefresh}
           className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-xs text-slate-200 transition"
         >
@@ -53,6 +55,7 @@ export const IdentityMatrix: React.FC<{
         </div>
 
         <button
+          disabled={loading}
           onClick={onRefresh}
           className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-700/80 bg-slate-800/70 hover:bg-slate-700/70 text-xs font-medium text-slate-200 transition"
         >

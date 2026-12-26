@@ -362,32 +362,53 @@ pub fn resolve_execution_target(
     target
 }
 
-/// Evaluates a candidate Trigger batch using a System-One Classifier (Jev).
-pub async fn run_jev_triage<C: JevClassifier>(
-    classifier: &C,
-    input: &JevTriageInput<'_>,
-) -> JevTriageOutcome {
-    let inferred_feishu = input.inferred_feishu_trigger();
-    let ignore_feishu = || JevTriageOutcome::Ignore {
+fn ignore_inferred_feishu() -> JevTriageOutcome {
+    JevTriageOutcome::Ignore {
         confidence: 0.0,
         would_accept_rule_ids: Vec::new(),
         recommended_target: TaskKind::QuickCode.default_target(),
-    };
-    if inferred_feishu.is_some_and(|trigger| {
+    }
+}
+
+fn skip_inferred_feishu(input: &JevTriageInput<'_>) -> bool {
+    input.inferred_feishu_trigger().is_some_and(|trigger| {
         input.accept_mode == AcceptMode::Off
             || trigger
                 .meta
                 .get(MENTIONS_OTHERS)
                 .and_then(|flag| flag.as_bool())
                 == Some(true)
-    }) {
-        return ignore_feishu();
+    })
+}
+
+/// The diagnostic endpoint must display the exact answers used for routing.
+/// Unlike live intake, it always returns classifier answers, even for ignored input.
+pub(crate) async fn preview_jev_triage<C: JevClassifier>(
+    classifier: &C,
+    input: &JevTriageInput<'_>,
+) -> anyhow::Result<(ClassifierResult, JevTriageOutcome)> {
+    let result = classifier.classify(&build_jev_triage_context(input)).await?;
+    let outcome = if skip_inferred_feishu(input) {
+        ignore_inferred_feishu()
+    } else {
+        route_answers(input, result.answers.clone())
+    };
+    Ok((result, outcome))
+}
+
+/// Evaluates a candidate Trigger batch using a System-One Classifier (Jev).
+pub async fn run_jev_triage<C: JevClassifier>(
+    classifier: &C,
+    input: &JevTriageInput<'_>,
+) -> JevTriageOutcome {
+    if skip_inferred_feishu(input) {
+        return ignore_inferred_feishu();
     }
 
     let context = build_jev_triage_context(input);
     let result = match classifier.classify(&context).await {
         Ok(res) => res,
-        Err(_) if inferred_feishu.is_some() => return ignore_feishu(),
+        Err(_) if input.inferred_feishu_trigger().is_some() => return ignore_inferred_feishu(),
         Err(err) => {
             return JevTriageOutcome::EscalateToLlmRouter {
                 reason: format!("Jev classification failed: {err}"),
@@ -399,7 +420,13 @@ pub async fn run_jev_triage<C: JevClassifier>(
         }
     };
 
-    let answers = result.answers;
+    route_answers(input, result.answers)
+}
+
+fn route_answers(
+    input: &JevTriageInput<'_>,
+    answers: BTreeMap<String, ClassifierAnswer>,
+) -> JevTriageOutcome {
     let injection_prob = match answers.get("injection_risk") {
         Some(ClassifierAnswer::Bool { probability }) => *probability,
         _ => 0.0,
@@ -498,7 +525,7 @@ pub async fn run_jev_triage<C: JevClassifier>(
         };
     }
 
-    if inferred_feishu.is_some() && matched_rule_ids.is_empty() {
+    if input.inferred_feishu_trigger().is_some() && matched_rule_ids.is_empty() {
         return JevTriageOutcome::Ignore {
             confidence: route_confidence,
             would_accept_rule_ids: Vec::new(),

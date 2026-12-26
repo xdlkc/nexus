@@ -1,7 +1,7 @@
 //! Local `axum` Management Console & Worker-Callback HTTP API (`127.0.0.1:3082`).
 
-use crate::config::{AgentIdentityConfig, NexusConfig, probe_environment};
-use crate::core::engine::Engine;
+use crate::config::{AgentIdentityConfig, NexusConfig, ToolProbe, probe_environment};
+use crate::core::engine::{Engine, EngineState};
 use crate::core::gate::{evaluate_gate_strength, parse_inline_target_directive};
 use crate::core::model::{
     AcceptMode, AdmissionStrength, ChannelAddress, ExecutionTarget, HarnessKind, ReportStatus,
@@ -10,7 +10,7 @@ use crate::core::model::{
 use crate::core::recall::RecallCaller;
 use crate::infra::shims::provision_agent_workspace_from_config;
 use crate::infra::store::SqliteStore;
-use crate::router::jev::{JevClassifier, JevTriageInput, build_jev_triage_context, run_jev_triage};
+use crate::router::jev::{JevTriageInput, preview_jev_triage};
 use crate::router::jev_http::{HeuristicJevClassifier, HttpJevClient, HttpJevConfig};
 use crate::router::orchestrator::RouterLlmConfig;
 use crate::workers::driver::{
@@ -200,48 +200,61 @@ async fn handle_web_asset(AxumPath(rel_path): AxumPath<String>) -> Response {
     ([(header::CONTENT_TYPE, mime)], bytes).into_response()
 }
 
-async fn handle_get_overview(State(app): State<SharedAppState>) -> Json<serde_json::Value> {
-    let cfg_snapshot = app.config.lock().unwrap().clone();
-    let state_val = {
-        let mut eng = app.engine.lock().unwrap();
-        for t in eng.state.tickets.values_mut() {
-            if t.repo.is_none() {
-                t.repo = crate::runtime::infer_ticket_repo(t, &cfg_snapshot);
-            }
-            if let Some(last_asg) = t.assignments.last_mut()
-                && let Some(rep) = &mut last_asg.latest_report
-                && rep.pull_request_url.is_none()
-                && let Some((pr_key, pr_url)) = extract_github_pr_reference(&rep.summary)
-            {
-                rep.pull_request_url = Some(pr_url);
-                if !t.follows.iter().any(|f| f.thread_key == pr_key) {
-                    t.follows.push(crate::core::model::FollowedThread {
-                        thread_key: pr_key,
-                        own: true,
-                        closed: None,
-                    });
-                }
+#[derive(Deserialize)]
+struct OverviewQuery {
+    // Default to the original response for API clients. Polling dashboards
+    // opt out unless the user is actively inspecting the toolchain.
+    toolchain: Option<bool>,
+}
+
+#[derive(Serialize)]
+struct Overview {
+    state: EngineState,
+    config: NexusConfig,
+    memory: String,
+    toolchain: Vec<ToolProbe>,
+}
+
+async fn handle_get_overview(
+    State(app): State<SharedAppState>,
+    Query(query): Query<OverviewQuery>,
+) -> Json<Overview> {
+    let config = app.config.lock().unwrap().clone();
+    // Infer presentation fields on a snapshot, never mutate live tickets on a GET.
+    let mut state = app.engine.lock().unwrap().state.clone();
+    for t in state.tickets.values_mut() {
+        if t.repo.is_none() {
+            t.repo = crate::runtime::infer_ticket_repo(t, &config);
+        }
+        if let Some(last_asg) = t.assignments.last_mut()
+            && let Some(rep) = &mut last_asg.latest_report
+            && rep.pull_request_url.is_none()
+            && let Some((pr_key, pr_url)) = extract_github_pr_reference(&rep.summary)
+        {
+            rep.pull_request_url = Some(pr_url);
+            if !t.follows.iter().any(|f| f.thread_key == pr_key) {
+                t.follows.push(crate::core::model::FollowedThread {
+                    thread_key: pr_key,
+                    own: true,
+                    closed: None,
+                });
             }
         }
-        crate::runtime::consolidate_memory_file(&cfg_snapshot, &eng.state);
-        serde_json::to_value(&eng.state).unwrap_or_default()
+    }
+    let memory = std::fs::read_to_string(config.state_dir.join("MEMORY.md")).unwrap_or_default();
+    let toolchain = if query.toolchain.unwrap_or(true) {
+        tokio::task::spawn_blocking(probe_environment)
+            .await
+            .unwrap_or_default()
+    } else {
+        Vec::new()
     };
-    let (cfg_val, mem_path) = {
-        let cfg = app.config.lock().unwrap();
-        (
-            serde_json::to_value(&*cfg).unwrap_or_default(),
-            cfg.state_dir.join("MEMORY.md"),
-        )
-    };
-    let memory = std::fs::read_to_string(mem_path).unwrap_or_default();
-    let toolchain = probe_environment();
-
-    Json(serde_json::json!({
-        "state": state_val,
-        "config": cfg_val,
-        "memory": memory,
-        "toolchain": toolchain,
-    }))
+    Json(Overview {
+        state,
+        config,
+        memory,
+        toolchain,
+    })
 }
 
 async fn handle_get_state(State(app): State<SharedAppState>) -> Json<serde_json::Value> {
@@ -272,6 +285,7 @@ async fn handle_get_worker_trace(
             .cloned()
     };
 
+    drop(eng); // Trace files can be large. Never hold the engine while reading them.
     let Some(ticket) = target_ticket else {
         return Json(serde_json::json!({
             "ok": false,
@@ -280,6 +294,7 @@ async fn handle_get_worker_trace(
     };
 
     let mut steps: Vec<WorkerTraceStep> = Vec::new();
+    let historical_messages = std::cell::OnceCell::new();
     for asg in &ticket.assignments {
         if let Some(filter_asg) = &query.assignment_id
             && &asg.id != filter_asg
@@ -318,12 +333,18 @@ async fn handle_get_worker_trace(
                 ),
             });
 
-            for ob in eng
-                .state
-                .outbox
-                .values()
-                .filter(|o| o.ticket_id.as_deref() == Some(&ticket.id))
-            {
+            let messages = historical_messages.get_or_init(|| {
+                app.engine
+                    .lock()
+                    .unwrap()
+                    .state
+                    .outbox
+                    .values()
+                    .filter(|o| o.ticket_id.as_deref() == Some(&ticket.id))
+                    .cloned()
+                    .collect::<Vec<_>>()
+            });
+            for ob in messages {
                 seq += 1;
                 let is_thinking = ob.body.starts_with("💭");
                 steps.push(WorkerTraceStep {
@@ -401,7 +422,8 @@ async fn handle_update_config(
     State(app): State<SharedAppState>,
     Json(payload): Json<UpdateConfigPayload>,
 ) -> (StatusCode, Json<serde_json::Value>) {
-    let mut cfg = app.config.lock().unwrap();
+    let mut current = app.config.lock().unwrap();
+    let mut cfg = current.clone();
     if let Some(name) = payload.bot_name
         && !name.is_empty()
     {
@@ -492,11 +514,16 @@ async fn handle_update_config(
         }
         cfg.agent_identity = aid;
     }
-    let _ = cfg.save();
-    let _ = provision_agent_workspace_from_config(&cfg);
+    if let Err(err) = cfg.save() {
+        return write_failure("无法保存配置", err);
+    }
+    *current = cfg;
+    if let Err(err) = provision_agent_workspace_from_config(&current) {
+        return write_failure("配置已保存，工作空间更新失败", err);
+    }
     (
         StatusCode::OK,
-        Json(serde_json::json!({ "ok": true, "config": &*cfg })),
+        Json(serde_json::json!({ "ok": true, "config": &*current })),
     )
 }
 
@@ -724,39 +751,26 @@ async fn handle_test_jev(
         open_tickets: &[],
         rules: &rules,
     };
-    let ctx = build_jev_triage_context(&input);
-
-    let (mode_used, classify_res, outcome) = match maybe_jcfg {
+    let (mode_used, preview, fallback_reason) = match maybe_jcfg {
         Some(jcfg) if !jcfg.base_url.trim().is_empty() && !jcfg.api_key.trim().is_empty() => {
-            let client = HttpJevClient::new(jcfg);
-            match client.classify(&ctx).await {
-                Ok(res) => {
-                    let out = run_jev_triage(&client, &input).await;
-                    ("remote-http-jev", Ok(res), format!("{out:?}"))
-                }
-                Err(e) => {
-                    let err_msg = e.to_string();
-                    let h = HeuristicJevClassifier;
-                    let res = h.classify(&ctx).await;
-                    let out = run_jev_triage(&h, &input).await;
-                    (
-                        "fallback-heuristic-jev",
-                        res.map_err(|_| e),
-                        format!("{out:?} (remote error: {err_msg})"),
-                    )
-                }
+            match preview_jev_triage(&HttpJevClient::new(jcfg), &input).await {
+                Ok(result) => ("remote-http-jev", Ok(result), None),
+                Err(e) => (
+                    "fallback-heuristic-jev",
+                    preview_jev_triage(&HeuristicJevClassifier, &input).await,
+                    Some(e.to_string()),
+                ),
             }
         }
-        _ => {
-            let h = HeuristicJevClassifier;
-            let res = h.classify(&ctx).await;
-            let out = run_jev_triage(&h, &input).await;
-            ("local-heuristic-jev", res, format!("{out:?}"))
-        }
+        _ => (
+            "local-heuristic-jev",
+            preview_jev_triage(&HeuristicJevClassifier, &input).await,
+            None,
+        ),
     };
 
-    match classify_res {
-        Ok(res) => (
+    match preview {
+        Ok((res, outcome)) => (
             StatusCode::OK,
             Json(serde_json::json!({
                 "ok": true,
@@ -764,7 +778,10 @@ async fn handle_test_jev(
                 "addressed": addressed,
                 "strength": strength,
                 "result": res,
-                "triage_outcome": outcome,
+                "triage_outcome": match fallback_reason {
+                    Some(reason) => format!("{outcome:?} (remote error: {reason})"),
+                    None => format!("{outcome:?}"),
+                },
             })),
         ),
         Err(e) => (
@@ -1004,6 +1021,8 @@ async fn handle_worker_report(
     Json(payload): Json<WorkerReportPayload>,
 ) -> (StatusCode, Json<serde_json::Value>) {
     let now = chrono::Utc::now().to_rfc3339();
+    let memory_config =
+        (payload.status == ReportStatus::Ready).then(|| app.config.lock().unwrap().clone());
     let mut eng = app.engine.lock().unwrap();
     if let Some(ticket) = eng.state.tickets.get_mut(&payload.ticket_id)
         && ticket.github_issue().is_some()
@@ -1049,6 +1068,9 @@ async fn handle_worker_report(
     ) {
         Ok(()) => {
             let _ = app.store.save_engine_state(&eng.state, &now);
+            if let Some(config) = memory_config {
+                crate::runtime::consolidate_memory_file(&config, &eng.state);
+            }
             (StatusCode::OK, Json(serde_json::json!({ "ok": true })))
         }
         Err(e) => (
@@ -1135,24 +1157,42 @@ async fn handle_worker_switch_target(
     }
 }
 
+fn write_failure(
+    operation: &str,
+    err: impl std::fmt::Display,
+) -> (StatusCode, Json<serde_json::Value>) {
+    (
+        StatusCode::INTERNAL_SERVER_ERROR,
+        Json(serde_json::json!({ "ok": false, "error": format!("{operation}。{err}") })),
+    )
+}
+
 async fn handle_set_accept_mode(
     State(app): State<SharedAppState>,
     Json(payload): Json<AcceptModePayload>,
 ) -> (StatusCode, Json<serde_json::Value>) {
     let now = chrono::Utc::now().to_rfc3339();
     {
-        let mut cfg = app.config.lock().unwrap();
+        let mut current = app.config.lock().unwrap();
+        let mut cfg = current.clone();
         cfg.accept_mode = payload.accept_mode;
-        let _ = cfg.save();
+        if let Err(err) = cfg.save() {
+            return write_failure("无法保存准入模式", err);
+        }
+        *current = cfg;
     }
     let mut eng = app.engine.lock().unwrap();
     eng.state.accept_mode = Some(payload.accept_mode);
-    let _ = app.store.save_engine_state(&eng.state, &now);
-    let _ = app
-        .store
-        .set_setting("accept_mode", &serde_json::json!(payload.accept_mode), &now);
+    if let Err(err) = app.store.save_engine_state(&eng.state, &now).and_then(|_| {
+        app.store.set_setting("accept_mode", &serde_json::json!(payload.accept_mode), &now)
+    }) {
+        return write_failure("准入模式已应用，但未能写入数据库", err);
+    }
     (
         StatusCode::OK,
         Json(serde_json::json!({ "ok": true, "accept_mode": payload.accept_mode })),
     )
 }
+
+#[cfg(test)]
+mod tests;

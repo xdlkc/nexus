@@ -6,17 +6,18 @@ import type {
   WorkerTraceResponse,
 } from '../types/nexus';
 
-export async function getOverview(): Promise<NexusOverview> {
-  const res = await fetch('/api/overview');
+export async function getOverview(includeTools: boolean, signal: AbortSignal): Promise<NexusOverview> {
+  const res = await fetch(`/api/overview?toolchain=${includeTools}`, { signal });
   if (!res.ok) throw new Error(`HTTP ${res.status}`);
   return res.json();
 }
 
-export async function getWorkerTrace(ticketId?: string): Promise<WorkerTraceResponse> {
-  const q = ticketId ? `?ticket_id=${encodeURIComponent(ticketId)}` : '';
-  const res = await fetch(`/api/worker/trace${q}`);
+export async function getWorkerTrace(ticketId: string, signal: AbortSignal): Promise<WorkerTraceResponse> {
+  const res = await fetch(`/api/worker/trace?ticket_id=${encodeURIComponent(ticketId)}`, { signal });
   if (!res.ok) throw new Error(`HTTP ${res.status}`);
-  return res.json();
+  const data: WorkerTraceResponse = await res.json();
+  if (!data.ok || data.ticket_id !== ticketId) throw new Error('未找到此工单的轨迹');
+  return data;
 }
 
 export async function getIdentityStatus(): Promise<IdentityStatusResponse> {
@@ -35,24 +36,33 @@ export async function getWorkerModels(): Promise<WorkerModelsResponse> {
   };
 }
 
-export async function setAcceptMode(accept_mode: AcceptMode): Promise<void> {
-  await fetch('/api/settings/accept-mode', {
+type ActionResult = { ok: true; disposition?: string; [key: string]: unknown };
+
+async function postAction(url: string, payload: object): Promise<ActionResult> {
+  const response = await fetch(url, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ accept_mode }),
+    body: JSON.stringify(payload),
   });
+  const data = await response.json().catch(() => null);
+  if (!response.ok || data?.ok !== true) {
+    throw new Error(data?.error || (response.ok ? '服务未确认操作结果' : `HTTP ${response.status}`));
+  }
+  if (data.disposition === 'FilteredOut' || data.disposition === 'Duplicate') {
+    throw new Error(data.disposition === 'FilteredOut' ? '当前准入规则未接收消息' : '消息重复，未再次派发');
+  }
+  return data;
+}
+
+export async function setAcceptMode(accept_mode: AcceptMode): Promise<void> {
+  await postAction('/api/settings/accept-mode', { accept_mode });
 }
 
 export async function dispatchSimulatedChat(
   text: string,
   options?: { thread_key?: string; repo?: string }
 ): Promise<void> {
-  const res = await fetch('/api/chat/simulate', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ text, ...options }),
-  });
-  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  await postAction('/api/chat/simulate', { text, ...options });
 }
 
 export async function sendWorkspaceMessage(params: {
@@ -114,24 +124,12 @@ export async function sendWorkspaceMessage(params: {
     meta: params.repo?.trim() ? { repo: params.repo.trim(), origin: 'web-workspace' } : { origin: 'web-workspace' },
   };
 
-  const res = await fetch('/api/triggers', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(trigger),
-  });
-  const data = await res.json();
-  if (!res.ok || data.ok === false) {
-    throw new Error(data.error || `HTTP ${res.status}`);
-  }
+  const data = await postAction('/api/triggers', trigger);
   return { ...data, thread_key: threadKey };
 }
 
 export async function stopTicket(ticket_id: string, reason = '管理控制台手动终止工单'): Promise<void> {
-  await fetch('/api/tickets/stop', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ ticket_id, reason }),
-  });
+  await postAction('/api/tickets/stop', { ticket_id, reason });
 }
 
 export async function switchWorkerTarget(payload: {
@@ -142,34 +140,17 @@ export async function switchWorkerTarget(payload: {
   think_effort: string;
   reason: string;
 }): Promise<void> {
-  await fetch('/api/worker/switch-target', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(payload),
-  });
+  await postAction('/api/worker/switch-target', payload);
 }
 
 export async function saveMemoryContent(content: string): Promise<void> {
-  await fetch('/api/memory', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ content }),
-  });
+  await postAction('/api/memory', { content });
 }
 
 export async function updateSystemConfig(payload: Record<string, unknown>): Promise<void> {
-  await fetch('/api/config', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(payload),
-  });
+  await postAction('/api/config', payload);
 }
 
 export async function testJevTriage(text: string): Promise<Record<string, unknown>> {
-  const res = await fetch('/api/jev/test', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ text }),
-  });
-  return res.json();
+  return postAction('/api/jev/test', { text });
 }

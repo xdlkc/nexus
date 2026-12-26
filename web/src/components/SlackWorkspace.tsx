@@ -27,7 +27,8 @@ import {
   X,
   Zap,
 } from 'lucide-react';
-import { getWorkerTrace, sendWorkspaceMessage } from '../api/client';
+import { sendWorkspaceMessage } from '../api/client';
+import { useWorkerTrace } from '../api/usePolling';
 import type {
   HarnessCatalog,
   HarnessKind,
@@ -36,7 +37,6 @@ import type {
   ThinkEffort,
   Ticket,
   Trigger,
-  WorkerTraceResponse,
 } from '../types/nexus';
 import { StepTimelineItem } from './StepBadge';
 
@@ -133,8 +133,6 @@ export const SlackWorkspace: React.FC<SlackWorkspaceProps> = ({
   // Right Thread / Steps Drawer state
   const [activeThreadKey, setActiveThreadKey] = useState<string | null>(null);
   const [drawerTab, setDrawerTab] = useState<'thread' | 'steps'>('thread');
-  const [threadTrace, setThreadTrace] = useState<WorkerTraceResponse | null>(null);
-  const [traceLoading, setTraceLoading] = useState(false);
   const [traceKindFilter, setTraceKindFilter] = useState<string>('all');
 
   // Expanded thinking/text toggles
@@ -151,7 +149,8 @@ export const SlackWorkspace: React.FC<SlackWorkspaceProps> = ({
   const [overrideThink, setOverrideThink] = useState<string>('');
 
   // Thread Reply Composer state
-  const [replyText, setReplyText] = useState('');
+  const [replyDrafts, setReplyDrafts] = useState<Record<string, string>>({});
+  const replyText = activeThreadKey ? replyDrafts[activeThreadKey] || '' : '';
   const [replySending, setReplySending] = useState(false);
 
   const feedEndRef = useRef<HTMLDivElement>(null);
@@ -561,35 +560,10 @@ export const SlackWorkspace: React.FC<SlackWorkspaceProps> = ({
     [allThreads, activeThreadKey]
   );
 
-  // Fetch Worker trace whenever Right Drawer is open on a ticket (both Thread & Live Steps tabs)
-  useEffect(() => {
-    const ticketId = activeThread?.ticket?.id;
-    if (!ticketId) {
-      setThreadTrace(null);
-      return;
-    }
-
-    let cancelled = false;
-    const loadTrace = async () => {
-      setTraceLoading(true);
-      try {
-        const res = await getWorkerTrace(ticketId);
-        if (!cancelled) setThreadTrace(res);
-      } catch {
-        // ignore transient errors
-      } finally {
-        if (!cancelled) setTraceLoading(false);
-      }
-    };
-    loadTrace();
-
-    if (!autoRefresh) return;
-    const timer = setInterval(loadTrace, 3000);
-    return () => {
-      cancelled = true;
-      clearInterval(timer);
-    };
-  }, [activeThread?.ticket?.id, autoRefresh]);
+  const { data: threadTrace, loading: traceLoading, error: traceError } = useWorkerTrace(
+    activeThread?.ticket?.id ?? null,
+    autoRefresh,
+  );
 
   const activeThreadMessages = useMemo<ThreadTimelineEntry[]>(() => {
     if (!activeThread) return [];
@@ -680,7 +654,7 @@ export const SlackWorkspace: React.FC<SlackWorkspaceProps> = ({
         actorId: defaultActorId,
         inlineTarget,
       });
-      setComposerText('');
+      setComposerText((current) => current === composerText ? '' : current);
       if (channel.kind === 'inbox' || (channel.kind === 'source' && channel.source !== 'web')) {
         setChannel({ kind: 'repo', repo: targetRepo });
       }
@@ -707,7 +681,12 @@ export const SlackWorkspace: React.FC<SlackWorkspaceProps> = ({
         repo: activeThread.repo,
         actorId: defaultActorId,
       });
-      setReplyText('');
+      setReplyDrafts((drafts) => {
+        if (drafts[activeThread.key] !== replyText) return drafts;
+        const remaining = { ...drafts };
+        delete remaining[activeThread.key];
+        return remaining;
+      });
       onNotify('回复已投递至当前话题，奈克斯会接着上下文继续处理');
       await onRefresh();
     } catch (err) {
@@ -801,13 +780,13 @@ export const SlackWorkspace: React.FC<SlackWorkspaceProps> = ({
       {mobileSidebarOpen && (
         <div
           onClick={() => setMobileSidebarOpen(false)}
-          className="fixed inset-0 z-30 bg-black/60 lg:hidden"
+          className="fixed inset-0 z-50 bg-black/60 lg:hidden"
         />
       )}
 
       {/* COLUMN 1: SLACK WORKSPACE LEFT SIDEBAR */}
       <aside
-        className={`fixed lg:static inset-y-0 left-0 z-40 w-[264px] shrink-0 bg-[#0d101b] border-r border-slate-800/90 flex flex-col transition-transform duration-200 ${
+        className={`fixed lg:static inset-y-0 left-0 z-[51] lg:z-auto w-[264px] shrink-0 bg-[#0d101b] border-r border-slate-800/90 flex flex-col transition-transform duration-200 ${
           mobileSidebarOpen ? 'translate-x-0' : '-translate-x-full lg:translate-x-0'
         }`}
       >
@@ -1051,6 +1030,7 @@ export const SlackWorkspace: React.FC<SlackWorkspaceProps> = ({
           <div className="flex items-center gap-2.5 min-w-0">
             <button
               type="button"
+              aria-label="打开频道"
               onClick={() => setMobileSidebarOpen(true)}
               className="lg:hidden p-1.5 rounded-lg bg-slate-800/70 text-slate-300 hover:text-white"
             >
@@ -1476,6 +1456,7 @@ export const SlackWorkspace: React.FC<SlackWorkspaceProps> = ({
 
             <textarea
               rows={2}
+              aria-label="发送新任务"
               value={composerText}
               onChange={(e) => setComposerText(e.target.value)}
               onKeyDown={(e) => {
@@ -1546,7 +1527,7 @@ export const SlackWorkspace: React.FC<SlackWorkspaceProps> = ({
 
       {/* COLUMN 3: SLACK RIGHT THREAD & LIVE STEPS DRAWER */}
       {activeThread && (
-        <aside className="fixed inset-y-0 right-0 z-40 w-full sm:w-[440px] lg:static lg:w-[430px] xl:w-[470px] shrink-0 border-l border-slate-800/90 bg-[#0a0d15] flex flex-col shadow-2xl lg:shadow-none">
+        <aside className="fixed inset-y-0 right-0 z-[51] lg:z-auto w-full sm:w-[440px] lg:static lg:w-[430px] xl:w-[470px] shrink-0 border-l border-slate-800/90 bg-[#0a0d15] flex flex-col shadow-2xl lg:shadow-none">
           {/* Drawer Header */}
           <div className="px-4 py-3 border-b border-slate-800/90 flex items-start justify-between gap-3">
             <div className="min-w-0">
@@ -1569,6 +1550,7 @@ export const SlackWorkspace: React.FC<SlackWorkspaceProps> = ({
             </div>
             <button
               type="button"
+              aria-label="关闭话题"
               onClick={() => setActiveThreadKey(null)}
               className="p-1.5 rounded-lg hover:bg-slate-800 text-slate-400 hover:text-white cursor-pointer"
             >
@@ -1696,8 +1678,12 @@ export const SlackWorkspace: React.FC<SlackWorkspaceProps> = ({
                   <textarea
                     ref={threadInputRef}
                     rows={3}
+                    aria-label="回复当前话题"
                     value={replyText}
-                    onChange={(e) => setReplyText(e.target.value)}
+                    onChange={(e) => {
+                      const value = e.target.value;
+                      setReplyDrafts((drafts) => ({ ...drafts, [activeThread.key]: value }));
+                    }}
                     onKeyDown={(e) => {
                       if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
                         e.preventDefault();
@@ -1761,6 +1747,7 @@ export const SlackWorkspace: React.FC<SlackWorkspaceProps> = ({
               </div>
 
               <div className="flex-1 overflow-y-auto p-4">
+                {traceError && <div role="alert" className="text-xs text-amber-300">无法更新轨迹。{traceError}</div>}
                 {traceLoading && !threadTrace ? (
                   <div className="text-xs text-slate-400 text-center py-8">正在加载执行步骤...</div>
                 ) : (threadTrace?.steps || []).length === 0 ? (
