@@ -32,6 +32,8 @@ use std::sync::{Arc, Mutex};
 
 const DASHBOARD_HTML: &str = include_str!("dashboard.html");
 
+mod signals;
+
 /// Shared daemon state accessible by the `axum` HTTP server and the background runtime loop.
 #[derive(Clone)]
 pub struct SharedAppState {
@@ -147,6 +149,8 @@ pub fn build_http_router(state: SharedAppState) -> Router {
         .route("/api/sop/issues", post(handle_sop_issue))
         .route("/api/chat/simulate", post(handle_simulate_chat))
         .route("/api/jev/test", post(handle_test_jev))
+        .route("/api/signals", get(signals::list))
+        .route("/api/signals/{decision_id}/resolve", post(signals::resolve))
         .route("/api/identity/status", get(handle_identity_status))
         .route(
             "/api/config",

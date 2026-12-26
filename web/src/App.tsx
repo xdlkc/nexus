@@ -51,6 +51,7 @@ import type {
 import { StepTimelineItem } from './components/StepBadge';
 import { IdentityMatrix } from './components/IdentityMatrix';
 import { SearchableSelect } from './components/SearchableSelect';
+import { SignalInbox } from './components/SignalInbox';
 import { SlackWorkspace } from './components/SlackWorkspace';
 import {
   DEFAULT_TICKET_FILTERS,
@@ -465,7 +466,7 @@ export default function App() {
     { id: 'tickets', label: '活跃工单与热切换', icon: Layers, badge: String(tickets.length) },
     { id: 'trajectory', label: 'Worker 内部轨迹', icon: Terminal, badge: autoRefresh ? 'LIVE' : undefined },
     { id: 'conversation', label: '群聊上下文与回复流', icon: MessageSquare, badge: String(chatStream.length) },
-    { id: 'decisions', label: '双引擎路由与 Jev', icon: Activity, badge: String(decisionList.length) },
+    { id: 'decisions', label: '信号与 Jev 路由', icon: Activity, badge: String(decisionList.length) },
     { id: 'memory', label: '长期记忆 (MEMORY.md)', icon: BookOpen },
     { id: 'settings', label: '独立身份与系统配置', icon: Settings },
     { id: 'toolchain', label: '工具链与隔离探针', icon: Wrench },
@@ -1119,6 +1120,10 @@ export default function App() {
           {/* TAB 4: DECISIONS & JEV PLAYGROUND */}
           {activeTab === 'decisions' && (
             <div className="space-y-5">
+              <SignalInbox autoRefresh={autoRefresh} onResolved={ticketId => {
+                notify(ticketId ? `已批准信号，工单 ${ticketId}` : '已忽略信号');
+                void loadOverview();
+              }} />
               <div className="rounded-2xl border border-slate-800/90 bg-[#0b0f17] p-5">
                 <h3 className="text-sm font-semibold text-white mb-3">
                   在线测试 Tier-1 Jev 分诊器 (测试唤醒、防注入、任务分类与复杂度评估)

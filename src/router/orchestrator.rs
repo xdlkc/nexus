@@ -264,6 +264,12 @@ where
                 Some(recommended_target),
                 now,
             );
+            if strength == AdmissionStrength::Inferred
+                && accept_mode == AcceptMode::Observe
+                && !would_accept_rule_ids.is_empty()
+            {
+                engine.record_observed_signal(&dec_id, last_trigger);
+            }
             Ok(EvalSummary::IgnoredByJev {
                 decision_id: dec_id,
                 would_accept_rule_ids,

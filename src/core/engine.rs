@@ -9,6 +9,7 @@ use crate::core::model::{
 use crate::core::recall::{
     RecallCaller, RecallSnapshot, read_resource, truncate_to_im_word_limit, validate_im_word_limit,
 };
+use crate::core::signals::Signal;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -38,6 +39,8 @@ pub struct EngineState {
     pub threads: BTreeMap<String, Thread>,
     pub tickets: BTreeMap<String, Ticket>,
     pub decisions: BTreeMap<String, Decision>,
+    #[serde(default)]
+    pub signals: BTreeMap<String, Signal>,
     pub outbox: BTreeMap<String, OutboxMessage>,
     pub effects: Vec<Effect>,
 }
@@ -519,6 +522,7 @@ impl Engine {
             origin_trigger_id: trigger.id.clone(),
             origin_thread_key: thread_key.clone(),
             mandate,
+            approved_spec: None,
             channels,
             subscriptions,
             context_subscriptions: BTreeSet::new(),
