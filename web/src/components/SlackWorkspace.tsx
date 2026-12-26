@@ -8,6 +8,7 @@ import {
   Clock,
   Cpu,
   ExternalLink,
+  FileDiff,
   GitBranch,
   GitPullRequest,
   Hash,
@@ -40,6 +41,7 @@ import type {
   Trigger,
 } from '../types/nexus';
 import { StepTimelineItem } from './StepBadge';
+import { WorktreeReview } from './WorktreeReview';
 
 type ChannelSelection =
   | { kind: 'inbox' }
@@ -131,9 +133,9 @@ export const SlackWorkspace: React.FC<SlackWorkspaceProps> = ({
   const [searchQuery, setSearchQuery] = useState('');
   const [mobileSidebarOpen, setMobileSidebarOpen] = useState(false);
 
-  // Right Thread / Steps Drawer state
+  // Right drawer state
   const [activeThreadKey, setActiveThreadKey] = useState<string | null>(null);
-  const [drawerTab, setDrawerTab] = useState<'thread' | 'steps'>('thread');
+  const [drawerTab, setDrawerTab] = useState<'thread' | 'steps' | 'changes'>('thread');
   const [traceKindFilter, setTraceKindFilter] = useState<string>('all');
 
   // Expanded thinking/text toggles
@@ -1529,7 +1531,9 @@ export const SlackWorkspace: React.FC<SlackWorkspaceProps> = ({
 
       {/* COLUMN 3: SLACK RIGHT THREAD & LIVE STEPS DRAWER */}
       {activeThread && (
-        <aside className="fixed inset-y-0 right-0 z-[51] lg:z-auto w-full sm:w-[440px] lg:static lg:w-[430px] xl:w-[470px] shrink-0 border-l border-slate-800/90 bg-[#0a0d15] flex flex-col shadow-2xl lg:shadow-none">
+        <aside className={`fixed inset-y-0 right-0 z-[51] lg:z-auto w-full sm:w-[440px] lg:static shrink-0 border-l border-slate-800/90 bg-[#0a0d15] flex flex-col shadow-2xl lg:shadow-none ${
+          drawerTab === 'changes' ? 'lg:w-[min(46vw,760px)]' : 'lg:w-[430px] xl:w-[470px]'
+        }`}>
           {/* Drawer Header */}
           <div className="px-4 py-3 border-b border-slate-800/90 flex items-start justify-between gap-3">
             <div className="min-w-0">
@@ -1561,7 +1565,7 @@ export const SlackWorkspace: React.FC<SlackWorkspaceProps> = ({
           </div>
 
           {/* Drawer Sub-tabs */}
-          <div className="px-4 py-2 border-b border-slate-800/80 flex items-center justify-between gap-2 bg-[#0c101a]">
+          <div className="px-4 py-2 border-b border-slate-800/80 flex flex-wrap items-center justify-between gap-2 bg-[#0c101a]">
             <div className="inline-flex rounded-lg bg-[#070a10] p-0.5 border border-slate-800 text-xs">
               <button
                 type="button"
@@ -1588,6 +1592,20 @@ export const SlackWorkspace: React.FC<SlackWorkspaceProps> = ({
                 <Terminal className="w-3.5 h-3.5" />
                 执行步骤
               </button>
+              <button
+                type="button"
+                title="Changes"
+                disabled={!activeThread.ticket}
+                onClick={() => setDrawerTab('changes')}
+                className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-md font-medium transition cursor-pointer disabled:opacity-40 ${
+                  drawerTab === 'changes'
+                    ? 'bg-sky-500/20 text-sky-300 border border-sky-500/30'
+                    : 'text-slate-400 hover:text-slate-200 border border-transparent'
+                }`}
+              >
+                <FileDiff className="w-3.5 h-3.5" />
+                变更
+              </button>
             </div>
 
             {activeThread.ticket && activeThread.isOpen && (
@@ -1602,7 +1620,10 @@ export const SlackWorkspace: React.FC<SlackWorkspaceProps> = ({
           </div>
 
           {/* Drawer Body */}
-          {drawerTab === 'thread' ? (
+          {drawerTab === 'changes' && activeThread.ticket ? (
+            <WorktreeReview key={activeThread.ticket.id} ticket={activeThread.ticket}
+              autoRefresh={autoRefresh} onRefresh={onRefresh} onNotify={onNotify} />
+          ) : drawerTab === 'thread' ? (
             <>
               <div className="flex-1 overflow-y-auto p-4 space-y-3">
                 {activeThreadMessages.map((item) => (

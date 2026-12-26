@@ -26,6 +26,7 @@ export interface Assignment {
   target: ExecutionTarget;
   worktree_dir: string;
   status: 'pending' | 'running' | 'ended';
+  interrupted_by_restart?: boolean;
   started_at: string;
   ended_at?: string | null;
   end_reason?: string | null;

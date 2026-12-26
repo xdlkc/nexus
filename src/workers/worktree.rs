@@ -1,15 +1,26 @@
 //! Multi-repo `git worktree` lifecycle manager for isolated Worker assignments.
 
+pub mod review;
+
 use std::path::Path;
 use tokio::process::Command;
 
-async fn git_text(dir: &Path, args: &[&str]) -> Option<String> {
-    let result = Command::new("git")
+// A daemon started from a Git hook can inherit repository overrides. Inspect
+// the directory we are validating, including its own worktree-specific index.
+fn inspect_git(dir: &Path) -> Command {
+    let mut command = Command::new("git");
+    command
         .current_dir(dir)
-        .args(args)
-        .output()
-        .await
-        .ok()?;
+        .kill_on_drop(true)
+        .env_remove("GIT_DIR")
+        .env_remove("GIT_COMMON_DIR")
+        .env_remove("GIT_WORK_TREE")
+        .env_remove("GIT_INDEX_FILE");
+    command
+}
+
+async fn git_text(dir: &Path, args: &[&str]) -> Option<String> {
+    let result = inspect_git(dir).args(args).output().await.ok()?;
     result
         .status
         .success()

@@ -435,6 +435,42 @@ pub struct Assignment {
 
 use std::string;
 
+/// A live view of an assignment's tracked changes, plus untracked names only.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DiffSnapshot {
+    pub assignment_id: String,
+    pub base_oid: String,
+    pub head_oid: String,
+    pub revision: String,
+    pub files: Vec<DiffFile>,
+    pub truncated: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DiffFile {
+    pub path: String,
+    pub untracked: bool,
+    pub binary: bool,
+    pub additions: usize,
+    pub deletions: usize,
+    pub hunks: Vec<DiffHunk>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DiffHunk {
+    pub header: String,
+    pub lines: Vec<DiffLine>,
+}
+
+/// A missing side denotes an addition or deletion. Both are absent for Git's
+/// end-of-file marker, which does not consume a line number.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DiffLine {
+    pub old_line: Option<usize>,
+    pub new_line: Option<usize>,
+    pub text: String,
+}
+
 /// Context input delivered to a Ticket.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TicketInput {
