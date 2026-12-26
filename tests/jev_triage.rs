@@ -1,17 +1,26 @@
 use nexus::adapters::feishu::{IMPLICIT_TASK_ELIGIBLE, MENTIONS_OTHERS};
+use nexus::config::NexusConfig;
+use nexus::core::engine::{Engine, EngineState};
 use nexus::core::gate::{
     SourceAdmissionPolicy, evaluate_gate_strength, parse_inline_target_directive,
 };
 use nexus::core::model::{
-    AcceptMode, AdmissionStrength, ExecutionTarget, HarnessKind, PartialExecutionTarget,
-    ProactiveRule, RouteAction, SourceKindId, ThinkEffort, Trigger,
+    AcceptMode, AdmissionStrength, AssignmentStatus, DecisionOutcome, ExecutionTarget, HarnessKind,
+    PartialExecutionTarget, ProactiveRule, RouteAction, SourceKindId, TaskKind, ThinkEffort,
+    Trigger,
 };
+use nexus::infra::store::SqliteStore;
 use nexus::router::jev::{
     ClassifierAnswer, ClassifierContext, ClassifierResult, JevClassifier, JevTriageInput,
     JevTriageOutcome, build_jev_triage_context, run_jev_triage,
 };
 use nexus::router::jev_http::HeuristicJevClassifier;
+use nexus::router::llm::{LlmClient, LlmCompletionRequest, LlmCompletionResponse, LlmToolCall};
+use nexus::runtime::{NexusRuntime, RuntimeTickSummary};
+use nexus::workers::dispatcher::{LaunchPriority, WorkerSlots};
 use std::collections::{BTreeMap, HashSet};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
 
 struct MockJev {
     result: ClassifierResult,
@@ -423,12 +432,7 @@ async fn records_would_accept_without_dispatching_in_observe_mode() {
 
 #[tokio::test]
 async fn escalates_ambiguous_batch_to_tier2_llm_with_chain_of_recall() {
-    use nexus::core::engine::Engine;
-    use nexus::router::llm::{
-        LlmClient, LlmCompletionRequest, LlmCompletionResponse, LlmToolCall,
-    };
     use nexus::router::orchestrator::{EvalSummary, RouterLlmConfig, evaluate_thread_batch};
-    use std::sync::Mutex;
 
     struct MockLlm {
         step: Mutex<usize>,
@@ -534,4 +538,154 @@ async fn escalates_ambiguous_batch_to_tier2_llm_with_chain_of_recall() {
         engine.state.tickets["tkt-2"].current_target().think_effort,
         ThinkEffort::High
     );
+}
+
+struct MutatingJev<F> {
+    engine: Arc<Mutex<Engine>>,
+    on_first_call: F,
+    calls: AtomicUsize,
+}
+
+impl<F: Fn(&mut Engine) + Send + Sync> JevClassifier for MutatingJev<F> {
+    async fn classify(&self, context: &ClassifierContext) -> anyhow::Result<ClassifierResult> {
+        let mut live = self
+            .engine
+            .try_lock()
+            .expect("routing must release the engine");
+        assert_eq!(
+            context.questions.contains_key("target_ticket"),
+            live.state.tickets.values().any(|ticket| ticket.is_open())
+        );
+        if self.calls.fetch_add(1, Ordering::Relaxed) == 0 {
+            let seq = live.state.next_seq;
+            (self.on_first_call)(&mut live);
+            assert_eq!(live.state.next_seq, seq);
+        }
+        Ok(ClassifierResult {
+            model: "test".to_owned(),
+            answers: BTreeMap::from([
+                (
+                    "rule_silent_bugfix".to_owned(),
+                    ClassifierAnswer::Bool { probability: 0.95 },
+                ),
+                (
+                    "route_action".to_owned(),
+                    ClassifierAnswer::Choice {
+                        choice: "new_ticket".to_owned(),
+                        probabilities: BTreeMap::new(),
+                        confidence: 0.95,
+                    },
+                ),
+            ]),
+        })
+    }
+}
+
+struct UnusedLlm;
+
+impl LlmClient for UnusedLlm {
+    async fn complete(&self, _: &LlmCompletionRequest) -> anyhow::Result<LlmCompletionResponse> {
+        panic!("Jev should decide the batch without an LLM or worker")
+    }
+}
+
+async fn eval_with_concurrent_change(
+    mut engine: Engine,
+    on_first_call: impl Fn(&mut Engine) + Send + Sync,
+) -> EngineState {
+    let trigger = make_trigger("The parser panics on an empty config", false);
+    let decisions_before = engine.state.decisions.len();
+    engine.receive_trigger(trigger.clone(), AdmissionStrength::Inferred);
+    let mut cfg = NexusConfig::default_with_state_dir(std::env::temp_dir());
+    cfg.proactive_rules = sample_rules();
+    cfg.accept_mode = engine.state.accept_mode.unwrap();
+    let engine = Arc::new(Mutex::new(engine));
+    let mut runtime = NexusRuntime {
+        engine: Arc::clone(&engine),
+        store: Arc::new(SqliteStore::open_in_memory().unwrap()),
+        config: Arc::new(Mutex::new(cfg)),
+        slots: WorkerSlots::new(1),
+        jev: MutatingJev {
+            engine,
+            on_first_call,
+            calls: AtomicUsize::new(0),
+        },
+        llm: UnusedLlm,
+    };
+    // Leave a stale launch visible in the queue instead of running a worker on regression.
+    assert!(runtime.slots.try_acquire("busy", LaunchPriority::General));
+    let mut summary = RuntimeTickSummary::default();
+    runtime
+        .drain_effects(&mut summary, &trigger.at)
+        .await
+        .unwrap();
+
+    assert_eq!(runtime.jev.calls.load(Ordering::Relaxed), 2);
+    assert_eq!(summary.evaluated_batches, 1);
+    assert_eq!(summary.launched_assignments, 0);
+    let saved = runtime.store.load_engine_state().unwrap().unwrap();
+    assert_eq!(saved, runtime.engine.lock().unwrap().state);
+    assert!(saved.effects.is_empty());
+    assert_eq!(saved.decisions.len(), decisions_before + 1);
+    let thread = &saved.threads[&trigger.thread_key];
+    assert!(thread.queued_trigger_ids.is_empty());
+    assert_eq!(thread.decision_ids.len(), 1);
+    let decision = &saved.decisions[&thread.decision_ids[0]];
+    assert_eq!(decision.trigger_ids, [trigger.id]);
+    assert_eq!(decision.outcome, DecisionOutcome::Ignore);
+    assert_eq!(decision.would_accept_rule_ids, ["silent_bugfix"]);
+    saved
+}
+
+#[tokio::test]
+async fn eval_preserves_concurrent_stop() {
+    let mut engine = Engine::new("/tmp/nexus-wt");
+    let origin = Trigger {
+        id: "origin".to_owned(),
+        external_id: "msg-origin".to_owned(),
+        thread_key: "feishu:topic:origin".to_owned(),
+        ..make_trigger("@nexus fix the login flow", true)
+    };
+    engine.receive_trigger(origin.clone(), AdmissionStrength::Explicit);
+    let ticket_id = engine
+        .accept_ticket(
+            &origin.id,
+            "Fix login",
+            None,
+            AdmissionStrength::Explicit,
+            vec![],
+            TaskKind::QuickCode.default_target(),
+            None,
+            &origin.at,
+        )
+        .unwrap();
+    engine.state.effects.clear();
+    let saved = eval_with_concurrent_change(engine, |live| {
+        live.stop_ticket(&ticket_id, "Operator stop", &origin.at)
+            .unwrap();
+    })
+    .await;
+
+    assert_eq!(saved.tickets.len(), 1);
+    let ticket = &saved.tickets[&ticket_id];
+    let end = ticket.ended.as_ref().unwrap();
+    assert!(end.by_person_stop);
+    assert_eq!(end.reason, "Operator stop");
+    assert_eq!(
+        ticket.latest_assignment().unwrap().status,
+        AssignmentStatus::Ended
+    );
+}
+
+#[tokio::test]
+async fn eval_rechecks_changed_accept_mode() {
+    let mut engine = Engine::new("/tmp/nexus-wt");
+    engine.state.accept_mode = Some(AcceptMode::Auto);
+    let saved = eval_with_concurrent_change(engine, |live| {
+        live.state.accept_mode = Some(AcceptMode::Observe);
+    })
+    .await;
+
+    assert_eq!(saved.accept_mode, Some(AcceptMode::Observe));
+    assert!(saved.tickets.is_empty());
 }

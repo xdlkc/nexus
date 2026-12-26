@@ -27,7 +27,7 @@ pub enum IntakeDisposition {
 }
 
 /// Complete serializable state of the Engine (persisted in SQLite or memory).
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct EngineState {
     pub policy_version: String,
     pub accept_mode: Option<AcceptMode>,
