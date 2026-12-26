@@ -9,6 +9,7 @@ use crate::core::model::{
 };
 use crate::router::jev_http::HttpJevConfig;
 use crate::router::orchestrator::RouterLlmConfig;
+pub use crate::sop::approval::ReleaseRiskPolicy;
 use crate::workers::preflight::WorkspaceProfile;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashSet};
@@ -90,6 +91,9 @@ pub struct NexusConfig {
     /// Full owner/name keys only. Unconfigured repositories skip launch checks.
     #[serde(default)]
     pub workspace_profiles: BTreeMap<String, WorkspaceProfile>,
+    /// File-only rules for Nexus-managed release writes, keyed by GitHub owner/name.
+    #[serde(default)]
+    pub release_risk_policies: BTreeMap<String, ReleaseRiskPolicy>,
     pub allowed_actors: HashSet<String>,
     pub allowed_bots: HashSet<String>,
     pub proactive_rules: Vec<ProactiveRule>,
@@ -121,6 +125,7 @@ impl NexusConfig {
             default_repo: Some("xdlkc/nexus".to_owned()),
             repositories: BTreeMap::new(),
             workspace_profiles: BTreeMap::new(),
+            release_risk_policies: BTreeMap::new(),
             allowed_actors: HashSet::new(),
             allowed_bots: HashSet::from(["ci-bot".to_owned(), "github-actions[bot]".to_owned()]),
             proactive_rules: vec![ProactiveRule {
@@ -145,6 +150,26 @@ impl NexusConfig {
     pub(crate) fn validate_workspace_profiles(&self) -> anyhow::Result<()> {
         for repo in self.workspace_profiles.keys() {
             crate::sop::Github::new("gh".into(), repo.clone())?;
+        }
+        Ok(())
+    }
+
+    pub fn release_risk_policy(&self, repo: &str) -> Option<&ReleaseRiskPolicy> {
+        self.release_risk_policies
+            .iter()
+            .find(|(name, _)| name.eq_ignore_ascii_case(repo))
+            .map(|(_, policy)| policy)
+    }
+
+    fn validate_release_policies(&self) -> anyhow::Result<()> {
+        let mut seen = HashSet::new();
+        for (repo, policy) in &self.release_risk_policies {
+            crate::sop::Github::new("gh".into(), repo.clone())?;
+            anyhow::ensure!(
+                seen.insert(repo.to_ascii_lowercase()),
+                "duplicate release policy for {repo}"
+            );
+            policy.validate()?;
         }
         Ok(())
     }
@@ -176,6 +201,7 @@ impl NexusConfig {
             let raw = std::fs::read_to_string(&path)?;
             let cfg: Self = serde_json::from_str(&raw)?;
             cfg.validate_workspace_profiles()?;
+            cfg.validate_release_policies()?;
             Ok(cfg)
         } else {
             Ok(Self::default_with_state_dir(state_dir.to_path_buf()))

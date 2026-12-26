@@ -2,6 +2,10 @@
 
 use crate::core::model::{ChannelAddress, OutboxMessage, SourceKindId, Trigger};
 
+/// The adapter received literal human text, without rich-text extraction,
+/// mention removal or inline directives. Only meaningful inside a trusted poll.
+pub(crate) const LITERAL_USER_TEXT: &str = "literal_user_text";
+
 /// Output returned by a single `SourceAdapter::poll` cycle.
 #[derive(Debug, Clone, Default)]
 pub struct SourcePollOutput {

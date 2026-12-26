@@ -12,7 +12,7 @@ use crate::core::engine::Engine;
 use crate::core::gate::evaluate_gate_strength;
 use crate::core::model::{
     AcceptMode, AdmissionStrength, Assignment, AssignmentStatus, ChannelAddress, EffectKind,
-    HarnessKind, ReportStatus, Ticket,
+    HarnessKind, ReportStatus, SourceKindId, Ticket,
 };
 use crate::infra::effects::{
     mark_outbox_sent, pop_next_effect_at, record_effect_failure, retry_github_issue_eval,
@@ -164,7 +164,14 @@ where
             )
         };
 
-        let mut checkpoint = |source_id: &str, poll: SourcePollOutput| -> anyhow::Result<()> {
+        let mut checkpoint = |kind, source_id, poll: SourcePollOutput| -> anyhow::Result<()> {
+            let approval_config = {
+                let cfg = self.config.lock().unwrap();
+                (!poll.triggers.is_empty()
+                    && matches!(kind, SourceKindId::Feishu | SourceKindId::Dingtalk)
+                    && !cfg.release_risk_policies.is_empty())
+                .then(|| cfg.clone())
+            };
             // Other writers can change the engine during adapter I/O. Stage from the latest
             // state and keep the lock through commit so none of their changes are lost.
             let mut live = self.engine.lock().unwrap();
@@ -174,6 +181,21 @@ where
             let closed_threads = poll.closed_threads.len();
 
             for mut trig in poll.triggers {
+                // Only this checkpoint knows the actual polling adapter. Never
+                // authorize a Trigger submitted through the general intake API.
+                if let Some(cfg) = &approval_config
+                    && crate::sop::approval::intercept_poll(
+                        &mut staged,
+                        cfg,
+                        kind,
+                        source_id,
+                        &trig,
+                        chrono::Utc::now(),
+                    )
+                {
+                    continue;
+                }
+                trig.meta.remove(crate::adapters::traits::LITERAL_USER_TEXT);
                 let is_subscribed_thread = staged
                     .state
                     .threads
@@ -224,7 +246,7 @@ where
                 .store
                 .get_cursor(feishu.source_id(), "latest_create_time_ms")?;
             if let Ok(poll) = feishu.poll(cursor.as_deref()).await {
-                checkpoint(feishu.source_id(), poll)?;
+                checkpoint(feishu.source_kind(), feishu.source_id(), poll)?;
             }
         }
 
@@ -233,14 +255,14 @@ where
                 .store
                 .get_cursor(dingtalk.source_id(), "latest_create_time")?;
             if let Ok(poll) = dingtalk.poll(cursor.as_deref()).await {
-                checkpoint(dingtalk.source_id(), poll)?;
+                checkpoint(dingtalk.source_kind(), dingtalk.source_id(), poll)?;
             }
         }
 
         if !github.config.repos.is_empty() || !github.config.followed_pr_threads.is_empty() {
             let cursor = self.store.get_cursor(github.source_id(), "since_iso")?;
             if let Ok(poll) = github.poll(cursor.as_deref()).await {
-                checkpoint(github.source_id(), poll)?;
+                checkpoint(github.source_kind(), github.source_id(), poll)?;
             }
         }
 

@@ -3,6 +3,7 @@ use clap::ValueEnum;
 use serde::{Deserialize, Serialize};
 use std::future::Future;
 
+pub mod approval;
 mod github;
 pub use github::{Github, GithubExecutor, Input, evidence, verify_checksums};
 

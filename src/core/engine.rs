@@ -44,6 +44,8 @@ pub struct EngineState {
     pub decisions: BTreeMap<String, Decision>,
     #[serde(default)]
     pub signals: BTreeMap<String, Signal>,
+    #[serde(default)]
+    pub approvals: BTreeMap<String, crate::sop::approval::ApprovalRequest>,
     pub outbox: BTreeMap<String, OutboxMessage>,
     pub effects: Vec<Effect>,
 }

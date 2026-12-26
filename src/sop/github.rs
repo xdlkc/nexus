@@ -1,5 +1,8 @@
 pub mod evidence;
 
+use super::approval::{
+    ApprovalCheck, ApprovalRequest, ApprovalStatus, PathEvidence, ReleaseRiskPolicy,
+};
 use super::{Execution, Executor, Node, RepositoryFeatures};
 use anyhow::{Context, Result, bail, ensure};
 use evidence::{CheckOutcome, classify_checks};
@@ -82,6 +85,44 @@ impl Github {
             "pr", "view", &number, "--repo", &self.repo, "--json", fields,
         ];
         decode(&self.raw(&args, false).await?)
+    }
+
+    async fn release_paths(&self, number: u64) -> Result<PathEvidence> {
+        // The REST files endpoint includes previous_filename for renames.
+        // Bound the read to one page and escalate if it cannot cover the PR.
+        let pr: Value = self.pr_view(number, "url,changedFiles").await?;
+        ensure!(
+            pr["url"]
+                .as_str()
+                .is_some_and(|url| url.eq_ignore_ascii_case(&self.pr_url(number))),
+            "unexpected PR for release evidence"
+        );
+        let files: Vec<Value> = self
+            .get(&format!("pulls/{number}/files"), &["-f", "per_page=100"])
+            .await?;
+        let mut incomplete = pr["changedFiles"].as_u64() != Some(files.len() as u64);
+        let mut paths = BTreeSet::new();
+        for file in &files {
+            let name = file["filename"].as_str().unwrap_or_default();
+            incomplete |=
+                name.split('/').any(|part| matches!(part, "" | "." | "..")) || !paths.insert(name);
+            incomplete |= match file["status"].as_str() {
+                Some("added" | "removed" | "modified" | "changed") => false,
+                Some("renamed" | "copied") => {
+                    file["previous_filename"].as_str().is_none_or(str::is_empty)
+                }
+                _ => true,
+            };
+        }
+        paths.extend(
+            files
+                .iter()
+                .filter_map(|file| file["previous_filename"].as_str()),
+        );
+        Ok(PathEvidence {
+            paths: paths.into_iter().map(str::to_owned).collect(),
+            incomplete,
+        })
     }
 
     async fn call(&self, args: &[&str], download: bool) -> Result<Output> {
@@ -235,11 +276,11 @@ fn error_message(output: &Output) -> String {
         .collect()
 }
 
-fn valid_sha(sha: &str) -> bool {
+pub(super) fn valid_sha(sha: &str) -> bool {
     sha.len() == 40 && sha.bytes().all(|byte| byte.is_ascii_hexdigit())
 }
 
-fn valid_tag(tag: &str) -> bool {
+pub(super) fn valid_tag(tag: &str) -> bool {
     if tag.len() > 48 {
         return false;
     }
@@ -361,6 +402,7 @@ pub struct GithubExecutor {
     daemon: String,
     audit_dir: PathBuf,
     release_commit: Option<String>,
+    release_policy: Option<ReleaseRiskPolicy>,
 }
 
 impl GithubExecutor {
@@ -371,7 +413,13 @@ impl GithubExecutor {
             daemon,
             audit_dir,
             release_commit: None,
+            release_policy: None,
         }
+    }
+
+    pub fn with_release_policy(mut self, policy: ReleaseRiskPolicy) -> Self {
+        self.release_policy = Some(policy);
+        self
     }
 
     fn issue_number(&self) -> Result<u64> {
@@ -464,22 +512,33 @@ impl GithubExecutor {
         }
     }
 
-    async fn ticket(&self, start: bool) -> Result<Value> {
-        let issue_number = self.issue_number()?;
-        let base = reqwest::Url::parse(&self.daemon).context("invalid Nexus daemon address")?;
+    fn sop_post(&self, path: &str) -> Result<reqwest::RequestBuilder> {
+        let mut base = reqwest::Url::parse(&self.daemon).context("invalid Nexus daemon address")?;
         ensure!(
-            base.host_str()
-                .is_some_and(|host| matches!(host, "127.0.0.1" | "localhost" | "[::1]")),
-            "SOP issue dispatch requires a loopback daemon"
+            base.scheme() == "http"
+                && base.username().is_empty()
+                && base.password().is_none()
+                && base.path() == "/"
+                && base.query().is_none()
+                && base.fragment().is_none()
+                && base
+                    .host_str()
+                    .is_some_and(|host| matches!(host, "127.0.0.1" | "localhost" | "[::1]")),
+            "SOP dispatch requires a loopback daemon"
         );
-        let result: Value = reqwest::Client::builder()
+        base.set_path(path);
+        Ok(reqwest::Client::builder()
+            .no_proxy()
             .timeout(Duration::from_secs(15))
             .redirect(reqwest::redirect::Policy::none())
             .build()?
-            .post(format!(
-                "{}/api/sop/issues",
-                self.daemon.trim_end_matches('/')
-            ))
+            .post(base))
+    }
+
+    async fn ticket(&self, start: bool) -> Result<Value> {
+        let issue_number = self.issue_number()?;
+        let result: Value = self
+            .sop_post("/api/sop/issues")?
             .json(&json!({ "repo": self.github.repo, "number": issue_number, "start": start }))
             .send()
             .await
@@ -564,6 +623,17 @@ impl GithubExecutor {
             .await?;
         let head = head.object.sha;
         let tagged = self.github.tag_commit(&tag).await?;
+        if tagged.is_none() && !require_tag {
+            // A redirected repository name must not bypass its canonical policy.
+            ensure!(
+                pr.url
+                    .eq_ignore_ascii_case(&self.github.pr_url(self.pr_number()?))
+                    && repo["full_name"]
+                        .as_str()
+                        .is_none_or(|name| name.eq_ignore_ascii_case(&self.github.repo)),
+                "use the canonical repository and PR for tag creation"
+            );
+        }
         ensure!(
             !require_tag || tagged.is_some(),
             "missing tag {tag}; run push-tag explicitly first"
@@ -628,11 +698,87 @@ impl GithubExecutor {
         Ok(())
     }
 
+    async fn tag_approval(&self, tag: &str, commit: &str) -> Result<Option<ApprovalRequest>> {
+        let Some(policy) = &self.release_policy else {
+            return Ok(None);
+        };
+        policy.validate()?;
+        let pr = self.pr_number()?;
+        let evidence = if policy.protected_path_prefixes.is_empty() {
+            None
+        } else {
+            // Lookup failures are incomplete evidence, never a clean result.
+            self.github.release_paths(pr).await.ok()
+        };
+        let reasons = policy.risk_reasons(evidence.as_ref());
+        if reasons.is_empty() {
+            return Ok(None);
+        }
+        let check = ApprovalCheck {
+            repo: self.github.repo.clone(),
+            pr,
+            tag: tag.to_owned(),
+            commit_oid: commit.to_owned(),
+            evidence,
+        };
+        #[derive(Deserialize)]
+        struct Reply {
+            ok: bool,
+            approval: ApprovalRequest,
+        }
+        let response = self
+            .sop_post("/api/sop/approvals")?
+            .json(&check)
+            .send()
+            .await
+            .context("could not reach the Nexus approval service")?;
+        ensure!(
+            response.status() == reqwest::StatusCode::OK,
+            "Nexus approval check failed ({})",
+            response.status()
+        );
+        let reply: Reply = response
+            .json()
+            .await
+            .context("invalid Nexus approval response")?;
+        let request = reply.approval;
+        ensure!(
+            reply.ok && check.matches(&request) && request.risk_reasons == reasons,
+            "approval does not match this release"
+        );
+        if request.status == ApprovalStatus::Consumed {
+            ensure!(
+                request.expires_at > chrono::Utc::now()
+                    && request.consumed_at.is_some()
+                    && request.decided_at.is_some()
+                    && request.decided_at <= request.consumed_at
+                    && request
+                        .decided_by
+                        .as_ref()
+                        .is_some_and(|actor| policy.authorized_reviewers.contains(actor)),
+                "expired or unauthorized release approval"
+            );
+        }
+        Ok(Some(request))
+    }
+
     async fn push_tag(&mut self) -> Result<Execution> {
         let (commit, exists) = self.release_context(false).await?;
         self.check_version(&commit).await?;
         let tag = self.tag()?;
+        let mut audit = String::new();
         if !exists {
+            if let Some(request) = self.tag_approval(tag, &commit).await? {
+                if request.status != ApprovalStatus::Consumed {
+                    return Ok(Execution::Waiting(format!(
+                        "push-tag {tag} at {commit} requires approval {} ({:?}): {}",
+                        request.id,
+                        request.status,
+                        request.risk_reasons.join(", ")
+                    )));
+                }
+                audit = format!(" (approval {})", request.id);
+            }
             self.github
                 .raw(
                     &[
@@ -655,7 +801,9 @@ impl GithubExecutor {
                 "new tag could not be verified"
             );
         }
-        Ok(Execution::Completed(format!("{tag} points to {commit}")))
+        Ok(Execution::Completed(format!(
+            "{tag} points to {commit}{audit}"
+        )))
     }
 
     async fn draft_after_ci(&mut self) -> Result<Option<Release>> {

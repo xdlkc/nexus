@@ -1,5 +1,6 @@
 //! Local `axum` Management Console & Worker-Callback HTTP API (`127.0.0.1:3082`).
 
+mod approvals;
 mod changes;
 mod dependencies;
 mod lessons;
@@ -169,6 +170,9 @@ pub fn build_http_router(state: SharedAppState) -> Router {
         )
         .route("/api/triggers", post(handle_post_trigger))
         .route("/api/sop/issues", post(handle_sop_issue))
+        .route("/api/sop/approvals", post(approvals::check))
+        .route("/api/approvals", get(approvals::list))
+        .route("/api/approvals/{id}/decide", post(approvals::decide))
         .route("/api/chat/simulate", post(handle_simulate_chat))
         .route("/api/jev/test", post(handle_test_jev))
         .route("/api/signals", get(signals::list))

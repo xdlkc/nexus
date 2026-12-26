@@ -795,6 +795,7 @@ dependencies = [
  "chrono",
  "clap",
  "futures-util",
+ "getrandom 0.4.3",
  "libc",
  "reqwest",
  "rusqlite",
