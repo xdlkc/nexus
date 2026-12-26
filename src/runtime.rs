@@ -256,14 +256,10 @@ where
                         let cfg = self.config.lock().unwrap();
                         (cfg.proactive_rules.clone(), cfg.router_llm.clone())
                     };
-                    let (mut local_eng, queued_at_start, seq_at_start) = {
-                        let eng = self.engine.lock().unwrap();
-                        (
-                            Engine::from_state(eng.state.clone()),
-                            eng.state.threads.get(thread_key).map(|thread| thread.queued_trigger_ids.clone()),
-                            eng.state.next_seq,
-                        )
-                    };
+                    // Routing replaces the whole state. Even changes that allocate no IDs,
+                    // such as a ticket stop or mode change, invalidate its result.
+                    let snapshot = self.engine.lock().unwrap().state.clone();
+                    let mut local_eng = Engine::from_state(snapshot.clone());
                     let res = evaluate_thread_batch(
                         &mut local_eng,
                         &self.jev,
@@ -275,11 +271,14 @@ where
                     )
                     .await;
                     let mut eng = self.engine.lock().unwrap();
-                    let queued_now = eng.state.threads.get(thread_key).map(|thread| &thread.queued_trigger_ids);
-                    if queued_now != queued_at_start.as_ref() || eng.state.next_seq != seq_at_start {
-                        if queued_now.is_some_and(|queued| !queued.is_empty())
-                            && !eng.state.effects.iter().any(|existing| existing.key == eff.key)
-                        {
+                    if eng.state != snapshot {
+                        let pending = eng
+                            .state
+                            .threads
+                            .get(thread_key)
+                            .is_some_and(|thread| !thread.queued_trigger_ids.is_empty());
+                        let scheduled = eng.state.effects.iter().any(|e| e.key == eff.key);
+                        if pending && !scheduled {
                             eng.state.effects.push(eff);
                             self.store.save_engine_state(&eng.state, now)?;
                         }
