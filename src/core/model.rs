@@ -383,6 +383,44 @@ pub enum ReportStatus {
     Dropped,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ReviewVerdict {
+    Approve,
+    Flag,
+    Block,
+}
+
+/// A general concern or a suggested anchor for a human's inline rework request.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(untagged, deny_unknown_fields)]
+pub enum ReviewFinding {
+    General(String),
+    Addition {
+        path: String,
+        new_line: usize,
+        comment: String,
+    },
+}
+
+/// Identity, commit and time are supplied by Nexus, never by the model.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReviewRecord {
+    pub assignment_id: String,
+    pub pr_url: String,
+    pub head_oid: String,
+    pub base_oid: String,
+    pub provider: String,
+    pub model: String,
+    pub think_effort: ThinkEffort,
+    pub verdict: ReviewVerdict,
+    pub rationale: String,
+    pub findings: Vec<ReviewFinding>,
+    /// A fail-closed flag raised by Nexus when the reviewer could not decide.
+    pub incomplete: bool,
+    pub at: String,
+}
+
 /// Immutable authorization record granted when a Trigger is accepted.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Mandate {
@@ -541,6 +579,8 @@ pub struct Ticket {
     pub follows: Vec<FollowedThread>,
     pub inputs: Vec<TicketInput>,
     pub assignments: Vec<Assignment>,
+    #[serde(default)]
+    pub reviews: Vec<ReviewRecord>,
     pub delivery_error: Option<String>,
     pub created_at: String,
     pub ended: Option<TicketEnd>,

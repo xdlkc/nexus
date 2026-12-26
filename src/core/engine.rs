@@ -535,6 +535,7 @@ impl Engine {
             follows: Vec::new(),
             inputs: vec![initial_input],
             assignments: vec![assignment],
+            reviews: Vec::new(),
             delivery_error: None,
             created_at: now.to_owned(),
             ended: None,

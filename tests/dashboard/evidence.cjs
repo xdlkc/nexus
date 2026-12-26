@@ -22,7 +22,10 @@ before(async () => {
     },
   });
   const load = compileFunction(outputText, ['exports', 'require'], { filename });
-  load(component, name => name === '../api/evidence' ? api : web(name));
+  load(component, name => {
+    if (name === './ReviewVerdict') return { ReviewVerdict: () => null };
+    return name === '../api/evidence' ? api : web(name);
+  });
 });
 
 const head = 'a'.repeat(40);

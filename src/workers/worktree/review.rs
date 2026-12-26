@@ -21,6 +21,44 @@ pub struct ReviewTarget {
 }
 
 impl ReviewTarget {
+    /// Compare immutable PR objects. The live preview below also includes
+    /// unstaged edits and may use a different base from the verified PR.
+    pub(crate) async fn committed_patch(
+        &self,
+        base_oid: &str,
+        head_oid: &str,
+    ) -> Result<String, &'static str> {
+        tokio::time::timeout(Duration::from_secs(15), async {
+            if self.head_oid().await? != head_oid {
+                return Err("The local branch no longer matches the verified PR");
+            }
+            let (patch, truncated) = preview(
+                &self.dir,
+                &[
+                    "--no-replace-objects",
+                    "diff",
+                    "--no-ext-diff",
+                    "--no-textconv",
+                    "--no-color",
+                    "--no-renames",
+                    "--no-relative",
+                    "--submodule=short",
+                    "--unified=3",
+                    &format!("{base_oid}...{head_oid}"),
+                    "--",
+                ],
+                None,
+            )
+            .await?;
+            if truncated {
+                return Err("The PR diff exceeds the independent review limit");
+            }
+            Ok(patch)
+        })
+        .await
+        .map_err(|_| "Git review timed out")?
+    }
+
     pub async fn snapshot(&self) -> Result<DiffSnapshot, &'static str> {
         tokio::time::timeout(Duration::from_secs(15), self.read())
             .await
@@ -127,7 +165,7 @@ pub(super) async fn tracked_changes(
     Ok((parse_diff(&diff, truncated)?, truncated))
 }
 
-// Hash the entire stream, including full binary blob IDs and any omitted tail.
+// For inline review, hash the entire stream, including blob IDs and any omitted tail.
 // Bound both the patch and the separate list of untracked names.
 async fn preview(
     dir: &Path,

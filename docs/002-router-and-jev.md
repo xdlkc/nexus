@@ -81,3 +81,24 @@
 | `decision/<id>` | 路由裁决原因码、`Jev` 判别概率快照及关联的 `trigger/<id>` 与 `ticket/<id>` |
 
 Worker 会话在调用 `orchestrator_read` 时受到严格的权限边界限制：仅允许读取归属自身 `Ticket` 及其关联 `Thread` 的资源，防止不同工单之间的无关上下文串扰。
+
+## 3. GitHub Issue 交付前的独立审阅
+
+默认关闭。在 `<state_dir>/config.json` 顶层添加 `reviewer` 并重启守护进程即可启用。请选择获准接收仓库代码的提供方和模型。
+
+```json
+{
+  "reviewer": {
+    "provider": "anthropic",
+    "model": "claude-sonnet-4-6",
+    "think_effort": "medium",
+    "timeout_seconds": 60
+  }
+}
+```
+
+只有已核实 PR 且即将交付 `Ready` 的 GitHub Issue 工单会触发审阅。Nexus 单独调用一次模型，发送原始任务、人工跟进、已批准的规格、PR 提交差异和最新 GitHub 证据。审阅模型没有工具或合并权限。只读结果跳过审阅。
+
+- `approve` 允许交付。Nexus 会再次核对派工、报告和 PR 提交。
+- `flag` 进入 `Waiting`，请求人工决定。模型超时、输出无效、无法核实证据或审阅数据超过 128 KiB 时也会暂停交付。
+- `block` 进入 `Blocked`，列出修改意见。在「变更 → 交付证据 → 独立审阅」中点击「填入修改意见」，核对新增行并编辑后手动发回。新派工会保留历史结论并标记过期。

@@ -4,6 +4,8 @@ import {
   getEvidence, isEvidenceStale, refreshEvidence,
   type CheckOutcome, type EvidenceCheck, type EvidenceResponse, type RiskKind,
 } from '../api/evidence';
+import type { ReviewFinding } from '../api/review';
+import { ReviewVerdict } from './ReviewVerdict';
 
 type DisplayOutcome = CheckOutcome | 'skipped' | 'neutral';
 const checkLabels: Record<DisplayOutcome, string> = {
@@ -32,9 +34,12 @@ interface EvidenceProps {
   assignmentId: string;
   diffHead?: string;
   refreshDiff: () => Promise<void>;
+  onUseFinding?: (finding: ReviewFinding) => void;
 }
 
-export const EvidenceCard = memo(function EvidenceCard({ ticketId, assignmentId, diffHead, refreshDiff }: EvidenceProps) {
+export const EvidenceCard = memo(function EvidenceCard({
+  ticketId, assignmentId, diffHead, refreshDiff, onUseFinding,
+}: EvidenceProps) {
   const [data, setData] = useState<EvidenceResponse | null>(null);
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(true);
@@ -49,7 +54,8 @@ export const EvidenceCard = memo(function EvidenceCard({ ticketId, assignmentId,
     try {
       const result = await (refresh ? refreshEvidence : getEvidence)(ticketId, controller.signal);
       if (controller.signal.aborted) return;
-      if (result.bundle && result.bundle.assignment_id !== assignmentId) {
+      if ((result.assignment_id && result.assignment_id !== assignmentId) ||
+          (result.bundle && result.bundle.assignment_id !== assignmentId)) {
         setData(null);
         throw new Error('执行任务已切换，请更新工单。');
       }
@@ -91,6 +97,8 @@ export const EvidenceCard = memo(function EvidenceCard({ ticketId, assignmentId,
       </p>}
       {data?.bundle ? <EvidenceDetails data={data} diffHead={diffHead} /> :
         !error && !busy && <p className="text-slate-400">尚未采集此任务的 PR 检查和变更范围。</p>}
+      {data && <ReviewVerdict data={data} assignmentId={assignmentId} diffHead={diffHead}
+        onUseFinding={error || busy ? undefined : onUseFinding} />}
     </section>
   );
 });

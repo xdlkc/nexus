@@ -1,3 +1,5 @@
+import type { ReviewRecord } from './review';
+
 export type CheckOutcome = 'success' | 'failed' | 'pending' | 'missing';
 export type RiskKind = 'migration' | 'authentication' | 'ci_workflow' | 'test_infrastructure';
 
@@ -22,6 +24,8 @@ export interface EvidenceBundle {
 }
 
 export interface EvidenceResponse {
+  assignment_id: string;
+  reviews: ReviewRecord[];
   bundle: EvidenceBundle | null;
   local_head_oid: string | null;
   stale: boolean;

@@ -5,6 +5,7 @@ use super::{
     ApiError, AxumPath, Engine, Json, ReviewTarget, SharedAppState, State, StatusCode, conflict,
     error, header, target, ticket,
 };
+use crate::core::model::ReviewRecord;
 use crate::sop::{
     Github,
     evidence::{EvidenceBundle, EvidenceError},
@@ -71,13 +72,19 @@ impl EvidenceTarget {
     }
 }
 
-fn response(bundle: Option<EvidenceBundle>, head: Option<String>) -> impl IntoResponse {
+fn response(
+    assignment_id: &str,
+    bundle: Option<EvidenceBundle>,
+    head: Option<String>,
+    reviews: &[ReviewRecord],
+) -> impl IntoResponse + use<> {
     let stale = bundle
         .as_ref()
         .is_some_and(|b| Some(&b.head_oid) != head.as_ref());
     (
         [(header::CACHE_CONTROL, "no-store")],
         Json(json!({
+            "assignment_id": assignment_id, "reviews": reviews,
             "bundle": bundle, "local_head_oid": head, "stale": stale,
         })),
     )
@@ -95,22 +102,38 @@ pub async fn read(
             "Could not read PR evidence",
         )
     };
-    let Some(value) = app.store.get_setting(&key).map_err(|_| unreadable())? else {
-        return Ok(response(None, None));
-    };
-    let bundle: EvidenceBundle = serde_json::from_value(value).map_err(|_| unreadable())?;
-    if bundle.ticket_id != id
-        || bundle.assignment_id != current.review.assignment_id
-        || bundle.issue_number != current.issue
-        || bundle.pr_url != current.github.pr_url(current.pr)
+    let bundle: Option<EvidenceBundle> = app
+        .store
+        .get_setting(&key)
+        .map_err(|_| unreadable())?
+        .map(serde_json::from_value)
+        .transpose()
+        .map_err(|_| unreadable())?;
+    if let Some(bundle) = &bundle
+        && (bundle.ticket_id != id
+            || bundle.assignment_id != current.review.assignment_id
+            || bundle.issue_number != current.issue
+            || bundle.pr_url != current.github.pr_url(current.pr))
     {
         return Err(conflict(
             "Saved evidence belongs to a different assignment or PR",
         ));
     }
-    let head = current.local_head().await?;
-    current.revalidate(&app, &app.engine.lock().unwrap(), &id)?;
-    Ok(response(Some(bundle), Some(head)))
+    // A new rework assignment has no evidence yet. Keep past verdicts visible
+    // with their original assignment and commit, even before checkout.
+    let head = if bundle.is_some() {
+        Some(current.local_head().await?)
+    } else {
+        None
+    };
+    let engine = app.engine.lock().unwrap();
+    current.revalidate(&app, &engine, &id)?;
+    Ok(response(
+        &current.review.assignment_id,
+        bundle,
+        head,
+        &ticket(&engine, &id)?.reviews,
+    ))
 }
 
 pub async fn refresh(
@@ -148,17 +171,20 @@ pub async fn refresh(
 
     // Git and GitHub run outside the engine lock. Do not publish a superseded
     // assignment's results or overwrite another refresh that finished first.
-    {
-        let engine = app.engine.lock().unwrap();
-        current.revalidate(&app, &engine, &id)?;
-        if app.store.get_setting(&key).map_err(|_| storage_error())? != previous {
-            return Err(conflict(
-                "Another refresh updated the evidence. Reload to review it",
-            ));
-        }
-        app.store
-            .set_setting(&key, &value, &bundle.collected_at)
-            .map_err(|_| storage_error())?;
+    let engine = app.engine.lock().unwrap();
+    current.revalidate(&app, &engine, &id)?;
+    if app.store.get_setting(&key).map_err(|_| storage_error())? != previous {
+        return Err(conflict(
+            "Another refresh updated the evidence. Reload to review it",
+        ));
     }
-    Ok(response(Some(bundle), Some(head)))
+    app.store
+        .set_setting(&key, &value, &bundle.collected_at)
+        .map_err(|_| storage_error())?;
+    Ok(response(
+        &current.review.assignment_id,
+        Some(bundle),
+        Some(head),
+        &ticket(&engine, &id)?.reviews,
+    ))
 }

@@ -4,7 +4,9 @@ use crate::adapters::feishu::FeishuAdapterConfig;
 use crate::adapters::github::GithubAdapterConfig;
 use crate::adapters::im_channels::DingtalkAdapterConfig;
 use crate::core::gate::SourceAdmissionPolicy;
-use crate::core::model::{AcceptMode, AdmissionStrength, ExecutionTarget, ProactiveRule};
+use crate::core::model::{
+    AcceptMode, AdmissionStrength, ExecutionTarget, ProactiveRule, ThinkEffort,
+};
 use crate::router::jev_http::HttpJevConfig;
 use crate::router::orchestrator::RouterLlmConfig;
 use crate::workers::preflight::WorkspaceProfile;
@@ -58,6 +60,16 @@ impl Default for AgentIdentityConfig {
     }
 }
 
+/// A separate, tool-free completion before a GitHub issue PR is handed off.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ReviewerConfig {
+    pub provider: String,
+    pub model: String,
+    pub think_effort: ThinkEffort,
+    pub timeout_seconds: u64,
+}
+
 /// Top-level configuration for a Nexus daemon instance (`<state_dir>/config.json`).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct NexusConfig {
@@ -82,6 +94,8 @@ pub struct NexusConfig {
     pub allowed_bots: HashSet<String>,
     pub proactive_rules: Vec<ProactiveRule>,
     pub router_llm: RouterLlmConfig,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reviewer: Option<ReviewerConfig>,
     pub jev: Option<HttpJevConfig>,
 }
 
@@ -119,6 +133,7 @@ impl NexusConfig {
                 default_target: None,
             }],
             router_llm: RouterLlmConfig::default(),
+            reviewer: None,
             jev: None,
         }
     }
