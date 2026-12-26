@@ -9,6 +9,8 @@ use axum::response::IntoResponse;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
+pub(super) mod checkpoints;
+
 type ApiError = (StatusCode, Json<Value>);
 
 fn error(status: StatusCode, message: &str) -> ApiError {

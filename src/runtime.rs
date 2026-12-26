@@ -27,7 +27,8 @@ use crate::workers::driver::{
     WorkerExecutionResult, WorkerLaunchContext, run_cli_harness_worker, run_pi_native_worker,
 };
 use crate::workers::worktree::{
-    capture_git_status_diff, check_issue_delivery, is_issue_worktree, prepare_worktree,
+    WorktreeGuard, capture_git_status_diff, check_issue_delivery, is_issue_worktree,
+    prepare_worktree,
 };
 use std::collections::BTreeSet;
 use std::path::Path;
@@ -539,8 +540,11 @@ where
                         reply_channel_for_progress,
                     ) = launch_prep;
 
-                    if !self.slots.try_acquire(assignment_id, priority) {
-                        // Re-queue effect for a future tick when a slot frees up
+                    let wt_path = Path::new(&assign.worktree_dir);
+                    let worktree_guard = WorktreeGuard::try_acquire(wt_path);
+                    if worktree_guard.is_none() || !self.slots.try_acquire(assignment_id, priority)
+                    {
+                        // Retry after the worktree and a worker slot are both available.
                         let mut eng = self.engine.lock().unwrap();
                         eng.state.effects.push(eff);
                         self.store.save_engine_state(&eng.state, now)?;
@@ -571,7 +575,6 @@ where
                         let _ = adapter.add_reaction(conv_id, msg_id, &emoji).await;
                     }
 
-                    let wt_path = Path::new(&assign.worktree_dir);
                     let prepared = (required_repo.is_none()
                         || repo_checkout
                             .as_ref()

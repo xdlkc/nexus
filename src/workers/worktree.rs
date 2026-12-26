@@ -1,9 +1,41 @@
 //! Multi-repo `git worktree` lifecycle manager for isolated Worker assignments.
 
+pub mod checkpoints;
 pub mod review;
 
-use std::path::Path;
+use std::collections::BTreeSet;
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 use tokio::process::Command;
+
+// Assignment IDs change on handoff, and a stopped worker can still be exiting.
+// Keep the reservation until the actual worker or checkpoint operation finishes.
+static BUSY_WORKTREES: Mutex<BTreeSet<PathBuf>> = Mutex::new(BTreeSet::new());
+
+pub(crate) struct WorktreeGuard(PathBuf);
+
+impl WorktreeGuard {
+    pub(crate) fn try_acquire(dir: &Path) -> Option<Self> {
+        // A new worktree may not exist yet. Resolve its existing ancestors
+        // so a symlinked worktree root has the same key after creation.
+        let dir = std::path::absolute(dir).unwrap_or_else(|_| dir.to_owned());
+        let path = dir
+            .ancestors()
+            .find_map(|base| Some(base.canonicalize().ok()?.join(dir.strip_prefix(base).ok()?)))
+            .unwrap_or(dir);
+        if BUSY_WORKTREES.lock().unwrap().insert(path.clone()) {
+            Some(Self(path))
+        } else {
+            None
+        }
+    }
+}
+
+impl Drop for WorktreeGuard {
+    fn drop(&mut self) {
+        BUSY_WORKTREES.lock().unwrap().remove(&self.0);
+    }
+}
 
 // A daemon started from a Git hook can inherit repository overrides. Inspect
 // the directory we are validating, including its own worktree-specific index.

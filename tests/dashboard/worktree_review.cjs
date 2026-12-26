@@ -28,6 +28,8 @@ async function render(diff, ticketFields = {}) {
       EvidenceCard: ({ ticketId, assignmentId, diffHead }) => `evidence(${ticketId},${assignmentId},${diffHead})`,
     };
     if (name === '../api/changes') return api;
+    if (name === '../api/checkpoints') return {};
+    if (name === './CheckpointBar') return { CheckpointBar: () => null };
     if (name === '../api/usePolling') return { usePolling: () => ({ data: diff }) };
     return web(name);
   });

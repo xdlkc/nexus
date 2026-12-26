@@ -59,31 +59,12 @@ impl ReviewTarget {
         }
         // A single Git invocation pairs the exact paths and binary flags with
         // the patch, even when an agent is editing the worktree concurrently.
-        let (diff, truncated) = preview(
-            dir,
-            &[
-                "diff",
-                "--no-ext-diff",
-                "--no-textconv",
-                "--no-color",
-                "--no-renames",
-                "--no-relative",
-                "--submodule=short",
-                "--full-index",
-                "--numstat",
-                "-z",
-                "--patch",
-                "--unified=3",
-                &base_oid,
-                "--",
-            ],
-            &mut revision,
-        )
-        .await?;
+        let (mut files, truncated) =
+            tracked_changes(dir, &[&base_oid], Some(&mut revision)).await?;
         let (untracked, names_truncated) = preview(
             dir,
             &["ls-files", "--others", "--exclude-standard", "-z", "--"],
-            &mut revision,
+            Some(&mut revision),
         )
         .await?;
         if git_text(dir, &["rev-parse", "--verify", "HEAD"])
@@ -95,7 +76,6 @@ impl ReviewTarget {
             return Err("The worktree changed during review. Refresh and try again");
         }
 
-        let mut files = parse_diff(&diff, truncated)?;
         for path in complete_records(&untracked, '\0') {
             files.push(DiffFile {
                 path: path.to_owned(),
@@ -121,16 +101,43 @@ impl ReviewTarget {
     }
 }
 
+// The review, checkpoint comparison and staged view share one bounded parser.
+pub(super) async fn tracked_changes(
+    dir: &Path,
+    revisions: &[&str],
+    revision: Option<&mut Sha256>,
+) -> Result<(Vec<DiffFile>, bool), &'static str> {
+    let mut args = vec![
+        "diff",
+        "--no-ext-diff",
+        "--no-textconv",
+        "--no-color",
+        "--no-renames",
+        "--no-relative",
+        "--submodule=short",
+        "--full-index",
+        "--numstat",
+        "-z",
+        "--patch",
+        "--unified=3",
+    ];
+    args.extend_from_slice(revisions);
+    args.push("--");
+    let (diff, truncated) = preview(dir, &args, revision).await?;
+    Ok((parse_diff(&diff, truncated)?, truncated))
+}
+
 // Hash the entire stream, including full binary blob IDs and any omitted tail.
 // Bound both the patch and the separate list of untracked names.
 async fn preview(
     dir: &Path,
     args: &[&str],
-    revision: &mut Sha256,
+    revision: Option<&mut Sha256>,
 ) -> Result<(String, bool), &'static str> {
     let mut child = inspect_git(dir)
         .env("LC_ALL", "C")
         .env("GIT_NO_LAZY_FETCH", "1")
+        .env("GIT_NO_REPLACE_OBJECTS", "1")
         .args([
             "--no-optional-locks",
             "-c",
@@ -154,7 +161,9 @@ async fn preview(
         if n == 0 {
             break;
         }
-        digest.update(&buffer[..n]);
+        if revision.is_some() {
+            digest.update(&buffer[..n]);
+        }
         let keep = n.min(PATCH_LIMIT - bytes.len());
         bytes.extend_from_slice(&buffer[..keep]);
         truncated |= keep < n;
@@ -162,7 +171,9 @@ async fn preview(
     if !child.wait().await.map_err(|_| GIT_ERROR)?.success() {
         return Err(GIT_ERROR);
     }
-    revision.update(digest.finalize());
+    if let Some(revision) = revision {
+        revision.update(digest.finalize());
+    }
     let mut text = String::from_utf8_lossy(&bytes).into_owned();
     truncated |= text.len() > PATCH_LIMIT;
     text.truncate(text.floor_char_boundary(PATCH_LIMIT));

@@ -149,6 +149,14 @@ pub fn build_http_router(state: SharedAppState) -> Router {
         .route("/api/tickets/{id}/diff", get(changes::diff))
         .route("/api/tickets/{id}/rework", post(changes::rework))
         .route(
+            "/api/tickets/{id}/checkpoints",
+            get(changes::checkpoints::list).post(changes::checkpoints::create),
+        )
+        .route(
+            "/api/tickets/{id}/checkpoints/{checkpoint_id}/restore",
+            post(changes::checkpoints::restore),
+        )
+        .route(
             "/api/tickets/{parent_id}/children",
             post(dependencies::create),
         )

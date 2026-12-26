@@ -4,7 +4,9 @@ import {
   diffPages, getDiff, isCurrentAddition, selectAddition, sendForRework,
   type DiffFile, type DiffLine, type ReviewDraft,
 } from '../api/changes';
+import { getCheckpoints, type CheckpointView } from '../api/checkpoints';
 import { usePolling } from '../api/usePolling';
+import { CheckpointBar } from './CheckpointBar';
 import type { Ticket } from '../types/nexus';
 import { EvidenceCard } from './EvidenceCard';
 
@@ -16,19 +18,30 @@ interface ReviewProps {
 }
 
 export function WorktreeReview({ ticket, autoRefresh, onRefresh, onNotify }: ReviewProps) {
-  const { data: diff, loading, error, refresh } = usePolling(ticket.id, getDiff, autoRefresh);
+  const [view, setView] = useState<CheckpointView>(null);
+  const isIssue = ticket.origin_thread_key?.startsWith('github:issue:');
+  const compare = view === 'staged' ? view : view?.checkpoint.id;
+  const readHistory = useCallback((id: string, signal: AbortSignal) =>
+    getCheckpoints(id, signal, compare), [compare]);
+  const history = usePolling(isIssue ? ticket.id : null, readHistory, autoRefresh);
+  const { data: diff, loading: diffLoading, error, refresh } = usePolling(view ? null : ticket.id, getDiff, autoRefresh);
+  // Keep the history selector usable during a switch, but never show the
+  // previous comparison under the newly selected commit.
+  const comparison = history.data?.compare === compare ? history.data?.comparison : null;
+  const preview = view ? comparison : diff;
+  const loading = view ? !preview && !history.error : diffLoading;
   const [draft, setDraft] = useState<ReviewDraft | null>(null);
   const [sending, setSending] = useState(false);
   const [sendError, setSendError] = useState('');
   const [page, setPage] = useState(0);
-  const pages = useMemo(() => diffPages(diff?.files ?? []), [diff]);
+  const pages = useMemo(() => diffPages(preview?.files ?? []), [preview]);
   const index = Math.min(page, pages.length - 1);
   const editor = useRef<HTMLTextAreaElement>(null);
   const assignment = ticket.assignments.at(-1);
   const ownedPrs = ticket.follows?.filter(f => f.own && f.thread_key.startsWith('github:pr:'));
   const readOnly = diff?.truncated
     ? '变更超出 128 KiB 预览上限，已截断。当前仅供审阅。'
-    : !ticket.origin_thread_key?.startsWith('github:issue:')
+    : !isIssue
     ? '仅 GitHub Issue 工单支持发回修改。'
     : ticket.ended?.by_person_stop || assignment?.interrupted_by_restart
     ? '执行已停止或中断，当前仅供审阅。'
@@ -69,21 +82,29 @@ export function WorktreeReview({ ticket, autoRefresh, onRefresh, onNotify }: Rev
           <div className="min-w-0 flex items-center gap-1.5 text-slate-200">
             <GitBranch className="w-3.5 h-3.5 text-sky-400" />
             <code className="truncate">agent/{ticket.short_name}</code>
-            {diff && <span className="text-slate-400 shrink-0">· {diff.files.length} 个文件</span>}
+            {preview && <span className="text-slate-400 shrink-0">· {preview.files.length} 个文件</span>}
           </div>
-          <button type="button" onClick={() => void refresh()} disabled={sending}
+          <button type="button" onClick={() => { void refresh(); void history.refresh(); }} disabled={sending}
             className="inline-flex items-center gap-1 text-sky-300 hover:text-sky-100 cursor-pointer">
             <RefreshCw className="w-3 h-3" /> 刷新
           </button>
         </div>
-        {diff && (
+        {isIssue && <CheckpointBar ticket={ticket} history={history.data} error={history.error}
+          view={view} onView={next => { setView(next); setPage(0); }} disabled={sending}
+          refresh={history.refresh} onNotify={onNotify} />}
+        {diff && !view && (
           <p className="text-[11px] text-slate-400">
             <code title={diff.base_oid}>{diff.base_oid.slice(0, 8)}</code> →{' '}
             <code title={diff.head_oid}>{diff.head_oid.slice(0, 8)}</code> · 含未提交修改
           </p>
         )}
-        {error && <p role="alert" className="text-amber-300">无法更新变更。{error}</p>}
-        {diff && !error && (readOnly || diff.files.some(file => file.additions > 0)) && (
+        {!view && error && <p role="alert" className="text-amber-300">无法更新变更。{error}</p>}
+        {view && comparison?.truncated && (
+          <p className="text-amber-300">
+            差异超出 128 KiB 预览上限，已截断。{view !== 'staged' && '恢复时将暂存全部差异。'}
+          </p>
+        )}
+        {diff && !view && !error && (readOnly || diff.files.some(file => file.additions > 0)) && (
           <p className={readOnly ? 'text-amber-300' : 'text-slate-400'}>
             {readOnly || '点击绿色新增行，向 Agent 提交修改意见。'}
           </p>
@@ -106,14 +127,14 @@ export function WorktreeReview({ ticket, autoRefresh, onRefresh, onNotify }: Rev
               ticketId={ticket.id} assignmentId={assignment.id} diffHead={diff?.head_oid} refreshDiff={refresh} />
           )}
         {loading && <p className="py-8 text-center text-slate-400">正在读取工作区变更…</p>}
-        {diff && !diff.files.length && !diff.truncated && (
-          <p className="py-8 text-center text-slate-400">工作区暂无变更</p>
+        {preview && !preview.files.length && !preview.truncated && (
+          <p className="py-8 text-center text-slate-400">{view === 'staged' ? '暂无暂存变更' : view ? '提交内容相同' : '工作区暂无变更'}</p>
         )}
-        {diff && <DiffFiles files={pages[index]} truncated={diff.truncated} selected={current ? draft.anchor : null}
-          onSelect={readOnly || error || sending ? null : select} />}
+        {preview && <DiffFiles files={pages[index]} truncated={preview.truncated} selected={!view && current ? draft.anchor : null}
+          onSelect={view || readOnly || error || sending ? null : select} />}
       </div>
 
-      {draft && (
+      {!view && draft && (
         <div className="border-t border-slate-800 bg-[#0c101a] p-3 space-y-2">
           <div className="flex items-center justify-between gap-2">
             {current && draft.anchor ? (
