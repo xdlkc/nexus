@@ -21,6 +21,7 @@ import {
   Sparkles,
   Square,
   Terminal,
+  Trash2,
   Wrench,
   X,
   Zap,
@@ -50,14 +51,19 @@ import { StepTimelineItem } from './components/StepBadge';
 import { IdentityMatrix } from './components/IdentityMatrix';
 import { SearchableSelect } from './components/SearchableSelect';
 import { SlackWorkspace } from './components/SlackWorkspace';
+import {
+  DEFAULT_TICKET_FILTERS,
+  TICKET_HARNESSES,
+  filterTickets,
+  isTicketOpen,
+  latestAssignment,
+  loadTicketViews,
+  updateTicketView,
+  type TicketFilters,
+} from './ticketViews';
 
 type ViewMode = 'workspace' | 'admin';
 type ActiveTab = 'tickets' | 'trajectory' | 'conversation' | 'decisions' | 'memory' | 'settings' | 'toolchain';
-
-function isTicketOpen(t: Ticket): boolean {
-  if (t.status === 'closed') return false;
-  return t.ended == null;
-}
 
 export default function App() {
   const [viewMode, setViewMode] = useState<ViewMode>(() =>
@@ -85,8 +91,9 @@ export default function App() {
   const [dispatching, setDispatching] = useState(false);
 
   // Ticket filters & Slide-over Trajectory Drawer
-  const [ticketSearch, setTicketSearch] = useState('');
-  const [repoFilter, setRepoFilter] = useState<string>('all');
+  const [ticketFilters, setTicketFilters] = useState(DEFAULT_TICKET_FILTERS);
+  const [savedViews, setSavedViews] = useState(loadTicketViews);
+  const [viewName, setViewName] = useState('');
   const [drawerTicketId, setDrawerTicketId] = useState<string | null>(null);
   const { data: drawerTrace, loading: drawerLoading, error: drawerError } = useWorkerTrace(
     viewMode === 'admin' ? drawerTicketId : null, autoRefresh,
@@ -272,19 +279,20 @@ export default function App() {
     }
   }, [tickets, selectedTraceTicketId]);
 
-  const filteredTickets = useMemo(() => {
-    return tickets.filter((t) => {
-      if (repoFilter !== 'all' && (t.repo || 'xdlkc/nexus') !== repoFilter) return false;
-      if (!ticketSearch.trim()) return true;
-      const q = ticketSearch.toLowerCase();
-      return (
-        t.id.toLowerCase().includes(q) ||
-        t.title.toLowerCase().includes(q) ||
-        (t.repo || '').toLowerCase().includes(q) ||
-        t.subscriptions.some((s) => s.toLowerCase().includes(q))
-      );
-    });
-  }, [tickets, repoFilter, ticketSearch]);
+  const filteredTickets = useMemo(() => filterTickets(tickets, ticketFilters), [tickets, ticketFilters]);
+
+  const changeTicketFilters = (changes: Partial<TicketFilters>) => {
+    setTicketFilters((current) => ({ ...current, ...changes }));
+  };
+
+  const handleTicketViewChange = (name: string, filters: TicketFilters | null) => {
+    try {
+      setSavedViews(updateTicketView(name, filters));
+      if (filters) setViewName('');
+    } catch {
+      notify('无法保存视图更改，请检查浏览器的本地存储设置或剩余空间。');
+    }
+  };
 
   const openTrajectoryDrawer = (ticketId: string) => setDrawerTicketId(ticketId);
 
@@ -377,11 +385,13 @@ export default function App() {
     for (const t of tickets) {
       if (t.repo && t.repo.trim()) set.add(t.repo.trim());
     }
+    // A saved repository can temporarily have no tickets or configuration.
+    if (ticketFilters.repo !== 'all') set.add(ticketFilters.repo);
     return ['all', ...Array.from(set)];
-  }, [overview, tickets]);
+  }, [overview, tickets, ticketFilters.repo]);
 
   const openSwitchModal = (t: Ticket) => {
-    const lastAsg = t.assignments?.[t.assignments.length - 1];
+    const lastAsg = latestAssignment(t);
     const target = lastAsg?.target || {
       harness: 'codex' as HarnessKind,
       provider: 'openai',
@@ -712,28 +722,64 @@ export default function App() {
           {activeTab === 'tickets' && (
             <div className="space-y-4">
               {/* Filter Bar */}
-              <div className="flex flex-wrap items-center justify-between gap-3 bg-[#0c1018] border border-slate-800/80 rounded-2xl p-4">
-                <div className="flex flex-col sm:flex-row sm:items-center gap-2 flex-1 min-w-0 basis-64">
-                  <div className="relative flex-1 max-w-md">
+              <div className="space-y-3 bg-[#0c1018] border border-slate-800/80 rounded-2xl p-4 text-xs">
+                <div className="grid grid-cols-2 sm:flex sm:flex-wrap items-center gap-2">
+                  <div className="relative col-span-2 flex-1 min-w-0 basis-64">
                     <Search className="w-4 h-4 text-slate-500 absolute left-3 top-1/2 -translate-y-1/2" />
                     <input
                       type="text"
-                      value={ticketSearch}
-                      onChange={(e) => setTicketSearch(e.target.value)}
+                      aria-label="搜索工单"
+                      value={ticketFilters.search}
+                      onChange={(e) => changeTicketFilters({ search: e.target.value })}
                       placeholder="搜索工单 ID、标题、GitHub Issue # 或 PR..."
                       className="w-full pl-9 pr-3 py-1.5 rounded-xl bg-[#070a10] border border-slate-800 text-xs text-slate-200 focus:border-indigo-500/60 focus:outline-none"
                     />
                   </div>
-
-                  <div className="flex items-center gap-1.5 bg-[#070a10] p-1 rounded-xl border border-slate-800 flex-wrap">
+                  <select
+                    aria-label="工单状态"
+                    value={ticketFilters.status}
+                    onChange={(e) => changeTicketFilters({ status: e.target.value as TicketFilters['status'] })}
+                    className="px-2 py-1.5 rounded-xl bg-[#070a10] border border-slate-800 text-slate-200"
+                  >
+                    <option value="all">全部状态</option>
+                    <option value="open">未关闭</option>
+                    <option value="closed">已关闭</option>
+                  </select>
+                  <select
+                    aria-label="最新分配的执行引擎"
+                    value={ticketFilters.harness}
+                    onChange={(e) => changeTicketFilters({ harness: e.target.value as TicketFilters['harness'] })}
+                    className="px-2 py-1.5 rounded-xl bg-[#070a10] border border-slate-800 text-slate-200"
+                  >
+                    <option value="all">全部引擎</option>
+                    {TICKET_HARNESSES.map((h) => <option key={h} value={h}>{h}</option>)}
+                  </select>
+                  <button
+                    type="button"
+                    onClick={() => setTicketFilters(DEFAULT_TICKET_FILTERS)}
+                    className="px-2 py-1.5 rounded-xl max-sm:border border-slate-800 text-slate-400 hover:text-slate-100 cursor-pointer"
+                  >
+                    重置筛选
+                  </button>
+                  <button
+                    type="button"
+                    onClick={loadOverview}
+                    className="inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-xl border border-slate-800 bg-slate-900/80 hover:bg-slate-800 text-xs text-slate-300 transition cursor-pointer"
+                  >
+                    <RefreshCw className="w-3.5 h-3.5" /> 刷新列表
+                  </button>
+                </div>
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <div className="flex items-center gap-1.5 bg-[#070a10] p-1 rounded-xl border border-slate-800 flex-wrap min-w-0 max-sm:w-full">
                     <Filter className="w-3.5 h-3.5 text-slate-500 ml-2" />
                     {repoFilterOptions.map((r) => (
                       <button
                         key={r}
                         type="button"
-                        onClick={() => setRepoFilter(r)}
-                        className={`px-2.5 py-1 rounded-lg text-xs font-medium transition cursor-pointer ${
-                          repoFilter === r
+                        aria-pressed={ticketFilters.repo === r}
+                        onClick={() => changeTicketFilters({ repo: r })}
+                        className={`px-2.5 py-1 rounded-lg text-xs font-medium transition cursor-pointer break-all ${
+                          ticketFilters.repo === r
                             ? 'bg-indigo-500/20 text-indigo-300 border border-indigo-500/30'
                             : 'text-slate-400 hover:text-slate-200'
                         }`}
@@ -742,15 +788,55 @@ export default function App() {
                       </button>
                     ))}
                   </div>
+                  <form
+                    className="flex items-center gap-2 min-w-0 max-sm:w-full"
+                    onSubmit={(e) => {
+                      e.preventDefault();
+                      handleTicketViewChange(viewName, ticketFilters);
+                    }}
+                  >
+                    <input
+                      aria-label="视图名称"
+                      value={viewName}
+                      onChange={(e) => setViewName(e.target.value)}
+                      placeholder="视图名称"
+                      className="flex-1 min-w-0 px-3 py-1.5 rounded-xl bg-[#070a10] border border-slate-800 text-slate-200 focus:border-indigo-500/60 focus:outline-none"
+                    />
+                    <button
+                      type="submit"
+                      disabled={!viewName.trim()}
+                      className="shrink-0 px-3 py-1.5 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white font-medium cursor-pointer"
+                    >
+                      {savedViews.has(viewName.trim()) ? '更新视图' : '保存视图'}
+                    </button>
+                  </form>
                 </div>
-
-                <button
-                  type="button"
-                  onClick={loadOverview}
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-slate-800 bg-slate-900/80 hover:bg-slate-800 text-xs text-slate-300 transition cursor-pointer"
-                >
-                  <RefreshCw className="w-3.5 h-3.5" /> 刷新列表
-                </button>
+                {savedViews.size > 0 && (
+                  <div className="flex flex-wrap items-center gap-2 border-t border-slate-800 pt-3">
+                    <span className="text-slate-400">已保存的视图</span>
+                    {Array.from(savedViews, ([name, filters]) => (
+                      <div key={name} className="inline-flex items-center min-w-0 rounded-lg bg-indigo-500/10 border border-indigo-500/25">
+                        <button
+                          type="button"
+                          title={name}
+                          onClick={() => setTicketFilters(filters)}
+                          className="max-w-64 truncate pl-3 pr-2 py-1.5 rounded-l-lg text-indigo-300 hover:bg-indigo-500/20 hover:text-white cursor-pointer"
+                        >
+                          {name}
+                        </button>
+                        <button
+                          type="button"
+                          aria-label={`删除视图 ${name}`}
+                          title={`删除视图 ${name}`}
+                          onClick={() => handleTicketViewChange(name, null)}
+                          className="p-2 rounded-r-lg text-slate-400 hover:text-rose-300 hover:bg-rose-500/10 cursor-pointer"
+                        >
+                          <Trash2 className="w-3 h-3" />
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                )}
               </div>
 
               {/* Tickets Table */}
@@ -768,14 +854,14 @@ export default function App() {
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-slate-800/60 text-xs">
+                      {filteredTickets.length === 0 && (
+                        <tr>
+                          <td colSpan={6} className="py-8 text-center text-slate-400">没有匹配的工单</td>
+                        </tr>
+                      )}
                       {filteredTickets.map((t) => {
-                        const lastAsg = t.assignments?.[t.assignments.length - 1];
-                        const target = lastAsg?.target || {
-                          harness: 'codex',
-                          provider: 'openai',
-                          model: 'gpt-6-astra',
-                          think_effort: 'medium',
-                        };
+                        const lastAsg = latestAssignment(t);
+                        const target = lastAsg?.target;
                         const report = lastAsg?.latest_report;
                         const prFollow = t.follows?.find((f) => f.thread_key.startsWith('github:pr:'));
                         const prUrl =
@@ -850,15 +936,19 @@ export default function App() {
                             </td>
 
                             <td className="py-3.5 px-4 align-top whitespace-nowrap">
-                              <div className="inline-flex items-center gap-1.5 font-mono text-[11px] px-2.5 py-1 rounded-lg bg-[#070a10] border border-slate-800 text-slate-200">
-                                <Bot className="w-3.5 h-3.5 text-indigo-400" />
-                                <span>{target.harness}</span>
-                                <span className="text-slate-600">/</span>
-                                <span className="text-cyan-300">{target.model}</span>
-                                <span className="px-1.5 py-0.2 rounded bg-indigo-500/20 text-indigo-300 text-[10px]">
-                                  {target.think_effort}
-                                </span>
-                              </div>
+                              {target ? (
+                                <div className="inline-flex items-center gap-1.5 font-mono text-[11px] px-2.5 py-1 rounded-lg bg-[#070a10] border border-slate-800 text-slate-200">
+                                  <Bot className="w-3.5 h-3.5 text-indigo-400" />
+                                  <span>{target.harness}</span>
+                                  <span className="text-slate-600">/</span>
+                                  <span className="text-cyan-300">{target.model}</span>
+                                  <span className="px-1.5 py-0.2 rounded bg-indigo-500/20 text-indigo-300 text-[10px]">
+                                    {target.think_effort}
+                                  </span>
+                                </div>
+                              ) : (
+                                <span className="text-slate-500">未分配</span>
+                              )}
                             </td>
 
                             <td className="py-3.5 px-4 align-top max-w-md">
