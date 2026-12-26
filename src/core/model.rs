@@ -426,6 +426,9 @@ pub struct Assignment {
     pub latest_report: Option<AssignmentReport>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub automatic_continuation: bool,
+    /// The previous worker may still be running. Wait for a human follow-up.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub interrupted_by_restart: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pending_report: Option<AssignmentReport>,
 }
@@ -564,6 +567,7 @@ impl Ticket {
             ended_at: None,
             latest_report: None,
             automatic_continuation: false,
+            interrupted_by_restart: false,
             pending_report: None,
         });
         assign_id

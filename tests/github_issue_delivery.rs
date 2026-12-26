@@ -46,6 +46,126 @@ fn an_unsupported_issue_worker_automatically_resumes_on_configured_target_once()
     assert!(!engine.recover_github_issue_model_failures(&cfg.github.repos, &preferred, NOW));
 }
 
+#[test]
+fn restart_block_survives_model_error_in_last_report() {
+    use nexus::core::model::{AcceptMode, EffectKind, TaskKind};
+
+    let mut cfg = NexusConfig::default_with_state_dir(std::env::temp_dir().join("nexus-restart"));
+    cfg.github.repos.push("acme/widget".to_owned());
+    let issue_rule = cfg
+        .proactive_rules
+        .iter_mut()
+        .find(|rule| rule.id == "bug_repro_fix")
+        .unwrap();
+    issue_rule.default_target = Some(TaskKind::HardDebug.default_target());
+    let fallback = cfg.github_issue_worker().unwrap();
+
+    for status in [ReportStatus::Blocked, ReportStatus::Progress] {
+        let (mut engine, ticket_id) = accept_issue(&cfg);
+        engine.state.accept_mode = Some(AcceptMode::Auto);
+        engine.state.effects.clear();
+        let current = engine
+            .state
+            .tickets
+            .get_mut(&ticket_id)
+            .unwrap()
+            .latest_assignment_mut()
+            .unwrap();
+        assert_ne!(&current.target, fallback);
+        let worktree = current.worktree_dir.clone();
+        current.status = AssignmentStatus::Running;
+        let summary = "API Error: 400 UNKNOWN_MODEL while checking the login fix";
+        let report = AssignmentReport {
+            status,
+            summary: summary.to_owned(),
+            question: None,
+            pull_request_url: None,
+            at: NOW.to_owned(),
+        };
+        if status == ReportStatus::Progress {
+            current.latest_report = Some(report);
+        } else {
+            current.pending_report = Some(report);
+        }
+
+        assert!(engine.recover_interrupted_issue_assignments(NOW));
+        let store = SqliteStore::open_in_memory().unwrap();
+        store.save_engine_state(&engine.state, NOW).unwrap();
+        let mut engine = Engine::from_state(store.load_engine_state().unwrap().unwrap());
+        for _ in 0..2 {
+            assert!(
+                !engine.recover_github_issue_model_failures(&cfg.github.repos, fallback, NOW),
+                "unverified {status:?} report triggered a fallback"
+            );
+        }
+        let ticket = &engine.state.tickets[&ticket_id];
+        assert!(ticket.is_open());
+        assert_eq!(ticket.assignments.len(), 1);
+        let blocked = &ticket.assignments[0];
+        assert_eq!(blocked.status, AssignmentStatus::Ended);
+        assert!(blocked.interrupted_by_restart);
+        assert!(blocked.pending_report.is_none());
+        let report = blocked.latest_report.as_ref().unwrap();
+        assert_eq!(report.status, ReportStatus::Blocked);
+        assert!(report.summary.contains(summary));
+        assert!(engine.state.effects.is_empty());
+
+        let mut reply = engine.state.triggers["issue-8"].clone();
+        reply.id = "resume".to_owned();
+        reply.external_id = "comment-9".to_owned();
+        reply.text = "The previous worker has stopped. Please resume.".to_owned();
+        reply.at = "2026-11-18T04:01:00Z".to_owned();
+        engine.receive_trigger(reply, AdmissionStrength::Explicit);
+        let ticket = &engine.state.tickets[&ticket_id];
+        assert_eq!(ticket.assignments.len(), 2);
+        let resumed = &ticket.assignments[1];
+        assert_eq!(resumed.status, AssignmentStatus::Pending);
+        assert!(!resumed.interrupted_by_restart);
+        assert_eq!(resumed.worktree_dir, worktree);
+        assert_eq!(resumed.target, ticket.assignments[0].target);
+        assert_eq!(engine.state.effects.len(), 1);
+        assert_eq!(
+            engine.state.effects[0].kind,
+            EffectKind::LaunchAssignment {
+                ticket_id,
+                assignment_id: resumed.id.clone(),
+            }
+        );
+    }
+}
+
+#[test]
+fn restart_block_cannot_be_cleared_by_old_inputs_or_a_bot_reply() {
+    let cfg = NexusConfig::default_with_state_dir(std::env::temp_dir().join("nexus-restart"));
+    let (mut engine, ticket_id) = accept_issue(&cfg);
+    engine
+        .record_worker_report(
+            &ticket_id,
+            ReportStatus::Progress,
+            "Checking the login fix",
+            None,
+            None,
+            None,
+            NOW,
+        )
+        .unwrap();
+    assert!(engine.recover_interrupted_issue_assignments(NOW));
+    assert!(
+        engine
+            .resume_issue_for_unread_inputs(&ticket_id, NOW)
+            .is_none()
+    );
+
+    let mut bot = engine.state.triggers["issue-8"].clone();
+    bot.id = "ci-result".to_owned();
+    bot.external_id = "comment-10".to_owned();
+    bot.actor_id = "github-actions[bot]".to_owned();
+    bot.actor_is_bot = true;
+    bot.text = "CI passed".to_owned();
+    engine.receive_trigger(bot, AdmissionStrength::Inferred);
+    assert_eq!(engine.state.tickets[&ticket_id].assignments.len(), 1);
+}
+
 #[tokio::test]
 async fn watched_issue_eval_recovers_after_losing_its_effect_and_retries_with_backoff() {
     use nexus::core::model::AcceptMode;
