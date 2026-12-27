@@ -27,7 +27,7 @@ export function Tools({ overview, onPlans, onAsk, onTool, compact }: ToolsProps 
   const items = [
     ...(plans ? [{
       title: plans.revision ? '打开托付' : '拆开跟进', icon: ListChecks, tone: 'accent',
-      hint: plans.revision ? (plans.remaining ? plans.remaining + ' 件待跟进' : '回顾已完成事项') : '把一句话拆成多件事',
+      hint: plans.revision ? (plans.remaining ? plans.remaining + ' 件待跟进' : '查看已保存的托付') : '把一句话拆成多件事',
       open: () => onPlans(plans.revision ? {} : { source: '' }),
     }] : []),
     { title: '看图提改', icon: ImagePlus, tone: 'review', hint: '在截图上标出修改点', open: () => onTool({ kind: 'visual' }) },

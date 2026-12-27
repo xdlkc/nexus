@@ -103,19 +103,24 @@ pub(super) async fn change(
     if hash == prior {
         return Ok(response(plan));
     }
-    let (Change::Edit { revision, .. } | Change::Dispatch { revision, .. }) = &change;
-    if *revision != plan.revision {
+    if change.revision() != plan.revision {
         return Err(conflict());
     }
     plan.revision += 1;
     let now = chrono::Utc::now().to_rfc3339();
     plan.updated_at = now.clone();
-    let saved = match change {
+    let staged = match change {
         Change::Edit { index, entry, .. } => {
             plan.edit(index, entry).map_err(bad)?;
-            app.store
-                .save_plan(&plan, &hash, None)
-                .map_err(unavailable)?
+            None
+        }
+        Change::Rename { title, .. } => {
+            plan.rename(&title).map_err(bad)?;
+            None
+        }
+        Change::SetArchived { archived, .. } => {
+            plan.set_archived(archived).map_err(bad)?;
+            None
         }
         Change::Dispatch {
             repo,
@@ -124,7 +129,7 @@ pub(super) async fn change(
             items,
             ..
         } => {
-            let engine = live.as_deref_mut().expect("dispatch holds the engine lock");
+            let engine = live.as_deref().expect("dispatch holds the engine lock");
             let resolved = {
                 let cfg = app.config.lock().unwrap();
                 if !dependencies::dispatch_repo(&cfg, &repo) {
@@ -138,16 +143,13 @@ pub(super) async fn change(
             let mut staged = Engine::from_state(engine.state.clone());
             plan.dispatch(&mut staged, repo, resolved, &items, &now)
                 .map_err(bad)?;
-            let saved = app
-                .store
-                .save_plan(&plan, &hash, Some(&staged.state))
-                .map_err(unavailable)?;
-            if saved {
-                *engine = staged;
-            }
-            saved
+            Some(staged)
         }
     };
+    let saved = app
+        .store
+        .save_plan(&plan, &hash, staged.as_ref().map(|engine| &engine.state))
+        .map_err(unavailable)?;
     if !saved {
         // Another window may have completed this exact change after our read.
         let (current, prior) = load(&app, &id)?;
@@ -156,6 +158,9 @@ pub(super) async fn change(
         } else {
             Err(conflict())
         };
+    }
+    if let Some(staged) = staged {
+        *live.as_deref_mut().expect("dispatch holds the engine lock") = staged;
     }
     Ok(response(plan))
 }

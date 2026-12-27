@@ -3,6 +3,9 @@ use super::{engine::Engine, model::ExecutionTarget};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 
+pub(crate) const SAMPLE_SOURCE: &str =
+    "修好导出重试时的重复下载，准备一分钟的演示讲稿，整理上周的试用反馈。";
+
 #[derive(Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Create {
@@ -42,7 +45,11 @@ pub(crate) struct Plan {
     pub source: String,
     pub items: Vec<Item>,
     pub revision: u32,
+    #[serde(default)]
+    pub created_at: Option<String>,
     pub updated_at: String,
+    #[serde(default)]
+    pub archived: bool,
 }
 
 #[derive(Debug, Deserialize, Serialize)]
@@ -60,6 +67,14 @@ pub(crate) enum Change {
         index: usize,
         entry: Entry,
     },
+    Rename {
+        revision: u32,
+        title: String,
+    },
+    SetArchived {
+        revision: u32,
+        archived: bool,
+    },
     Dispatch {
         revision: u32,
         repo: String,
@@ -67,6 +82,17 @@ pub(crate) enum Change {
         target: ExecutionTarget,
         items: Vec<Selection>,
     },
+}
+
+impl Change {
+    pub fn revision(&self) -> u32 {
+        match self {
+            Self::Edit { revision, .. }
+            | Self::Rename { revision, .. }
+            | Self::SetArchived { revision, .. }
+            | Self::Dispatch { revision, .. } => *revision,
+        }
+    }
 }
 
 fn valid_text(value: &str, limit: usize) -> bool {
@@ -123,8 +149,30 @@ impl Plan {
             source,
             items,
             revision: 1,
+            created_at: Some(now.into()),
             updated_at: now.into(),
+            archived: false,
         })
+    }
+
+    pub fn rename(&mut self, title: &str) -> Result<(), &'static str> {
+        let title = title.trim();
+        if !valid_text(title, 80) {
+            return Err("名称请填写 1 到 80 字");
+        }
+        if self.title == title {
+            return Err("名称没有变化");
+        }
+        self.title = title.to_owned();
+        Ok(())
+    }
+
+    pub fn set_archived(&mut self, archived: bool) -> Result<(), &'static str> {
+        if self.archived == archived {
+            return Err("归档状态没有变化");
+        }
+        self.archived = archived;
+        Ok(())
     }
 
     pub fn open_items(&self) -> impl Iterator<Item = &Entry> {
@@ -165,6 +213,9 @@ impl Plan {
         items: &[Selection],
         now: &str,
     ) -> Result<(), &'static str> {
+        if self.archived {
+            return Err("请先恢复托付再派发事项");
+        }
         let mut seen = BTreeSet::new();
         if items.is_empty()
             || !items.iter().all(|s| {
