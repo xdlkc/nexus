@@ -1,6 +1,6 @@
 import { githubRepositoryLink } from '../api/settings';
 import { deriveTicketStatus, isTicketOpen, type DerivedTicketStatus } from '../ticketViews';
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   Bot,
   CheckCircle2,
@@ -55,6 +55,7 @@ const TeamDispatch = React.lazy(() => import('./TeamDispatch').then(module => ({
 const WorkPlans = React.lazy(() => import('./WorkPlans'));
 
 type StatusFilter = 'all' | 'running' | 'ready' | 'blocked';
+const THREADS_PER_PAGE = 40;
 
 interface ThreadTimelineEntry {
   id: string;
@@ -121,6 +122,7 @@ export const Workspace: React.FC<WorkspaceProps> = ({
   onToggleAutoRefresh,
 }) => {
   const [channel, selectChannel] = useState<Channel>(() => readChannel(overview));
+  const brief = channel.kind === 'briefing';
   const [tool, setTool] = useState<Tool | null>(null);
   const [draftVersion, setDraftVersion] = useState(0);
   const [newTask, setNewTask] = useState(false);
@@ -142,6 +144,10 @@ export const Workspace: React.FC<WorkspaceProps> = ({
   }, []);
   const [statusFilter, setStatusFilter] = useState<StatusFilter>('all');
   const [searchQuery, setSearchQuery] = useState('');
+  const [threadPage, setThreadPage] = useState(0);
+  const [searchPage, setSearchPage] = useState(0);
+  const beforeSearchScroll = useRef<number | null>(null);
+  const threadQuery = searchQuery.trim().toLowerCase();
   const [mobileSidebarOpen, setMobileSidebarOpen] = useState(false);
 
   // Right drawer state
@@ -175,7 +181,7 @@ export const Workspace: React.FC<WorkspaceProps> = ({
   const feedScrollRef = useRef<HTMLDivElement>(null);
   const threadEndRef = useRef<HTMLDivElement>(null);
   const threadInputRef = useRef<HTMLTextAreaElement>(null);
-  const prevChannelSignatureRef = useRef<string>('');
+  const previousFeed = useRef<{ view: string; query: string; page: number; hasThreads: boolean } | null>(null);
 
   const configuredRepos = useMemo(() => workspaceRepos(overview), [overview]);
 
@@ -185,10 +191,10 @@ export const Workspace: React.FC<WorkspaceProps> = ({
     setSearchQuery('');
     setSearching(false);
     setStatusFilter('all');
+    resetThreadPages();
     setActiveThreadKey(null);
     setTool(null);
     setNewTask(false);
-    feedScrollRef.current?.scrollTo(0, 0);
     const hash = channelHash(next);
     if (window.location.hash !== hash) history.pushState(null, '', hash);
   }
@@ -196,6 +202,20 @@ export const Workspace: React.FC<WorkspaceProps> = ({
   function find() {
     setSearching(true);
     requestAnimationFrame(() => searchInput.current?.focus());
+  }
+
+  function resetThreadPages() {
+    setThreadPage(0);
+    setSearchPage(0);
+    beforeSearchScroll.current = null;
+  }
+
+  function changeSearch(next: string) {
+    if (next.trim().toLowerCase() !== threadQuery) {
+      if (!threadQuery) beforeSearchScroll.current = feedScrollRef.current?.scrollTop ?? null;
+      setSearchPage(0);
+    }
+    setSearchQuery(next);
   }
 
   useEffect(() => {
@@ -226,6 +246,7 @@ export const Workspace: React.FC<WorkspaceProps> = ({
         setSearchQuery('');
         setSearching(false);
         setStatusFilter('all');
+        resetThreadPages();
         setActiveThreadKey(null);
         setMobileSidebarOpen(false);
         setTool(null);
@@ -518,13 +539,13 @@ export const Workspace: React.FC<WorkspaceProps> = ({
   const rows = useMemo(() => briefRows(allThreads, overview?.briefing ?? {}, read), [allThreads, overview, read]);
   const rowsById = useMemo(() => new Map(rows.map(row => [row.key, row])), [rows]);
   const unread = rows.filter(row => !row.read).length;
-  function markRead(items: BriefRow[], read: boolean) {
+  const markRead = useCallback((items: BriefRow[], read: boolean) => {
     try {
       setReadState(setRead(items, read));
     } catch {
       onNotify('浏览器无法保存已读状态，请检查本地存储设置');
     }
-  }
+  }, [onNotify]);
 
   // Sidebar counters
   const approvals = usePolling(channel.kind === 'inbox' ? 'approvals' : null, getApprovals, autoRefresh);
@@ -558,7 +579,6 @@ export const Workspace: React.FC<WorkspaceProps> = ({
   // Visible threads for current channel & filters
   const visibleThreads = useMemo(() => {
     if (channel.kind === 'briefing') return [];
-    const q = searchQuery.trim().toLowerCase();
     const filtered = allThreads.filter((c) => {
       if (channel.kind === 'inbox') {
         const needsAction =
@@ -589,7 +609,7 @@ export const Workspace: React.FC<WorkspaceProps> = ({
         }
       }
 
-      if (q) {
+      if (threadQuery) {
         const hay = [
           c.ticket?.id || '',
           c.title,
@@ -602,7 +622,7 @@ export const Workspace: React.FC<WorkspaceProps> = ({
         ]
           .join(' ')
           .toLowerCase();
-        if (!hay.includes(q)) return false;
+        if (!hay.includes(threadQuery)) return false;
       }
       return true;
     });
@@ -630,30 +650,41 @@ export const Workspace: React.FC<WorkspaceProps> = ({
 
     // Channel feed: chronological (oldest at top, newest at bottom near composer)
     return filtered.sort((a, b) => (a.latestAt || '').localeCompare(b.latestAt || ''));
-  }, [allThreads, channel, statusFilter, searchQuery]);
+  }, [allThreads, channel, statusFilter, threadQuery]);
 
-  // Auto-scroll to newest message when switching channels
-  useEffect(() => {
-    const sig =
-      channel.kind === 'repo'
-        ? `repo:${channel.repo}`
-        : channel.kind === 'source'
-        ? `source:${channel.source}`
-        : channel.kind;
-    if (channel.kind === 'briefing' && prevChannelSignatureRef.current !== sig) {
-      prevChannelSignatureRef.current = sig;
-      feedScrollRef.current?.scrollTo({ top: 0 });
-    } else if (prevChannelSignatureRef.current !== sig && (visibleThreads.length > 0 || channel.kind === 'inbox')) {
-      prevChannelSignatureRef.current = sig;
-      if (channel.kind !== 'inbox' && channel.kind !== 'active') {
-        requestAnimationFrame(() => {
-          feedEndRef.current?.scrollIntoView({ behavior: 'auto' });
-        });
-      } else {
-        feedScrollRef.current?.scrollTo({ top: 0 });
-      }
+  const newestLast = !brief && channel.kind !== 'inbox' && channel.kind !== 'active';
+  const pageCount = Math.max(1, Math.ceil(visibleThreads.length / THREADS_PER_PAGE));
+  const page = Math.min(threadQuery ? searchPage : threadPage, pageCount - 1);
+  const pageThreads = useMemo(() => {
+    const offset = page * THREADS_PER_PAGE;
+    if (newestLast) {
+      const end = visibleThreads.length - offset;
+      return visibleThreads.slice(Math.max(0, end - THREADS_PER_PAGE), end);
     }
-  }, [channel, visibleThreads.length]);
+    return visibleThreads.slice(offset, offset + THREADS_PER_PAGE);
+  }, [visibleThreads, newestLast, page]);
+
+  const view = `${channelHash(channel)}/${statusFilter}`;
+  const hasThreads = visibleThreads.length > 0;
+  useLayoutEffect(() => {
+    const feed = feedScrollRef.current;
+    const previous = previousFeed.current;
+    previousFeed.current = { view, query: threadQuery, page, hasThreads };
+    if (!feed) return;
+
+    const firstPosition = newestLast && !threadQuery ? feed.scrollHeight : 0;
+    if (previous?.view !== view) {
+      feed.scrollTop = firstPosition;
+    } else if (brief) {
+      return;
+    } else if (previous.query && !threadQuery) {
+      feed.scrollTop = beforeSearchScroll.current ?? firstPosition;
+    } else if (previous.query !== threadQuery || previous.page !== page) {
+      feed.scrollTop = 0;
+    } else if (!previous.hasThreads && hasThreads) {
+      feed.scrollTop = firstPosition;
+    }
+  }, [view, threadQuery, page, hasThreads, newestLast, brief]);
 
   const activeThread = useMemo(
     () => allThreads.find((c) => c.key === activeThreadKey || c.threadKey === activeThreadKey) || null,
@@ -728,13 +759,13 @@ export const Workspace: React.FC<WorkspaceProps> = ({
     }
   }, [activeThreadKey, drawerTab, activeThreadMessages.length]);
 
-  const openThread = (c: ConversationThread, tab: 'thread' | 'steps' = 'thread', focusInput = false) => {
+  const openThread = useCallback((c: ConversationThread, tab: 'thread' | 'steps' = 'thread', focusInput = false) => {
     setActiveThreadKey(c.key);
     setDrawerTab(tab);
     if (focusInput && tab === 'thread') {
       setTimeout(() => threadInputRef.current?.focus(), 80);
     }
-  };
+  }, []);
 
   const handleSendMainMessage = async () => {
     const trimmed = composerText.trim();
@@ -765,6 +796,8 @@ export const Workspace: React.FC<WorkspaceProps> = ({
       }
       onNotify(targetRepo ? `已发送到 #${targetRepo}，奈克斯正在后台接单处理` : '已发送，奈克斯正在后台接单处理');
       await onRefresh();
+      setThreadPage(0);
+      setSearchPage(0);
       requestAnimationFrame(() => {
         feedEndRef.current?.scrollIntoView({ behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'instant' : 'smooth' });
       });
@@ -802,7 +835,7 @@ export const Workspace: React.FC<WorkspaceProps> = ({
     }
   };
 
-  const draftAcceptance = (c: ConversationThread) => {
+  const draftAcceptance = useCallback((c: ConversationThread) => {
     if (!replyDrafts[c.key]?.trim()) {
       setReplyDrafts(drafts => ({
         ...drafts,
@@ -812,7 +845,7 @@ export const Workspace: React.FC<WorkspaceProps> = ({
       onNotify('此话题已有未发送的草稿，已保留原文');
     }
     openThread(c, 'thread', true);
-  };
+  }, [replyDrafts, onNotify, openThread]);
 
   const availableModelsForOverride = useMemo(() => {
     if (!overrideHarness) return [];
@@ -832,7 +865,93 @@ export const Workspace: React.FC<WorkspaceProps> = ({
   }, [newTask]);
 
   const botName = overview.config.feishu.bot_name || '奈克斯';
-  const brief = channel.kind === 'briefing';
+  const selectedThreadKey = activeThread?.key;
+  const dependencies = overview.state.dependencies;
+  // Draft edits do not change the mounted topic cards.
+  const threadCards = useMemo(() => pageThreads.map((c) => {
+    const row = rowsById.get(c.key);
+    const isSelected = selectedThreadKey === c.key;
+    const isRootLong = c.rootText.length > 380 || c.rootText.split('\n').length > 7;
+    const rootExpanded = Boolean(expandedLongRoots[c.key]);
+    const thinkingExpanded = Boolean(expandedThinkingKeys[c.key]);
+    const statusMeta = getStatusBadgeMeta(c.derivedStatus);
+
+    return (
+      <article
+        key={c.key}
+        className={isSelected ? 'conversation selected' : 'conversation'}
+      >
+        <header className="topic-meta">
+          <span className={'rounded-md border px-2 py-0.5 font-medium ' + statusMeta.badgeClass}>{statusMeta.label}</span>
+          <strong>{c.rootActor}</strong>
+          <span>{c.sourceLabel}</span>
+          <code>{c.repo}</code>
+          {c.ticket && <code>{c.ticket.id}</code>}
+          <time dateTime={c.createdAt}>{formatRelativeTime(c.createdAt)}</time>
+        </header>
+        <h2 className="mt-3 whitespace-pre-wrap text-base font-semibold">
+          {isRootLong && !rootExpanded ? c.rootText.slice(0, 380) + '…' : c.rootText}
+        </h2>
+        {isRootLong && <button type="button" aria-expanded={rootExpanded}
+          onClick={() => setExpandedLongRoots(prev => ({ ...prev, [c.key]: !prev[c.key] }))}
+          className="mt-1 text-xs text-accent hover:underline">{rootExpanded ? '收起原文' : '展开完整需求'}</button>}
+        {c.latestThinking && <button type="button" aria-expanded={thinkingExpanded}
+          onClick={() => setExpandedThinkingKeys(prev => ({ ...prev, [c.key]: !prev[c.key] }))}
+          className="mt-3 flex w-full items-start gap-2 text-left text-sm text-muted hover:text-body">
+          {thinkingExpanded ? <ChevronDown size={16} /> : <ChevronRight size={16} />}
+          <span className={thinkingExpanded ? 'whitespace-pre-wrap' : 'truncate'}>{c.latestThinking}</span>
+        </button>}
+        <div className="topic-report">
+          <div className="mb-1 flex items-center gap-2 text-xs text-muted">
+            <Bot size={16} /><strong>{botName}</strong>
+            <time dateTime={c.latestAt}>{formatRelativeTime(c.latestAt)}</time>
+          </div>
+          {c.latestReply
+            ? <p data-aside-source="summary" className="whitespace-pre-wrap">{c.latestReply}</p>
+            : <p className="text-muted">{dependencies?.[c.key]
+              ? '在话题中查看依赖和合并进度。' : '等待执行进展…'}</p>}
+          {c.question && <p data-aside-source="question" data-tone="waiting" className="brief-question">{c.question}</p>}
+        </div>
+        <footer className="topic-actions">
+          {c.question && <button type="button" className="primary"
+            onClick={() => row?.can_answer ? setAnswering({ row }) : openThread(c, 'thread', true)}>
+            <MessageSquare />{row?.can_answer ? '直接回答' : '在话题中回复'}
+          </button>}
+          {c.derivedStatus === 'ready_review' && c.isOpen && <button type="button" className="action accept"
+            onClick={() => draftAcceptance(c)}><CheckCircle2 />起草验收回复</button>}
+          <button type="button" className="action" onClick={() => openThread(c, 'thread', true)}>
+            <MessagesSquare />{c.replyCount ? c.replyCount + ' 条回复' : '回复话题'}
+          </button>
+          {c.ticket && <>
+            <AskButton row={row} onAsk={setAsking} />
+            {c.prUrl && <a href={c.prUrl} target="_blank" rel="noreferrer" className="action">
+              <GitPullRequest />{c.prLabel || '打开 PR'}<ExternalLink />
+            </a>}
+            <button type="button" className="action" onClick={() => openThread(c, 'steps')}><Terminal />执行步骤</button>
+            {row && <button type="button" className="action" onClick={() => markRead([row], !row.read)}>
+              {row.read ? '标为未读' : '只标已读'}
+            </button>}
+          </>}
+        </footer>
+        {c.ticket && (c.target || c.isOpen) && <details className="topic-engine">
+          <summary><Cpu size={14} />执行信息<ChevronDown size={14} /></summary>
+          <div className="flex flex-wrap items-center gap-2">
+            {c.target && <code className="mr-auto">{c.target.harness} · {c.target.model} ({c.target.think_effort})</code>}
+            {c.isOpen && <>
+              <button type="button" className="action" onClick={() => onOpenSwitchModal(c.ticket!)}>
+                <SlidersHorizontal />切换模型
+              </button>
+              <button type="button" className="action stop" onClick={() => onStopTicket(c.ticket!.id)}><Square />终止</button>
+            </>}
+          </div>
+        </details>}
+      </article>
+    );
+  }), [
+    pageThreads, rowsById, selectedThreadKey, expandedLongRoots, expandedThinkingKeys, botName, dependencies,
+    markRead, openThread, draftAcceptance, onOpenSwitchModal, onStopTicket,
+  ]);
+
   const name = channelName(channel);
   const repoLink = channel.kind === 'repo' ? githubRepositoryLink(channel.repo, overview.config.repositories) : null;
   const openTeamDraft = (repo: string, initialTasks: TeamTask[]) => {
@@ -1247,13 +1366,13 @@ export const Workspace: React.FC<WorkspaceProps> = ({
           <Brand />
           <Breadcrumb group={brief || channel.kind === 'active' || channel.kind === 'inbox' ? '工作台' : '协作频道'} name={name} />
           <button type="button" className="find icon-btn" aria-label={searching ? '关闭搜索' : '搜索'}
-            onClick={() => { if (searching) { setSearching(false); setSearchQuery(''); } else find(); }}>
+            onClick={() => { if (searching) { setSearching(false); changeSearch(''); } else find(); }}>
             {searching ? <X /> : <Search />}
           </button>
           <label className="search-box"><Search size={16} />
             <input type="search" name="filter" autoComplete="off" aria-label="搜索当前视图" placeholder={brief ? '搜索简报…' : '搜索话题、工单或 PR…'}
-              value={searchQuery} ref={searchInput} onChange={e => setSearchQuery(e.target.value)}
-              onKeyDown={e => { if (e.key === 'Escape') { setSearching(false); setSearchQuery(''); e.currentTarget.blur(); } }} />
+              value={searchQuery} ref={searchInput} onChange={e => changeSearch(e.target.value)}
+              onKeyDown={e => { if (e.key === 'Escape') { setSearching(false); changeSearch(''); e.currentTarget.blur(); } }} />
             {!searchQuery && <kbd>{navigator.platform.startsWith('Mac') ? '⌘ K' : 'Ctrl K'}</kbd>}
           </label>
           <button type="button" className="toggle-sync" aria-pressed={autoRefresh}
@@ -1274,7 +1393,11 @@ export const Workspace: React.FC<WorkspaceProps> = ({
           <div className="channel-filters" role="group" aria-label="话题筛选">
             {([{ id: 'all', label: '全部' }, { id: 'running', label: '进行中' }, { id: 'ready', label: '待验收' },
               { id: 'blocked', label: '待拍板' }] as const).map(filter =>
-              <button type="button" key={filter.id} aria-pressed={statusFilter === filter.id} onClick={() => setStatusFilter(filter.id)}>{filter.label}</button>)}
+              <button type="button" key={filter.id} aria-pressed={statusFilter === filter.id} onClick={() => {
+                if (statusFilter === filter.id) return;
+                setStatusFilter(filter.id);
+                resetThreadPages();
+              }}>{filter.label}</button>)}
           </div>
         </div>}
         {channel.kind === 'repo' && overview && (
@@ -1291,7 +1414,18 @@ export const Workspace: React.FC<WorkspaceProps> = ({
           </React.Suspense>
         )}
 
-        <div ref={feedScrollRef} tabIndex={0} aria-label={name} role="region" className={brief ? 'feed' : 'feed stream'}>
+        {pageCount > 1 && <nav className="thread-pages" aria-label="话题分页">
+          <button type="button" className="action" aria-controls="workspace-feed" aria-disabled={page === 0}
+            onClick={() => { if (page > 0) (threadQuery ? setSearchPage : setThreadPage)(page - 1); }}>
+            <ChevronRight className="rotate-180" aria-hidden="true" />上一页
+          </button>
+          <span role="status">第 {page + 1} / {pageCount} 页 · {visibleThreads.length} 条</span>
+          <button type="button" className="action" aria-controls="workspace-feed" aria-disabled={page + 1 === pageCount}
+            onClick={() => { if (page + 1 < pageCount) (threadQuery ? setSearchPage : setThreadPage)(page + 1); }}>
+            下一页<ChevronRight aria-hidden="true" />
+          </button>
+        </nav>}
+        <div id="workspace-feed" ref={feedScrollRef} tabIndex={0} aria-label={name} role="region" className={brief ? 'feed' : 'feed stream'}>
           {channel.kind === 'inbox' && <>
             {approvals.loading && <p role="status" className="text-xs text-slate-400">正在同步发布审批…</p>}
             {approvals.error && <p role="alert" className="text-xs text-amber-300">发布审批同步失败。{approvals.error}</p>}
@@ -1312,86 +1446,7 @@ export const Workspace: React.FC<WorkspaceProps> = ({
                 ? '需要审批、决定和验收的任务会出现在这里。' : '在下方发送任务，开启新的讨论。'}</p>
             </div>
           ) : (
-            visibleThreads.map((c) => {
-              const row = rowsById.get(c.key);
-              const isSelected = activeThread?.key === c.key;
-              const isRootLong = c.rootText.length > 380 || c.rootText.split('\n').length > 7;
-              const rootExpanded = Boolean(expandedLongRoots[c.key]);
-              const thinkingExpanded = Boolean(expandedThinkingKeys[c.key]);
-              const statusMeta = getStatusBadgeMeta(c.derivedStatus);
-
-              return (
-                <article
-                  key={c.key}
-                  className={isSelected ? 'conversation selected' : 'conversation'}
-                >
-                  <header className="topic-meta">
-                    <span className={'rounded-md border px-2 py-0.5 font-medium ' + statusMeta.badgeClass}>{statusMeta.label}</span>
-                    <strong>{c.rootActor}</strong>
-                    <span>{c.sourceLabel}</span>
-                    <code>{c.repo}</code>
-                    {c.ticket && <code>{c.ticket.id}</code>}
-                    <time dateTime={c.createdAt}>{formatRelativeTime(c.createdAt)}</time>
-                  </header>
-                  <h2 className="mt-3 whitespace-pre-wrap text-base font-semibold">
-                    {isRootLong && !rootExpanded ? c.rootText.slice(0, 380) + '…' : c.rootText}
-                  </h2>
-                  {isRootLong && <button type="button" aria-expanded={rootExpanded}
-                    onClick={() => setExpandedLongRoots(prev => ({ ...prev, [c.key]: !prev[c.key] }))}
-                    className="mt-1 text-xs text-accent hover:underline">{rootExpanded ? '收起原文' : '展开完整需求'}</button>}
-                  {c.latestThinking && <button type="button" aria-expanded={thinkingExpanded}
-                    onClick={() => setExpandedThinkingKeys(prev => ({ ...prev, [c.key]: !prev[c.key] }))}
-                    className="mt-3 flex w-full items-start gap-2 text-left text-sm text-muted hover:text-body">
-                    {thinkingExpanded ? <ChevronDown size={16} /> : <ChevronRight size={16} />}
-                    <span className={thinkingExpanded ? 'whitespace-pre-wrap' : 'truncate'}>{c.latestThinking}</span>
-                  </button>}
-                  <div className="topic-report">
-                    <div className="mb-1 flex items-center gap-2 text-xs text-muted">
-                      <Bot size={16} /><strong>{botName}</strong>
-                      <time dateTime={c.latestAt}>{formatRelativeTime(c.latestAt)}</time>
-                    </div>
-                    {c.latestReply
-                      ? <p data-aside-source="summary" className="whitespace-pre-wrap">{c.latestReply}</p>
-                      : <p className="text-muted">{overview.state.dependencies?.[c.key]
-                        ? '在话题中查看依赖和合并进度。' : '等待执行进展…'}</p>}
-                    {c.question && <p data-aside-source="question" data-tone="waiting" className="brief-question">{c.question}</p>}
-                  </div>
-                  <footer className="topic-actions">
-                    {c.question && <button type="button" className="primary"
-                      onClick={() => row?.can_answer ? setAnswering({ row }) : openThread(c, 'thread', true)}>
-                      <MessageSquare />{row?.can_answer ? '直接回答' : '在话题中回复'}
-                    </button>}
-                    {c.derivedStatus === 'ready_review' && c.isOpen && <button type="button" className="action accept"
-                      onClick={() => draftAcceptance(c)}><CheckCircle2 />起草验收回复</button>}
-                    <button type="button" className="action" onClick={() => openThread(c, 'thread', true)}>
-                      <MessagesSquare />{c.replyCount ? c.replyCount + ' 条回复' : '回复话题'}
-                    </button>
-                    {c.ticket && <>
-                      <AskButton row={row} onAsk={setAsking} />
-                      {c.prUrl && <a href={c.prUrl} target="_blank" rel="noreferrer" className="action">
-                        <GitPullRequest />{c.prLabel || '打开 PR'}<ExternalLink />
-                      </a>}
-                      <button type="button" className="action" onClick={() => openThread(c, 'steps')}><Terminal />执行步骤</button>
-                      {row && <button type="button" className="action" onClick={() => markRead([row], !row.read)}>
-                        {row.read ? '标为未读' : '只标已读'}
-                      </button>}
-                    </>}
-                  </footer>
-                  {c.ticket && (c.target || c.isOpen) && <details className="topic-engine">
-                    <summary><Cpu size={14} />执行信息<ChevronDown size={14} /></summary>
-                    <div className="flex flex-wrap items-center gap-2">
-                      {c.target && <code className="mr-auto">{c.target.harness} · {c.target.model} ({c.target.think_effort})</code>}
-                      {c.isOpen && <>
-                        <button type="button" className="action" onClick={() => onOpenSwitchModal(c.ticket!)}>
-                          <SlidersHorizontal />切换模型
-                        </button>
-                        <button type="button" className="action stop" onClick={() => onStopTicket(c.ticket!.id)}><Square />终止</button>
-                      </>}
-                    </div>
-                  </details>}
-                </article>
-              );
-            })
+            threadCards
           )}
           <div ref={feedEndRef} />
         </div>

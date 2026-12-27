@@ -109,6 +109,8 @@
 .channel-filters button { color: var(--color-muted); font-size: 13px; font-weight: 500; padding: 6px 14px; border-radius: 7px; }
 .channel-filters [aria-pressed=true] { color: var(--color-accent); background: var(--color-selected); }
 .channel-filters button:hover { color: var(--color-ink); }
+.thread-pages { display: flex; align-items: center; justify-content: center; gap: 8px; padding: 4px 12px; color: var(--color-muted); font-size: 13px; }
+.thread-pages button[aria-disabled=true] { opacity: .5; cursor: default; }
 .channel-empty { margin: auto; text-align: center; padding-block: 28px; color: var(--color-muted); }
 .channel-empty > svg { width: 30px; height: 30px; margin: auto; color: var(--color-accent); }
 .channel-empty h2 { margin-block: 14px 6px; font-size: 17px; color: var(--color-ink); font-weight: 600; }
