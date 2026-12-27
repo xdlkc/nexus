@@ -372,7 +372,7 @@ pub struct TicketSummary {
 }
 
 /// Structured report status emitted by a Worker Assignment.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, clap::ValueEnum)]
 #[serde(rename_all = "lowercase")]
 pub enum ReportStatus {
     Progress,

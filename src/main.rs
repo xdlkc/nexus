@@ -163,12 +163,12 @@ async fn run_sop(action: SopCommands) -> anyhow::Result<()> {
 
 #[derive(Subcommand, Debug)]
 enum WorkerCommands {
-    /// Report structured worker outcome (`ready`, `waiting`, `blocked`, `failed`, `dropped`).
+    /// Report structured worker progress or outcome.
     Report {
         #[arg(long)]
         ticket_id: Option<String>,
-        #[arg(long, default_value = "ready")]
-        status: String,
+        #[arg(long, value_enum, default_value = "ready")]
+        status: ReportStatus,
         #[arg(long)]
         summary: String,
         #[arg(long)]
@@ -409,7 +409,7 @@ async fn main() -> anyhow::Result<()> {
         }
         Commands::Worker { action } => {
             let client = reqwest::Client::new();
-            match action {
+            let request = match action {
                 WorkerCommands::Report {
                     ticket_id,
                     status,
@@ -425,31 +425,18 @@ async fn main() -> anyhow::Result<()> {
                     let base = api_url
                         .or_else(|| std::env::var("NEXUS_API_URL").ok())
                         .unwrap_or_else(|| "http://127.0.0.1:3082".to_owned());
-                    let rep_status = match status.as_str() {
-                        "waiting" => ReportStatus::Waiting,
-                        "blocked" => ReportStatus::Blocked,
-                        "failed" => ReportStatus::Failed,
-                        "dropped" => ReportStatus::Dropped,
-                        "progress" => ReportStatus::Progress,
-                        _ => ReportStatus::Ready,
-                    };
                     let payload = WorkerReportPayload {
                         ticket_id: tid,
                         assignment_id: std::env::var("NEXUS_ASSIGNMENT_ID").ok(),
-                        status: rep_status,
+                        status,
                         summary,
                         question,
                         pull_request_thread_key: pr_thread,
                         pull_request_url: pr_url,
                     };
-                    let resp: serde_json::Value = client
+                    client
                         .post(format!("{}/api/worker/report", base.trim_end_matches('/')))
                         .json(&payload)
-                        .send()
-                        .await?
-                        .json()
-                        .await?;
-                    println!("{}", serde_json::to_string_pretty(&resp)?);
                 }
                 WorkerCommands::Read {
                     uri,
@@ -460,17 +447,12 @@ async fn main() -> anyhow::Result<()> {
                     let base = api_url
                         .or_else(|| std::env::var("NEXUS_API_URL").ok())
                         .unwrap_or_else(|| "http://127.0.0.1:3082".to_owned());
-                    let resp: serde_json::Value = client
+                    client
                         .get(format!("{}/api/worker/read", base.trim_end_matches('/')))
                         .query(&[
                             ("uri", uri.as_str()),
                             ("ticket_id", tid.as_deref().unwrap_or("")),
                         ])
-                        .send()
-                        .await?
-                        .json()
-                        .await?;
-                    println!("{}", serde_json::to_string_pretty(&resp)?);
                 }
                 WorkerCommands::Handback {
                     trigger_id,
@@ -489,17 +471,12 @@ async fn main() -> anyhow::Result<()> {
                         trigger_id,
                         reason,
                     };
-                    let resp: serde_json::Value = client
+                    client
                         .post(format!(
                             "{}/api/worker/handback",
                             base.trim_end_matches('/')
                         ))
                         .json(&payload)
-                        .send()
-                        .await?
-                        .json()
-                        .await?;
-                    println!("{}", serde_json::to_string_pretty(&resp)?);
                 }
                 WorkerCommands::SwitchTarget {
                     harness,
@@ -529,18 +506,26 @@ async fn main() -> anyhow::Result<()> {
                         reason,
                         git_status_diff: None,
                     };
-                    let resp: serde_json::Value = client
+                    client
                         .post(format!(
                             "{}/api/worker/switch-target",
                             base.trim_end_matches('/')
                         ))
                         .json(&payload)
-                        .send()
-                        .await?
-                        .json()
-                        .await?;
-                    println!("{}", serde_json::to_string_pretty(&resp)?);
                 }
+            };
+            let response = request.send().await?;
+            let status = response.status();
+            let body = response.text().await?;
+            let value = match serde_json::from_str::<serde_json::Value>(&body) {
+                Ok(value) => value,
+                Err(_) if !status.is_success() => anyhow::bail!("HTTP {status}: {}", body.trim()),
+                Err(error) => return Err(error.into()),
+            };
+            println!("{}", serde_json::to_string_pretty(&value)?);
+            if !status.is_success() || value["ok"] == false {
+                let error = value["error"].as_str().unwrap_or("worker request rejected");
+                anyhow::bail!("HTTP {status}: {error}");
             }
         }
     }
