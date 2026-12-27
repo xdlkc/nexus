@@ -1,6 +1,7 @@
 //! SQLite persistence (`SqliteStore` in WAL mode) for `EngineState`, source cursors, and runtime settings.
 
 mod budgets;
+pub(crate) mod retest;
 
 use crate::core::engine::EngineState;
 use rusqlite::{Connection, OptionalExtension, params};
@@ -41,6 +42,7 @@ impl SqliteStore {
             );",
         )?;
         budgets::initialize(&conn)?;
+        retest::initialize(&conn)?;
         Ok(Self {
             conn: Mutex::new(conn),
         })
@@ -69,6 +71,7 @@ impl SqliteStore {
             );",
         )?;
         budgets::initialize(&conn)?;
+        retest::initialize(&conn)?;
         Ok(Self {
             conn: Mutex::new(conn),
         })
@@ -105,10 +108,24 @@ impl SqliteStore {
         updated_cursors: &[(String, String)],
         now: &str,
     ) -> anyhow::Result<()> {
+        self.save_poll_with_merges(state, source_id, updated_cursors, now, &[])
+    }
+
+    pub(crate) fn save_poll_with_merges(
+        &self,
+        state: &EngineState,
+        source_id: &str,
+        updated_cursors: &[(String, String)],
+        now: &str,
+        merges: &[crate::infra::retest::Source],
+    ) -> anyhow::Result<()> {
         let json_str = serde_json::to_string(state)?;
         let mut conn = self.conn.lock().map_err(|e| anyhow::anyhow!("{e}"))?;
         let tx = conn.transaction()?;
         Self::upsert_engine_state(&tx, &json_str, now)?;
+        for source in merges {
+            retest::prepare(&tx, source)?;
+        }
         for (key, value) in updated_cursors {
             Self::upsert_cursor(&tx, source_id, key, value, now)?;
         }

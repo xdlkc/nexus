@@ -242,6 +242,7 @@ export interface TeamTickets {
 }
 
 export interface NexusOverview {
+  retest?: import('../api/retest').RetestIndex | null;
   briefing?: Record<string, import('../api/briefing').BriefItem>;
   team_dispatch_presets?: Record<string, ExecutionTarget>;
   state: {

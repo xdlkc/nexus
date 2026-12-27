@@ -6,6 +6,7 @@ mod briefing;
 mod changes;
 mod dependencies;
 mod lessons;
+mod retest;
 mod stream;
 
 use crate::config::{AgentIdentityConfig, NexusConfig, ToolProbe, probe_environment};
@@ -148,6 +149,9 @@ pub fn build_http_router(state: SharedAppState) -> Router {
         .route("/", get(handle_dashboard))
         .route("/assets/{*path}", get(handle_web_asset))
         .route("/api/overview", get(handle_get_overview))
+        .route("/api/retest", get(retest::list))
+        .route("/api/retest/format", post(retest::save))
+        .route("/api/retest/draft", post(retest::edit))
         .route("/api/state", get(handle_get_state))
         .route("/api/tickets", get(handle_get_tickets))
         .route("/api/tickets/stop", post(handle_stop_ticket))
@@ -268,6 +272,7 @@ struct OverviewQuery {
 struct Overview {
     state: EngineState,
     briefing: BTreeMap<String, crate::core::briefing::BriefItem>,
+    retest: Option<retest::Index>,
     config: NexusConfig,
     team_dispatch_presets: BTreeMap<&'static str, ExecutionTarget>,
     memory: String,
@@ -281,6 +286,7 @@ async fn handle_get_overview(
     let config = app.config.lock().unwrap().clone();
     // Infer presentation fields on a snapshot, never mutate live tickets on a GET.
     let mut state = app.engine.lock().unwrap().state.clone();
+    let retest = retest::index(&app.store, &config, &state).ok();
     let briefing = state
         .tickets
         .values()
@@ -320,6 +326,7 @@ async fn handle_get_overview(
     Json(Overview {
         state,
         briefing,
+        retest,
         team_dispatch_presets: dependencies::team_presets(&config),
         config,
         memory,

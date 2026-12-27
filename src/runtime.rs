@@ -233,11 +233,17 @@ where
                 staged.thread_closed(&thread_key, &outcome, now);
             }
 
-            self.store.save_poll_checkpoint(
+            let merges = if kind == SourceKindId::Github && closed_threads > 0 {
+                crate::infra::retest::new_merges(&live.state, &staged.state)
+            } else {
+                Vec::new()
+            };
+            self.store.save_poll_with_merges(
                 &staged.state,
                 source_id,
                 &poll.updated_cursors,
                 now,
+                &merges,
             )?;
             *live = staged;
             summary.polled_triggers += polled_triggers;

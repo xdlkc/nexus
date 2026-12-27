@@ -8,6 +8,10 @@ Nexus persists all state in `<state_dir>/nexus.db` using SQLite in `WAL` (`Write
 - `source_cursors (source_id TEXT NOT NULL, cursor_key TEXT NOT NULL, cursor_val TEXT NOT NULL, updated_at TEXT NOT NULL, PRIMARY KEY (source_id, cursor_key))`
 - `runtime_settings (key TEXT PRIMARY KEY, value_json TEXT NOT NULL, updated_at TEXT NOT NULL)`
 - `execution_debits (id, ticket_id, assignment_id, repo, target_json, credits, kind, started_at_ms)`
+- `retest_formats (repo PRIMARY KEY, version, pattern, enabled)`
+- `retest_drafts (repo, number, ticket_id, title, merged_at, format_version, body, revision, reviewed, PRIMARY KEY (repo, number))`
+
+[Retest drafts](008-retest-drafts.md) are local to this console instance. The GitHub poll commits any new draft in the same transaction as the engine snapshot and source cursors. Subsequent format and draft edits use separate versions and leave the engine untouched.
 
 Every domain transition (`receive_trigger`, `accept_ticket`, `switch_execution_target`, `record_worker_report`, `thread_closed`) commits atomically to `engine_state` together with any queued `OutboxMessage` and `Effect` records.
 
