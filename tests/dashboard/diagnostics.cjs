@@ -103,3 +103,30 @@ test('verified services show only returned identifiers and independent badges', 
   assert.match(card(html,'钉钉 DWS'), /已验证.*test-chat/);
   assert.match(card(html,'Google Workspace (GWS)'), /已验证.*me@example.org/);
 });
+
+test('overview validators retain snapshot identity and ignore aborted, failed and other tool variants', async t => {
+  const { getOverview } = await import('../../web/src/api/client.ts');
+  const cache = {}, abort = new AbortController();
+  const read = (tools = false, signal = new AbortController().signal) => getOverview(tools, signal, cache);
+  const requests = [];
+  const replies = [
+    Response.json({ state: 1 }, { headers: { ETag: '"one"' } }),
+    new Response(null, {status: 503}),
+    Response.json({ state: 2 }, { headers: { ETag: '"stale"' } }),
+    new Response(null, {status: 304}),
+    Response.json({ state: 3 }),
+    new Response(null, {status: 304}),
+  ];
+  t.mock.method(globalThis, 'fetch', async (_, opts) => {
+    requests.push(opts.headers?.['If-None-Match']);
+    if (opts.signal === abort.signal) abort.abort();
+    return replies.shift();
+  });
+  const first = await read();
+  await assert.rejects(read(), /503/);
+  await assert.rejects(read(false, abort.signal), {name:'AbortError'});
+  assert.equal(await read(), first);
+  assert.deepEqual(await read(true), {state:3});
+  await assert.rejects(read(), /304/);
+  assert.deepEqual(requests, [undefined, '"one"', '"one"', '"one"', undefined, undefined]);
+});

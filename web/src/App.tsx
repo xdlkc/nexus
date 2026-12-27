@@ -30,7 +30,7 @@ import {
 import {
   dispatchSimulatedChat,
   getIdentityStatus,
-  getOverview,
+  getOverview, type OverviewCache,
   getWorkerModels,
   saveMemoryContent,
   setAcceptMode,
@@ -57,7 +57,8 @@ import { WorkspaceProfiles } from './components/WorkspaceProfiles';
 import { SearchableSelect } from './components/SearchableSelect';
 import { SignalInbox } from './components/SignalInbox';
 import { Workspace } from './components/Workspace';
-import { taskReducer } from './workspaceState';
+import { usePages } from './components/Pagination';
+import { createTaskStore } from './workspaceState';
 import { Brand, Breadcrumb, Modal, NavItem, PageHeading } from './components/WorkspaceShell';
 import {
   DEFAULT_TICKET_FILTERS,
@@ -97,13 +98,14 @@ export default function App() {
   const [identityError, setIdentityError] = useState<string | null>(null);
   const [autoRefresh, setAutoRefresh] = useState(true);
   // Keep unsent tasks in this tab across workspace/admin unmounts.
-  const [taskDrafts, updateTasks] = React.useReducer(taskReducer, new Map());
+  const [tasks] = useState(createTaskStore);
   const [taskRepo, setTaskRepo] = useState<string>();
   const [toast, setToast] = useState<string | null>(null);
   const toastTimer = useRef<number | undefined>(undefined);
   const [pending, setPending] = useState<Set<string>>(new Set());
+  const overviewCache = useRef<OverviewCache>({});
   const readOverview = useCallback(
-    (_key: string, signal: AbortSignal) => getOverview(false, signal), [],
+    (_key: string, signal: AbortSignal) => getOverview(false, signal, overviewCache.current), [],
   );
   const { data: overview, error: overviewError, refresh: loadOverview } = usePolling(
     'overview', readOverview, autoRefresh,
@@ -323,6 +325,9 @@ export default function App() {
 
   const filteredTickets = useMemo(() => filterTickets(tickets, ticketFilters), [tickets, ticketFilters]);
 
+  const ticketPages = usePages(viewMode === 'admin' && activeTab === 'tickets' ? filteredTickets : [],
+    JSON.stringify(ticketFilters), '工单');
+
   const changeTicketFilters = (changes: Partial<TicketFilters>) => {
     setTicketFilters((current) => ({ ...current, ...changes }));
   };
@@ -531,7 +536,7 @@ export default function App() {
       ) : viewMode === 'workspace' ? (
         <Workspace
           overview={overview}
-          taskDrafts={taskDrafts} updateTasks={updateTasks} taskRepo={taskRepo} setTaskRepo={setTaskRepo}
+          tasks={tasks} taskRepo={taskRepo} setTaskRepo={setTaskRepo}
           harnessCatalogs={harnessCatalogs}
           onRefresh={loadOverview}
           onOpenSwitchModal={openSwitchModal}
@@ -778,6 +783,7 @@ export default function App() {
                 )}
               </div>
 
+              {ticketPages.controls}
               {/* Tickets Table */}
               <div className="rounded-2xl border border-slate-800/90 bg-panel overflow-hidden shadow-xl">
                 <div className="overflow-x-auto">
@@ -798,7 +804,7 @@ export default function App() {
                           <td colSpan={6} className="py-8 text-center text-slate-400">没有匹配的工单</td>
                         </tr>
                       )}
-                      {filteredTickets.map((t) => {
+                      {ticketPages.items.map((t) => {
                         const lastAsg = latestAssignment(t);
                         const target = lastAsg?.target;
                         const report = lastAsg?.latest_report;

@@ -1,4 +1,4 @@
-import { useEffect, useRef, type MouseEvent, type ReactNode } from 'react';
+import { useLayoutEffect, useRef, type MouseEvent, type ReactNode } from 'react';
 import {
   Activity, Bot, CheckCheck, ChevronDown, ChevronRight, FolderGit2, Globe, Inbox, Layers,
   ListChecks, MessageCircle, MessagesSquare, Orbit, Radio, Settings2, GitPullRequest, X,
@@ -62,16 +62,46 @@ export function Brand() {
   return <div className="brand" translate="no"><Orbit aria-hidden="true" /> Nexus</div>;
 }
 
+// Native focus restoration only works if close() runs while the dialog is
+// connected. Passive effect cleanup runs too late, after React removes it.
+export function useModal() {
+  const ref = useRef<HTMLDialogElement>(null);
+  useLayoutEffect(() => {
+    const dialog = ref.current!;
+    const opener = document.activeElement;
+    const tool = opener instanceof HTMLElement && opener.dataset.tool;
+    dialog.showModal();
+    return () => {
+      dialog.close();
+      // A successful action may remove the opener or its entire parent.
+      // Let any new dialog or navigation take focus before falling back.
+      queueMicrotask(() => {
+        if (document.activeElement !== document.body) return;
+        const parent = Array.from(document.querySelectorAll('dialog[open]')).at(-1);
+        const candidates = [
+          opener,
+          parent?.querySelector('button:enabled, textarea:enabled, input:enabled'),
+          tool && document.querySelector(`.briefing [data-tool="${tool}"]`),
+          tool && document.querySelector('.mobile-nav button'),
+          document.querySelector('.thread [aria-pressed=true]'),
+          document.querySelector('.toolbar .new-task'),
+          document.getElementById('main'),
+        ];
+        for (const node of candidates) {
+          if (node instanceof HTMLElement && node.isConnected) node.focus();
+          if (document.activeElement !== document.body) break;
+        }
+      });
+    };
+  }, []);
+  return ref;
+}
+
 // Native dialogs keep the underlying workspace inert, including during nested flows.
 export function Modal({ label, className = '', children, onClose }: {
   label: string; className?: string; children: ReactNode; onClose: () => void;
 }) {
-  const ref = useRef<HTMLDialogElement>(null);
-  useEffect(() => {
-    const dialog = ref.current!;
-    dialog.showModal();
-    return () => dialog.close();
-  }, []);
+  const ref = useModal();
   return <dialog ref={ref} className={'modal ' + className} aria-label={label}
     onCancel={e => { e.preventDefault(); onClose(); }}
     onClick={e => {

@@ -5,7 +5,8 @@ import { example, isCurrent } from '../api/aside';
 import { AskButton } from './Aside';
 import type { TeamTask } from '../api/dependencies';
 import { TeamRehearsal } from './TeamRehearsal';
-import { PageHeading } from './WorkspaceShell';
+import { usePages } from './Pagination';
+import { PageHeading, useModal } from './WorkspaceShell';
 import { PlanReminder, Tools, type ToolsProps } from './WorkspaceTools';
 
 const labels = {
@@ -40,6 +41,7 @@ export function Briefing({ rows, search, approvals, active, emptyWorkspace, onNa
   const { tabs, current, pendingRead } = briefQueue(rows, search, tab);
   const items = current.items;
   const deliveries = unreadDeliveries(items);
+  const pages = usePages(items, JSON.stringify([current.label, search]), '简报');
   const fresh = emptyWorkspace && !approvals && !search && !overview.plans?.revision;
   const [demoOpen, setDemoOpen] = useState<boolean | null>(null);
   const showDemo = demoOpen ?? fresh;
@@ -57,7 +59,7 @@ export function Briefing({ rows, search, approvals, active, emptyWorkspace, onNa
       <section className="min-w-0" aria-label="交接队列">
         {approvals > 0 && <button type="button" onClick={() => onNavigate('inbox')}
           className="mb-3 flex w-full items-center gap-2 rounded-xl border border-amber-400/30 bg-amber-500/10 p-3 text-left text-sm text-amber-200">
-          <Inbox className="size-4" /> 有 {approvals} 项发布审批待处理，前往收件箱 <ArrowRight className="ml-auto size-4" />
+          <Inbox className="size-4" /> 有 {approvals} 项发布审批待处理，前往待办与审批 <ArrowRight className="ml-auto size-4" />
         </button>}
         <PlanReminder {...tools} />
         <div className="queue-tabs" role="group" aria-label="简报筛选">
@@ -75,7 +77,8 @@ export function Briefing({ rows, search, approvals, active, emptyWorkspace, onNa
             <CheckCheck /> 将 {deliveries.length} 项已交付或合并的结果标为已读
           </button>
         </div>}
-        {items.map(row => {
+        {pages.controls}
+        {pages.items.map(row => {
           const planId = row.ticket?.plan_id;
           const prior = row.ticket?.inputs?.slice().reverse().find(i => i.from_person && !i.handed_back_reason
             && i.kind.type === 'router_note' && i.id.startsWith('follow-up:visual:'));
@@ -171,7 +174,7 @@ interface AnswerProps {
 }
 
 export function AnswerDialog({ row, current, initialText, carried, onClose, onSuccess, onRefresh }: AnswerProps) {
-  const dialog = useRef<HTMLDialogElement>(null);
+  const dialog = useModal();
   const input = useRef<HTMLTextAreaElement>(null);
   const [text, setText] = useState(initialText ?? '');
   const [alternatives, setAlternatives] = useState<ReturnType<typeof asideOption> | null>(null);
@@ -185,10 +188,7 @@ export function AnswerDialog({ row, current, initialText, carried, onClose, onSu
   const options = questionOptions(row.question);
   const prompt = options.length ? row.question.split('\n').slice(0, -options.length).join('\n') : row.question;
   useEffect(() => {
-    const el = dialog.current!;
-    el.showModal();
     if (matchMedia('(pointer: fine)').matches) input.current?.focus();
-    return () => el.close();
   }, []);
 
   function choose(option: string) {

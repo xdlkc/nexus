@@ -57,7 +57,10 @@ def ticket(key, status):
     return data
 
 
-class Workbench:
+class BrowserCase(unittest.TestCase):
+    def prepare(self, directory):
+        pass
+
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
@@ -72,6 +75,7 @@ class Workbench:
                       repositories={}, allowed_actors=[], allowed_bots=[], proactive_rules=[],
                       router_llm=dict(provider="test", model="test", think_effort="medium", max_turns=1))
         (Path(tmp.name) / "config.json").write_text(json.dumps(config))
+        self.prepare(Path(tmp.name))
         proc = subprocess.Popen([NEXUS, "start", "--state-dir", tmp.name], cwd=ROOT,
                                 env={"HOME": tmp.name, "PATH": tmp.name}, stdout=subprocess.DEVNULL)
         self.addCleanup(proc.wait, 5)
@@ -88,6 +92,7 @@ class Workbench:
             self.fail("Nexus did not start")
         self.errors, self.posts, self.tickets = [], [], {}
         self.revision = "rev-1"
+        self.diff_lines = 1
         width, height = self.size
         self.mobile = width < 1024
         context = browser.new_context(viewport=dict(width=width, height=height),
@@ -96,7 +101,6 @@ class Workbench:
         self.page = context.new_page()
         self.page.set_default_timeout(5000)
         self.page.on("pageerror", lambda error: self.errors.append(str(error)))
-        self.page.route("**/api/**", self.route)
         self.task = self.page.get_by_label("发送新任务")
         self.repo = self.page.get_by_label("任务仓库")
         self.plans = self.page.locator("dialog[aria-labelledby=plans-title]")
@@ -104,13 +108,23 @@ class Workbench:
     def tearDown(self):
         self.assertEqual(self.errors, [])
 
+    def start(self, route="#workspace"):
+        self.page.goto(self.url + "/" + route)
+        expect(self.page.locator(".toolbar")).to_be_visible()
+
+
+class Workbench:
+    def setUp(self):
+        super().setUp()
+        self.page.route("**/api/**", self.route)
+
     def route(self, route):
         req = route.request
         url = urlparse(req.url)
         path = url.path
         if req.method == "POST":
             self.posts.append((path, req.post_data_json))
-            if path == "/api/triggers":
+            if path == "/api/triggers" or (self.diff_lines > 1 and path == "/api/tickets/tkt-1/rework"):
                 return route.fulfill(json={"ok": True})
             if not path.startswith("/api/plans") or req.post_data_json.get("action") == "dispatch":
                 self.errors.append("Unexpected write " + path)
@@ -123,6 +137,9 @@ class Workbench:
                 key: dict(kind="review", revision="a" * 64, at=NOW, can_answer=False)
                 for key, t in self.tickets.items() if t["status"] == "open" and t["assignments"][0]["status"] == "ended"
             }
+            for key, row in overview["briefing"].items():
+                if self.tickets[key]["assignments"][0]["latest_report"]["status"] == "waiting":
+                    row.update(kind="question", can_answer=True)
             return route.fulfill(json=overview)
         if path == "/api/worker/models":
             return route.fulfill(json={"harnesses": {"codex": {
@@ -140,16 +157,12 @@ class Workbench:
             if endpoint == "checkpoints":
                 return route.fulfill(json=dict(**base, checkpoints=[], head_oid="abcdef01", clean=False))
             if endpoint == "diff":
-                line = dict(old_line=None, new_line=5, text="drawChart()")
-                file = dict(path="chart.ts", binary=False, untracked=False, additions=1, deletions=0,
-                            hunks=[dict(header="@@ -4,0 +5,1 @@", lines=[line])])
+                lines = [dict(old_line=None, new_line=5+i, text="drawChart()") for i in range(self.diff_lines)]
+                file = dict(path="chart.ts", binary=False, untracked=False, additions=len(lines), deletions=0,
+                            hunks=[dict(header=f"@@ -4,0 +5,{len(lines)} @@", lines=lines)])
                 return route.fulfill(json=dict(**base, base_oid="abcdef00", head_oid="abcdef01",
                                                files=[file], truncated=False, revision=self.revision))
         route.continue_()
-
-    def start(self, route="#workspace"):
-        self.page.goto(self.url + "/" + route)
-        expect(self.page.locator(".toolbar")).to_be_visible()
 
     def rail(self):
         if self.mobile:
@@ -243,12 +256,7 @@ class Workbench:
         expect(self.repo).to_have_value(ALPHA)
         expect(self.task).to_have_value("同文任务")
 
-    def test_35_annotation_back_forward_and_discard(self):
-        self.start("#workspace/general")
-        self.nav("交接简报")
-        self.nav("正在执行")
-        self.page.go_back()
-        self.tool("看图提改")
+    def load_screenshot(self):
         png = self.page.evaluate("""() => {
           const canvas = document.createElement('canvas');
           canvas.width = 390; canvas.height = 844;
@@ -257,6 +265,14 @@ class Workbench:
         self.page.get_by_label("选择本机截图").set_input_files(
             dict(name="screen.png", mimeType="image/png", buffer=base64.b64decode(png)))
         expect(self.page.get_by_text("390 × 844")).to_be_visible()
+
+    def test_35_annotation_back_forward_and_discard(self):
+        self.start("#workspace/general")
+        self.nav("交接简报")
+        self.nav("正在执行")
+        self.page.go_back()
+        self.tool("看图提改")
+        self.load_screenshot()
         self.page.get_by_label("页面名称").fill("订单")
         self.page.locator("dialog canvas").click(position={"x": 60, "y": 60})
         self.page.get_by_label("位置名称").fill("折线图")
@@ -318,7 +334,6 @@ class Workbench:
         self.page.go_back()
         expect(cards).to_have_count(1)
         expect(cards).to_contain_text("tkt-11")
-
 
     def test_48_settings_roundtrip_and_progress_discard(self):
         self.start()
@@ -575,13 +590,347 @@ class Workbench:
         expect(self.plans.locator('[aria-invalid="true"]')).to_have_count(2)
         self.assertEqual(self.posts, [])
 
+    def test_54_crosshair_tracks_long_image_and_zoom(self):
+        self.start()
+        self.tool("看图提改")
+        self.load_screenshot()
+        p = self.page
+        board = p.get_by_role("button", name=re.compile("截图画布"))
+        crosshair = p.locator('button[aria-label^="截图画布"] + svg.lucide')
 
-class Desktop(Workbench, unittest.TestCase):
+        def center():
+            expect(crosshair).to_be_in_viewport(ratio=.95)
+            return crosshair.evaluate("""el => {
+              const r = el.getBoundingClientRect(), v = el.parentElement.parentElement;
+              const frame = v.getBoundingClientRect();
+              if (r.top < frame.top - 1 || r.bottom > frame.top + v.clientHeight + 1 ||
+                  r.left < frame.left - 1 || r.right > frame.left + v.clientWidth + 1)
+                throw Error('crosshair clipped by scrollport');
+              return [r.x + r.width / 2, r.y + r.height / 2];
+            }""")
+
+        def mark(number, coordinates):
+            before = center()
+            p.keyboard.press("Enter")
+            expect(p.get_by_text(coordinates, exact=True)).to_be_visible()
+            dot = p.locator("dialog svg circle[fill='#be123c']").nth(number - 1)
+            expect(dot).to_be_in_viewport()
+            after = dot.evaluate("""e => {
+              const r=e.getBoundingClientRect(); return [r.x+r.width/2, r.y+r.height/2];
+            }""")
+            for a, b in zip(before, after):
+                self.assertAlmostEqual(a, b, delta=1)
+
+        p.get_by_label("页面名称").press("Shift+Tab")
+        expect(board).to_be_focused()
+        center()
+        p.keyboard.press("ArrowRight")
+        mark(1, "205, 422")
+        p.keyboard.press("Shift+Tab")
+        expect(button(p, "放大 2×")).to_be_focused()
+        p.keyboard.press("Enter")
+        expect(button(p, "适应宽度")).to_be_visible()
+        center()
+        p.keyboard.press("Tab")
+        expect(board).to_be_focused()
+        for key in ["ArrowDown"] * 25 + ["ArrowRight"] * 18 + ["Shift+ArrowLeft"]:
+            p.keyboard.press(key)
+        mark(2, "384, 672")
+        for key in ["ArrowUp"] * 65 + ["ArrowLeft"] * 38:
+            p.keyboard.press(key)
+        mark(3, "4, 22")
+
+    def test_59_return_focus_on_exit_and_nested_dialogs(self):
+        if not self.mobile:
+            self.page.set_viewport_size(dict(width=1440, height=900))
+        self.start()
+        p = self.page
+        for name, close in [("新建任务", "关闭新建任务"), ("拆开跟进", "关闭多件托付"),
+                            ("看图提改", "关闭看图提改"), ("只问一下", "关闭旁问"),
+                            ("试写复测稿", "关闭复测草稿")]:
+            opener = button(p, name)
+            opener.press("Enter")
+            expect(button(p, close)).to_be_visible()
+            p.keyboard.press("Escape")
+            expect(opener).to_be_focused()
+            p.keyboard.press("Tab")
+            self.assertFalse(p.evaluate("document.activeElement.matches('body, .skip-link')"))
+            opener.press("Enter")
+            button(p, close).press("Enter")
+            expect(opener).to_be_focused()
+        button(p, "只问一下").press("Enter")
+        button(p, "上次怎么定的？").press("Enter")
+        button(p, "带回这一句").press("Enter")
+        expect(p.get_by_label("给当前工单的答复")).to_be_visible()
+        p.keyboard.press("Escape")
+        expect(button(p, "继续编辑")).to_be_focused()
+        p.keyboard.press("Escape")
+        expect(button(p, "只问一下")).to_be_focused()
+        if self.mobile:
+            # Selecting a tool replaces the entire launcher dialog.
+            button(p, "工具").press("Enter")
+            button(p.get_by_role("dialog"), "看图提改").press("Enter")
+            expect(button(p, "关闭看图提改")).to_be_visible()
+            p.keyboard.press("Escape")
+            expect(button(p, "工具")).to_be_focused()
+        self.assertEqual(self.posts, [])
+
+    def test_59_replaced_plan_launcher(self):
+        self.start()
+        p = self.page
+        button(p, "拆开跟进").press("Enter")
+        button(self.plans, "保存这 3 件").click()
+        # The empty brief and its opener are replaced by the queue and tool rail.
+        expect(p.locator(".tool-rail [data-tool=plans]")).to_contain_text("打开托付")
+        button(self.plans, "关闭多件托付").click()
+        expect(button(p, "工具" if self.mobile else "打开托付")).to_be_focused()
+
+    def test_60_model_combobox_accessibility_tree(self):
+        self.start("#admin/settings/models")
+        p = self.page
+        trigger = button(p, "执行引擎")
+        expect(trigger).to_contain_text("codex")
+        expect(trigger).to_have_attribute("aria-expanded", "false")
+        trigger.press("Enter")
+        box = p.get_by_role("combobox", name="搜索选项")
+        choices = p.get_by_role("listbox", name="候选项")
+        expect(box).to_be_focused()
+        expect(trigger).to_have_attribute("aria-expanded", "true")
+        expect(box).to_have_attribute("aria-controls", choices.get_attribute("id"))
+        expect(choices.get_by_role("option")).to_have_count(6)
+
+        cdp = p.context.new_cdp_session(p)
+
+        def snapshot(name):
+            selected = choices.get_by_role("option", selected=True)
+            expect(selected).to_have_count(1)
+            expect(selected).to_contain_text(name)
+            expect(box).to_have_attribute("aria-activedescendant", selected.get_attribute("id"))
+            expect(box).to_be_focused()
+            tree = choices.aria_snapshot()
+            self.assertRegex(tree, 'option "' + name + r'.*\[selected\]')
+            # Check Chromium's computed AX relationships, independently of
+            # both DOM attributes and Playwright's selected-option snapshot.
+            nodes = cdp.send("Accessibility.getFullAXTree")["nodes"]
+            combo = next(n for n in nodes if n["role"]["value"] == "combobox"
+                         and n.get("name", {}).get("value") == "搜索选项")
+            props = {prop["name"]: prop["value"] for prop in combo["properties"]}
+            self.assertTrue(props["focused"]["value"] and props["expanded"]["value"])
+            target = props["activedescendant"]["relatedNodes"][0]["backendDOMNodeId"]
+            option = next(n for n in nodes if n.get("backendDOMNodeId") == target)
+            self.assertEqual(option["role"]["value"], "option")
+            self.assertIn(name, option["name"]["value"])
+            self.assertTrue(any(prop["name"] == "selected" and prop["value"]["value"]
+                                for prop in option["properties"]))
+            return tree
+
+        before = snapshot("codex")
+        p.keyboard.press("ArrowDown")
+        self.assertNotEqual(before, snapshot("claude-code"))
+        expect(trigger).to_contain_text("codex")
+        p.keyboard.press("Enter")
+        expect(trigger).to_be_focused()
+        expect(trigger).to_have_attribute("aria-expanded", "false")
+        expect(trigger).to_contain_text("claude-code")
+        expect(trigger).to_have_accessible_description(re.compile("当前值 claude-code"))
+        trigger.press("Enter")
+        snapshot("claude-code")
+        box.fill("pi-")
+        expect(choices.get_by_role("option")).to_have_count(2)
+        snapshot("pi-native")
+        box.press("ArrowUp")
+        snapshot("pi-rpc")
+        box.fill("no-such-engine")
+        expect(choices.get_by_role("option")).to_have_count(0)
+        self.assertIsNone(box.get_attribute("aria-activedescendant"))
+        box.press("Escape")
+        expect(trigger).to_be_focused()
+        expect(trigger).to_contain_text("claude-code")
+        provider = button(p, "服务商").first
+        provider.press("Enter")
+        box.fill("test-custom")
+        snapshot("使用自定义值")
+        box.press("Enter")
+        expect(provider).to_be_focused()
+        expect(provider).to_contain_text("test-custom")
+        self.assertEqual(self.posts, [])
+
+    def test_61_first_task_and_tool_walkthroughs(self):
+        self.start()
+        p = self.page
+        expect(p.get_by_role("heading", name="交接简报")).to_be_visible()
+        expect(p.get_by_role("heading", name="快捷工具")).to_be_visible()
+        expect(p.get_by_role("heading", name="团队派发演练")).to_be_visible()
+        expect(self.task).to_have_count(0)
+        button(p, "模拟合并 A").click()
+        button(p, "模拟合并 B").click()
+        expect(p.get_by_text("两份都已合并，可以开始验收")).to_be_visible()
+        button(p, "新建任务").click()
+        self.repo.select_option(ALPHA)
+        self.task.fill("请检查导出按钮")
+        button(p, "发送给奈克斯").click()
+        expect(p).to_have_url(self.url + "/#workspace/general")
+        expect(self.task).to_have_value("")
+        self.assertEqual(self.posts[0][1]["text"], "请检查导出按钮")
+        self.task.fill("修复导出，写演示稿")
+        button(p, "拆成多件").click()
+        expect(button(self.plans, "保存这 2 件")).to_be_visible()
+        button(self.plans, "关闭多件托付").click()
+        self.tickets = {"tkt-1": ticket("tkt-1", "ready")}
+        button(p, "立即同步").click()
+        expect(p.locator(".conversation")).to_have_count(1)
+        self.nav("交接简报")
+        expect(p.get_by_role("region", name="交接队列")).to_be_visible()
+        expect(self.task).to_have_count(0)
+        if self.mobile:
+            expect(p.locator(".tool-rail")).to_be_hidden()
+        else:
+            expect(p.locator(".tool-rail")).to_be_visible()
+        self.tool("团队派发演练")
+        button(p, "关闭演练").click()
+        self.tool("试写复测稿")
+        repos = p.get_by_label("适用仓库")
+        if repos.count():
+            repos.select_option(label="示例演练 · 不保存")
+        button(p, "模拟下次合并").click()
+        expect(p.get_by_label("这份复测稿")).not_to_have_value("")
+        button(p, "模拟核对完成").click()
+        expect(p.get_by_text(re.compile("演练完成。只改了这份示例"))).to_be_visible()
+        button(p, "关闭复测草稿").click()
+        self.tool("看图提改")
+        button(p, "标记「重试」").click()
+        button(p, "填入示例改法").click()
+        button(p, "预览清单").click()
+        button(p, "模拟交回").click()
+        expect(p.get_by_text(re.compile("已模拟交回 1 处批注"))).to_be_visible()
+        self.assertEqual(len(self.posts), 1)
+
+
+class Desktop(Workbench, BrowserCase):
     size = (1366, 820)
 
+    def test_57_sync_switch_across_sidebar_breakpoint(self):
+        self.start("#admin/settings")
+        p = self.page
+        toggle = p.locator(".toolbar .toggle-sync")
+        enabled = True
+        for width in (320, 390, 1023, 1024, 1033, 1034, 1024, 1023):
+            p.set_viewport_size(dict(width=width, height=768))
+            expect(toggle).to_be_in_viewport(ratio=1)
+            expect(toggle).to_have_attribute("aria-pressed", str(enabled).lower())
+            expect(button(p, "立即同步")).to_be_visible()
+            toggle.press("Space")
+            enabled = not enabled
+            expect(toggle).to_have_attribute("aria-pressed", str(enabled).lower())
+            expect(toggle).to_have_text("自动同步" if enabled else "暂停同步")
+        p.get_by_role("link", name="返回工作台").click()
+        p.set_viewport_size(dict(width=1024, height=768))
+        for control in ("收起导航", "展开导航"):
+            expect(toggle).to_be_in_viewport(ratio=1)
+            expect(toggle).to_have_attribute("aria-pressed", str(enabled).lower())
+            button(p, control).click()
 
-class Phone(Workbench, unittest.TestCase):
+
+class Phone(Workbench, BrowserCase):
     size = (390, 844)
+
+    def test_55_landscape_thread_and_rework(self):
+        self.tickets = {"tkt-1": ticket("tkt-1", "ready"), "tkt-2": ticket("tkt-2", "waiting")}
+        self.tickets["tkt-2"]["assignments"][0]["latest_report"].update(status="waiting", question="请确认" * 200)
+        self.diff_lines = 12
+        p = self.page
+        self.start()
+        thread = p.locator('aside[aria-label="话题详情"]')
+        close = button(thread, "关闭话题")
+
+        def chrome_visible():
+            expect(close).to_be_in_viewport(ratio=1)
+            expect(button(thread, "变更")).to_be_in_viewport(ratio=1)
+            self.assertEqual(p.locator("dialog.thread").evaluate("el => el.scrollTop"), 0)
+
+        for width, height in [(844, 390), (667, 375), (568, 320)]:
+            with self.subTest(viewport=(width, height)):
+                p.set_viewport_size(dict(width=width, height=height))
+                button(p.get_by_role("article", name="任务 tkt-2"), "查看话题").click()
+                expect(thread.get_by_text("等你回答")).to_be_visible()
+                expect(thread.locator(".thread-history")).to_be_visible()
+                p.wait_for_function("document.querySelector('.thread-history').scrollTop > 0")
+                chrome_visible()
+                close.click()
+                button(p, "查看变更").click()
+                row = thread.get_by_title("添加修改意见 · chart.ts:10")
+                row.click()
+                comment = thread.get_by_label("逐行修改意见")
+                comment.fill("确认这个值")
+                send = button(thread, "发回修改")
+                expect(send).to_be_enabled()
+                chrome_visible()
+                expect(row).to_have_attribute("aria-pressed", "true")
+                for part in (row, comment, send):
+                    expect(part).to_be_in_viewport(ratio=.98)
+                patch = thread.locator(".review-patch")
+                self.assertGreaterEqual(row.bounding_box()["height"], 44)
+                self.assertGreaterEqual(patch.bounding_box()["height"], 3 * row.bounding_box()["height"])
+                expect(thread.get_by_title("添加修改意见 · chart.ts:9")).to_be_in_viewport(ratio=.95)
+                expect(thread.get_by_title("添加修改意见 · chart.ts:11")).to_be_in_viewport(ratio=.95)
+                send.click()
+                expect(comment).to_have_count(0)
+                self.assertEqual(self.posts[-1][1]["new_line"], 10)
+                self.assertEqual(self.posts[-1][1]["comment"], "确认这个值")
+                close.click()
+
+    def test_56_narrow_toolbar_with_and_without_tickets(self):
+        p = self.page
+        for populated in (False, True):
+            if populated:
+                self.tickets = {"tkt-1": ticket("tkt-1", "ready")}
+                button(p, "立即同步").click()
+                expect(p.locator(".brief-row")).to_have_count(1)
+            else:
+                self.start()
+            for width in (320, 375, 390):
+                p.set_viewport_size(dict(width=width, height=568))
+                for step, searching in enumerate((False, True, False)):
+                    self.assertEqual(p.evaluate("document.documentElement.scrollWidth"), width)
+                    if searching:
+                        expect(p.get_by_label("搜索当前视图")).to_be_focused()
+                        names = ["关闭搜索"]
+                    else:
+                        expect(p.locator(".toolbar .brand")).to_be_in_viewport(ratio=1)
+                        names = ["打开频道", "搜索", "立即同步", "新建任务"]
+                    for name in names:
+                        control = button(p, name)
+                        expect(control).to_be_in_viewport(ratio=1)
+                        rect = control.bounding_box()
+                        self.assertGreaterEqual(rect["width"], 44)
+                        self.assertGreaterEqual(rect["height"], 44)
+                    if searching:
+                        button(p, "关闭搜索").tap()
+                    elif step == 0:
+                        button(p, "搜索").tap()
+                button(p, "新建任务").tap()
+                expect(self.task).to_be_visible()
+                button(p, "关闭新建任务").tap()
+
+    def test_58_resize_dismisses_mobile_navigation_and_moves_focus(self):
+        self.start()
+        p = self.page
+        for collapsed in (False, True):
+            button(p, "打开频道").press("Enter")
+            expect(button(p, "关闭导航")).to_be_visible()
+            p.set_viewport_size(dict(width=1152, height=800))
+            expect(p.locator("dialog[open]")).to_have_count(0)
+            expect(p.get_by_role("navigation", name="主导航")).to_have_count(0 if collapsed else 1)
+            toggle = button(p, "展开导航" if collapsed else "收起导航")
+            expect(toggle).to_be_focused()
+            expect(toggle).to_be_in_viewport()
+            toggle.press("Enter")
+            p.set_viewport_size(dict(width=390, height=844))
+            expect(button(p, "打开频道")).to_be_focused()
+            expect(p.get_by_role("navigation", name="主导航")).to_have_count(0)
+        button(p, "打开频道").click()
+        button(p, "关闭导航").click()
+        expect(button(p, "打开频道")).to_be_focused()
 
     def test_49_landscape(self):
         self.page.set_viewport_size({"width": 844, "height": 390})

@@ -1,3 +1,4 @@
+import { useModal } from './WorkspaceShell';
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { ArrowRight, Check, Copy, Crosshair, Download, ImagePlus, MapPin, Send, Trash2, X } from 'lucide-react';
 import type { BriefRow } from '../api/briefing';
@@ -20,7 +21,7 @@ interface Props {
 }
 
 export default function VisualReview({ initial, rows, onClose, onRefresh, onThread }: Props) {
-  const dialog = useRef<HTMLDialogElement>(null);
+  const dialog = useModal();
   const picker = useRef<HTMLInputElement>(null);
   const feedback = useRef<HTMLDivElement>(null);
   const editor = useRef<HTMLDivElement>(null);
@@ -47,11 +48,6 @@ export default function VisualReview({ initial, rows, onClose, onRefresh, onThre
   const review = { page, pins, width: picture?.canvas.width ?? 0, height: picture?.canvas.height ?? 0 };
   const issue = reviewIssue(review);
 
-  useEffect(() => {
-    const el = dialog.current!;
-    el.showModal();
-    return () => el.close();
-  }, []);
   useEffect(() => {
     if (sent || failure || notice) (failure ? error : feedback).current?.scrollIntoView({ block: 'nearest' });
   }, [failure, notice, sent]);
@@ -101,7 +97,7 @@ export default function VisualReview({ initial, rows, onClose, onRefresh, onThre
     resetNotice();
   }
 
-  function point(x: number, y: number) {
+  function point(x: number, y: number, keyboard = false) {
     if (busy || preview) return;
     if (moving) {
       setPins(pins.map((p, i) => i === selected ? { ...p, x, y } : p));
@@ -114,7 +110,7 @@ export default function VisualReview({ initial, rows, onClose, onRefresh, onThre
       return;
     }
     setExported(false);
-    requestAnimationFrame(() => editor.current?.scrollIntoView({ block: 'nearest' }));
+    if (!keyboard) requestAnimationFrame(() => editor.current?.scrollIntoView({ block: 'nearest' }));
   }
 
   function change(patch: Partial<Pin>) {
@@ -153,7 +149,7 @@ export default function VisualReview({ initial, rows, onClose, onRefresh, onThre
       const file = e.clipboardData.files[0];
       if (file && !preview) { e.preventDefault(); load(file); }
     }}
-    className="fixed inset-0 m-auto max-h-[95dvh] w-[min(96vw,980px)] overflow-y-auto rounded-2xl border border-slate-700 bg-overlay text-slate-100 backdrop:bg-black/65">
+    className="fixed inset-0 m-auto max-h-[95dvh] max-md:has-[canvas]:h-[95dvh] w-[min(96vw,980px)] overflow-y-auto rounded-2xl border border-slate-700 bg-overlay text-slate-100 backdrop:bg-black/65">
     <header className="sticky top-0 z-20 flex items-center gap-2 border-b border-slate-800 bg-overlay px-3 py-2 sm:px-5 sm:py-3">
       <Crosshair className="size-5 shrink-0 text-rose-300" />
       <h2 id="visual-title" className="shrink-0 font-semibold">{preview ? '批注清单' : '看图提改'}</h2>
@@ -284,20 +280,30 @@ export default function VisualReview({ initial, rows, onClose, onRefresh, onThre
 
 function Board({ picture: { canvas }, pins, active, moving, readOnly, onPoint, onSelect }: {
   picture: Picture; pins: Pin[]; active: number; moving: boolean; readOnly: boolean;
-  onPoint: (x: number, y: number) => void; onSelect: (index: number) => void;
+  onPoint: (x: number, y: number, keyboard?: boolean) => void; onSelect: (index: number) => void;
 }) {
   const [zoom, setZoom] = useState(1);
   const [size, setSize] = useState({ width: 0, height: 0 });
+  const [cursor, setCursor] = useState<{ x: number; y: number } | null>(null);
+  const zoomButton = useRef<HTMLButtonElement>(null);
   const viewport = useRef<HTMLDivElement>(null);
   useLayoutEffect(() => {
     setZoom(1);
+    setCursor(null);
     viewport.current?.scrollTo(0, 0);
     const observer = new ResizeObserver(([entry]) => setSize(entry.contentRect));
     observer.observe(canvas);
     return () => observer.disconnect();
   }, [canvas]);
   const positions = markers(canvas, pins, size, 14);
-  const [cursor, setCursor] = useState<{ x: number; y: number } | null>(null);
+  const crosshair = useRef<SVGSVGElement>(null);
+  const center = { x: Math.floor(canvas.width / 2), y: Math.floor(canvas.height / 2) };
+  function reveal() {
+    crosshair.current?.scrollIntoView({ block: 'nearest', inline: 'nearest', behavior: 'instant' });
+  }
+  // The focusable button spans the entire image. Follow the actual rendered
+  // pixel instead, including when zoom or a viewport resize changes its scale.
+  useLayoutEffect(reveal, [cursor, zoom, size]);
   const style = ({ x, y }: { x: number; y: number }) => ({
     left: `${100 * (x + .5) / canvas.width}%`, top: `${100 * (y + .5) / canvas.height}%`,
   });
@@ -305,7 +311,7 @@ function Board({ picture: { canvas }, pins, active, moving, readOnly, onPoint, o
     <div className="flex items-center gap-2 px-3 pt-1 text-xs text-slate-300">
       <span className="font-mono">{canvas.width} × {canvas.height}</span>
       <span className="text-rose-200">{pins.length} / {maxPins} 处</span>
-      <button type="button" aria-pressed={zoom > 1} className="ml-auto min-h-9 px-2 text-indigo-200" onClick={() => setZoom(zoom === 1 ? 2 : 1)}>
+      <button type="button" ref={zoomButton} aria-pressed={zoom > 1} className="ml-auto min-h-9 px-2 text-indigo-200" onClick={() => setZoom(zoom === 1 ? 2 : 1)}>
         {zoom === 1 ? '放大 2×' : '适应宽度'}
       </button>
     </div>
@@ -314,11 +320,14 @@ function Board({ picture: { canvas }, pins, active, moving, readOnly, onPoint, o
         <button type="button" aria-label="截图画布，方向键定位，回车标记" aria-disabled={readOnly}
           className={`block w-full rounded-lg [&>canvas]:block [&>canvas]:w-full [&>canvas]:rounded-lg ${readOnly ? '' : 'cursor-crosshair'}`}
           ref={node => { if (node && node.firstChild !== canvas) node.replaceChildren(canvas); }}
-          onBlur={() => setCursor(null)}
+          onFocus={e => {
+            if (!readOnly && e.currentTarget.matches(':focus-visible')) setCursor({ ...(cursor ?? center) });
+          }}
+          onBlur={e => { if (e.relatedTarget !== zoomButton.current) setCursor(null); }}
           onKeyDown={e => {
             if (readOnly || !e.key.startsWith('Arrow')) return;
             e.preventDefault();
-            const pos = cursor ?? { x: Math.floor(canvas.width / 2), y: Math.floor(canvas.height / 2) };
+            const pos = cursor ?? center;
             const dx = e.key === 'ArrowLeft' ? -1 : e.key === 'ArrowRight' ? 1 : 0;
             const dy = e.key === 'ArrowUp' ? -1 : e.key === 'ArrowDown' ? 1 : 0;
             const step = e.shiftKey ? 1 : Math.max(1, Math.round(canvas.width / 40));
@@ -327,12 +336,18 @@ function Board({ picture: { canvas }, pins, active, moving, readOnly, onPoint, o
           }}
           onClick={e => {
             if (readOnly) return;
-            const pos = e.detail ? pixel(canvas, canvas.getBoundingClientRect(), e.clientX, e.clientY)
-              : cursor ?? { x: Math.floor(canvas.width / 2), y: Math.floor(canvas.height / 2) };
+            if (!e.detail) {
+              const pos = cursor ?? center;
+              setCursor(pos);
+              reveal();
+              onPoint(pos.x, pos.y, true);
+              return;
+            }
+            const pos = pixel(canvas, canvas.getBoundingClientRect(), e.clientX, e.clientY);
             if (pos) onPoint(pos.x, pos.y);
             setCursor(null);
           }} />
-        {cursor && <Crosshair style={style(cursor)} className="pointer-events-none absolute z-10 size-6 -translate-x-1/2 -translate-y-1/2 text-rose-600 drop-shadow-md" />}
+        {cursor && !readOnly && <Crosshair ref={crosshair} aria-hidden="true" style={style(cursor)} className="pointer-events-none absolute z-10 size-6 -translate-x-1/2 -translate-y-1/2 text-rose-600 drop-shadow-md" />}
         <svg aria-hidden className="pointer-events-none absolute inset-0 size-full overflow-visible">
           {positions.map(({ dot, badge }, i) => <g key={i}>
             <line x1={dot.x} y1={dot.y} x2={badge.x} y2={badge.y} stroke="white" strokeWidth="4" />

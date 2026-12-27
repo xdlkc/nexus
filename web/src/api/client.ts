@@ -7,10 +7,24 @@ import type {
   WorkerTraceResponse,
 } from '../types/nexus';
 
-export async function getOverview(includeTools: boolean, signal: AbortSignal): Promise<NexusOverview> {
-  const res = await fetch(`/api/overview?toolchain=${includeTools}`, { signal });
+// This validator belongs to one mounted workbench, never to the browser's
+// HTTP cache. Keep it paired with the exact snapshot it validates.
+export interface OverviewCache {
+  snapshot?: { includeTools: boolean; etag: string; value: NexusOverview };
+}
+
+export async function getOverview(includeTools: boolean, signal: AbortSignal, cache: OverviewCache = {}): Promise<NexusOverview> {
+  const previous = cache.snapshot?.includeTools === includeTools ? cache.snapshot : undefined;
+  const res = await fetch(`/api/overview?toolchain=${includeTools}`, {
+    signal, cache: 'no-store', headers: previous ? { 'If-None-Match': previous.etag } : undefined,
+  });
+  if (res.status === 304 && previous) return previous.value;
   if (!res.ok) throw new Error(`HTTP ${res.status}`);
-  return res.json();
+  const value = await res.json();
+  signal.throwIfAborted();
+  const etag = res.headers.get('ETag');
+  cache.snapshot = etag ? { includeTools, etag, value } : undefined;
+  return value;
 }
 
 export async function getToolchain(refresh: boolean, signal: AbortSignal): Promise<ToolProbe[]> {

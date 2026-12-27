@@ -67,3 +67,31 @@ export function matchesStatus(status: DerivedTicketStatus, filter: StatusFilter)
 export function inInbox(status: DerivedTicketStatus) {
   return matchesStatus(status, 'ready') || matchesStatus(status, 'blocked');
 }
+
+// The App owns this store across workspace/admin navigation, but only the
+// composer subscribes. Typing never invalidates the feed or the admin tree.
+export function createTaskStore() {
+  let drafts: TaskDrafts = new Map();
+  const listeners = new Set<() => void>();
+  return {
+    getSnapshot: () => drafts,
+    subscribe(listener: () => void) {
+      listeners.add(listener);
+      return () => { listeners.delete(listener); };
+    },
+    dispatch(action: TaskAction) {
+      drafts = taskReducer(drafts, action);
+      listeners.forEach(listener => listener());
+    },
+  };
+}
+export type TaskStore = ReturnType<typeof createTaskStore>;
+
+export function pageRange(total: number, page: number, newestLast = false) {
+  const size = 25;
+  const count = Math.max(1, Math.ceil(total / size));
+  const index = Math.max(0, Math.min(page, count - 1));
+  // Chronological feeds start at the newest end, including on a partial page.
+  const end = newestLast ? total - index * size : Math.min(total, (index + 1) * size);
+  return { count, index, start: newestLast ? Math.max(0, end - size) : index * size, end };
+}
