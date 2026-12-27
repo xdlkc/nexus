@@ -1448,8 +1448,8 @@ export const Workspace: React.FC<WorkspaceProps> = ({
       )}
       {answering && (
         <AnswerDialog row={answering.row} current={rowsById.get(answering.row.key)}
-          initialText={answering.draft?.initialText}
-          onClose={text => { answering.draft?.onReturn(text); setAnswering(null); }} onRefresh={onRefresh}
+          initialDraft={answering.draft?.initial}
+          onClose={draft => { answering.draft?.onReturn(draft); setAnswering(null); }} onRefresh={onRefresh}
           onSuccess={() => {
             if (answering.row !== example) onNotify(`回复已交给 ${answering.row.key}，已排队续办`);
             setAnswering(null);

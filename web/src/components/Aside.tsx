@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { ArrowRight, ChevronDown, LockKeyhole, Quote, Send, X } from 'lucide-react';
 import { askModel, example, isCurrent, lookup, lookups, passages, selectedPassage, type AsideTarget, type Passage, type Turn } from '../api/aside';
-import type { BriefRow } from '../api/briefing';
+import { answerDraftText, type AnswerDraft, type BriefRow } from '../api/briefing';
 import type { RouterLlmConfig } from '../types/nexus';
 
 type Ask = (target: AsideTarget) => void;
@@ -23,8 +23,8 @@ export function AskButton({ row, onAsk }: { row?: BriefRow; onAsk: Ask }) {
 }
 
 export interface AsideDraft {
-  initialText: string;
-  onReturn: (text: string) => void;
+  initial: AnswerDraft;
+  onReturn: (draft: AnswerDraft) => void;
 }
 
 interface Props {
@@ -47,7 +47,7 @@ export function AsideDialog({ target, current, config, onClose, onDraft, onRefre
   const request = useRef<AbortController | null>(null);
   const [passage, setPassage] = useState(target.passage);
   const [choosing, setChoosing] = useState(false);
-  const [turns, setTurns] = useState<(Turn & { edit?: string })[]>([]);
+  const [turns, setTurns] = useState<(Turn & { edit?: AnswerDraft })[]>([]);
   const [text, setText] = useState('');
   const [pending, setPending] = useState('');
   const [failure, setFailure] = useState('');
@@ -169,11 +169,11 @@ export function AsideDialog({ target, current, config, onClose, onDraft, onRefre
                 </div>
                 {canBring && <div className="rounded-xl border border-teal-400/20 bg-teal-400/5 p-3">
                   <h3 className="text-xs text-teal-200">{turn.edit === undefined ? '建议带回的文字' : '你的草稿 · 未提交'}</h3>
-                  <p className="my-2 whitespace-pre-wrap">{turn.edit ?? turn.draft}</p>
+                  <p className="my-2 whitespace-pre-wrap">{turn.edit ? answerDraftText(turn.edit) : turn.draft}</p>
                   <button type="button" disabled={stale || !!pending} className={primary}
                     onClick={() => onDraft({
-                      initialText: turn.edit ?? turn.draft,
-                      onReturn: text => setTurns(list => list.map(t => t === turn ? { ...t, edit: text } : t)),
+                      initial: turn.edit ?? { text: '', carried: turn.draft },
+                      onReturn: draft => setTurns(list => list.map(t => t === turn ? { ...t, edit: draft } : t)),
                     })}>{turn.edit === undefined ? '带回这一句' : '继续编辑'} <ArrowRight className="size-3.5" /></button>
                   <span className="ml-2 text-xs text-slate-400">先编辑，再确认</span>
                 </div>}

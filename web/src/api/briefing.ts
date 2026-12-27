@@ -102,6 +102,24 @@ export function fillOption(text: string, options: string[], choice: string) {
   return text.trim() ? choice + '\n' + text : choice;
 }
 
+export interface AnswerDraft {
+  text: string;
+  carried?: string;
+  pendingOption?: string;
+}
+
+export function answerDraftText({ text, carried }: AnswerDraft) {
+  return [text, carried].filter(part => part?.trim()).join('\n').trim();
+}
+
+export function selectAnswerOption(draft: AnswerDraft, options: string[], choice: string, handling?: 'replace' | 'keep'): AnswerDraft {
+  if (!handling && draft.carried?.trim()) return { ...draft, pendingOption: choice };
+  return {
+    text: fillOption(draft.text, options, choice),
+    carried: handling === 'keep' ? draft.carried : undefined,
+  };
+}
+
 export async function answerQuestion(row: BriefRow, text: string) {
   if (!row.can_answer || row.kind !== 'question') throw new Error('请选择待答问题');
   await confirmReply(row, text, 'answer');

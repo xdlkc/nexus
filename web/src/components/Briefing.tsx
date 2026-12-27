@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { ArrowRight, CalendarDays, CheckCheck, ChevronRight, CircleAlert, CircleCheck, ClipboardCheck, FileDiff, GitMerge, GitPullRequest, GitPullRequestClosed, ImagePlus, Inbox, ListChecks, Mail, MessageCircleQuestion, MessageSquare, PackageCheck, Send, X } from 'lucide-react';
-import { answerQuestion, briefQueue, followUp, fillOption, questionOptions, unreadDeliveries, type BriefRow } from '../api/briefing';
+import { answerDraftText, answerQuestion, briefQueue, followUp, questionOptions, selectAnswerOption, unreadDeliveries, type AnswerDraft, type BriefRow } from '../api/briefing';
 import { example, isCurrent } from '../api/aside';
 import { AskButton } from './Aside';
 import type { TeamTask } from '../api/dependencies';
@@ -163,25 +163,28 @@ function Summary({ text }: { text: string }) {
 interface AnswerProps {
   row: BriefRow;
   current?: BriefRow;
-  initialText?: string;
-  onClose: (text: string) => void;
+  initialDraft?: AnswerDraft;
+  onClose: (draft: AnswerDraft) => void;
   onSuccess: () => void;
   onRefresh: () => Promise<void>;
 }
 
-export function AnswerDialog({ row, current, initialText, onClose, onSuccess, onRefresh }: AnswerProps) {
+export function AnswerDialog({ row, current, initialDraft, onClose, onSuccess, onRefresh }: AnswerProps) {
   const dialog = useRef<HTMLDialogElement>(null);
   const input = useRef<HTMLTextAreaElement>(null);
-  const [text, setText] = useState(initialText ?? '');
+  const [draft, setDraft] = useState<AnswerDraft>(initialDraft ?? { text: '' });
+  const { carried, pendingOption } = draft;
+  const text = answerDraftText(draft);
   const [simulated, setSimulated] = useState(false);
   const [failure, setFailure] = useState('');
   const [sending, setSending] = useState(false);
   const demo = row === example;
-  const fromAside = initialText !== undefined;
+  const fromAside = initialDraft !== undefined;
   const follow = row.kind !== 'question';
   const stale = !isCurrent(row, current);
   const options = questionOptions(row.question);
   const prompt = options.length ? row.question.split('\n').slice(0, -options.length).join('\n') : row.question;
+  const canSend = !stale && !sending && !pendingOption && !!text;
   useEffect(() => {
     const el = dialog.current!;
     el.showModal();
@@ -190,8 +193,8 @@ export function AnswerDialog({ row, current, initialText, onClose, onSuccess, on
   }, []);
 
   async function send() {
-    if (stale || sending || !text.trim()) return;
-    if ([...text.trim()].length > 4000) {
+    if (!canSend) return;
+    if ([...text].length > 4000) {
       setFailure('请将回复缩短到 4000 字以内');
       return;
     }
@@ -212,7 +215,13 @@ export function AnswerDialog({ row, current, initialText, onClose, onSuccess, on
     void onRefresh();
   }
 
-  const close = () => simulated ? onSuccess() : onClose(text);
+  function choose(option: string, handling?: 'replace' | 'keep') {
+    const next = selectAnswerOption(draft, options, option, handling);
+    setDraft(next);
+    if (!next.pendingOption) input.current?.focus();
+  }
+
+  const close = () => simulated ? onSuccess() : onClose(draft);
   return (
     <dialog ref={dialog} aria-labelledby="answer-title" onCancel={e => { e.preventDefault(); if (!sending) close(); }}
       className="fixed inset-0 m-auto max-h-[90dvh] w-[min(92vw,500px)] rounded-2xl border border-slate-700 bg-overlay p-5 text-slate-100 backdrop:bg-black/65">
@@ -222,7 +231,7 @@ export function AnswerDialog({ row, current, initialText, onClose, onSuccess, on
       </div>
       {simulated ? <div className="mt-4 space-y-4 text-sm">
         <p role="status" className="text-teal-200">演练完成。示例工单只收到下方文字，旁问留在本页。没有派发任务。</p>
-        <blockquote className="whitespace-pre-wrap break-words border-l-2 border-slate-600 pl-3">{text.trim()}</blockquote>
+        <blockquote className="whitespace-pre-wrap break-words border-l-2 border-slate-600 pl-3">{text}</blockquote>
         <button type="button" className={primary} onClick={onSuccess}>结束演练</button>
       </div> : <>
         <p className="mt-2 break-words text-sm text-slate-300">{row.title}</p>
@@ -230,18 +239,40 @@ export function AnswerDialog({ row, current, initialText, onClose, onSuccess, on
         {options.length > 0 && (
           <div className="mb-3 flex flex-wrap gap-2">
             {options.map(option => (
-              <button key={option} type="button" disabled={sending || stale} aria-pressed={text.startsWith(option)}
+              <button key={option} type="button" disabled={sending || stale} aria-pressed={draft.text.startsWith(option)}
                 className={action + ' max-w-full border border-indigo-400/30 text-left aria-pressed:bg-indigo-500/20 aria-pressed:text-indigo-100'}
-                onClick={() => { setText(fillOption(text, options, option)); input.current?.focus(); }}>
+                onClick={() => choose(option)}>
                 <span className="break-words">{option}</span>
               </button>
             ))}
           </div>
         )}
-        <textarea ref={input} rows={3} aria-label="给当前工单的答复" aria-describedby="answer-question" readOnly={stale || sending} value={text} onChange={e => setText(e.target.value)}
-          placeholder={options.length ? '选一项后补充，或直接写下你的决定' : '写下你的决定'}
+        {pendingOption && <fieldset disabled={stale || sending} className="mb-3 rounded-xl border border-amber-400/30 px-3 pb-3">
+          <legend className="px-1 text-sm text-amber-100">改选 {pendingOption} 时，如何处理带回内容？</legend>
+          <div className="flex flex-wrap gap-2">
+            <button type="button" className={primary} onClick={() => choose(pendingOption, 'replace')}>替换带回内容</button>
+            <button type="button" className={action} onClick={() => choose(pendingOption, 'keep')}>保留为补充</button>
+            <button type="button" className={action} onClick={() => {
+              setDraft({ ...draft, pendingOption: undefined });
+              input.current?.focus();
+            }}>取消改选</button>
+          </div>
+        </fieldset>}
+        {carried !== undefined && <label htmlFor="answer-text" className="mb-1 block text-xs text-slate-300">答复与补充条件</label>}
+        <textarea ref={input} id="answer-text" rows={3} aria-label={carried === undefined ? '给当前工单的答复' : undefined}
+          aria-describedby="answer-question" readOnly={stale || sending} value={draft.text}
+          onChange={e => setDraft({ ...draft, text: e.target.value })}
+          placeholder={carried !== undefined ? '填写你要保留的补充条件' : options.length ? '选一项后补充，或直接写下你的决定' : '写下你的决定'}
           className="w-full rounded-xl border border-slate-700 bg-field p-3 text-sm focus:border-indigo-400 focus:outline-none" />
-        {fromAside && <p className="mt-1 text-xs leading-5 text-teal-200">只带回输入框里的文字，旁问对话不会提交。</p>}
+        {carried !== undefined && <label className="mt-2 block text-xs text-slate-300">
+          带回内容
+          <textarea rows={2} readOnly={stale || sending} value={carried} onChange={e => setDraft({ ...draft, carried: e.target.value })}
+            className="mt-1 block w-full rounded-xl border border-slate-700 bg-field p-3 text-sm focus:border-indigo-400 focus:outline-none" />
+        </label>}
+        {fromAside && <section aria-labelledby="answer-preview" className="mt-3 rounded-xl border border-slate-700 p-3">
+          <h3 id="answer-preview" className="text-xs font-medium text-teal-200">最终答复预览</h3>
+          <p className="mt-1 max-h-32 overflow-auto whitespace-pre-wrap break-words text-sm">{text || '尚未填写答复'}</p>
+        </section>}
         {follow && row.ticket?.ended && <p className="mt-1 text-xs leading-5 text-amber-200">确认后将重新打开已结束的工单，执行者可能修改文件。</p>}
         <p className="mt-1 text-xs leading-5 text-slate-400">{demo ? '模拟确认不会触发真实任务。' :
           '仅续办此工单。后续结果仍按原渠道投递。发布审批需要单独确认。'}</p>
@@ -250,7 +281,7 @@ export function AnswerDialog({ row, current, initialText, onClose, onSuccess, on
         </p>}
         <div className="mt-4 flex justify-end gap-2">
           <button type="button" disabled={sending} className={action} onClick={close}>{fromAside ? '返回旁问' : '取消'}</button>
-          <button type="button" disabled={stale || sending || !text.trim()} onClick={() => void send()} className={primary}>
+          <button type="button" disabled={!canSend} onClick={() => void send()} className={primary}>
             <Send className="size-3.5" /> {sending ? '提交中…' : demo ? '模拟确认答复' : follow ? '确认补充并续办' : '确认答复并继续'}
           </button>
         </div>

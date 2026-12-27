@@ -67,6 +67,31 @@ test('draft choices require explicit ordered options, switching preserves typed 
   assert.equal(api.fillOption(draft,options,options[1]),'B. 一周\n不要保留原始明细');
 });
 
+test('aside drafts require a choice about carried text and preserve separately typed conditions', async () => {
+  const { example, lookup, lookups, passages } = await import('../../web/src/api/aside.ts');
+  const { draft: carried } = lookup({ row: example, passage: passages(example)[0] }, lookups[1]);
+  const options = api.questionOptions(example.question);
+  const condition = '记录清理时间。';
+  const draft = { text: condition, carried };
+  const pending = api.selectAnswerOption(draft, options, options[1]);
+  assert.equal(pending.pendingOption, options[1]);
+  assert.equal(api.answerDraftText(pending), `${condition}\n${carried}`);
+
+  // Returning to the aside keeps the draft, including the unresolved choice.
+  const reopened = { ...pending };
+  const replaced = api.selectAnswerOption(reopened, options, reopened.pendingOption, 'replace');
+  assert.equal(replaced.pendingOption, undefined);
+  assert.equal(api.answerDraftText(replaced), `${options[1]}\n${condition}`);
+  assert.equal(api.answerDraftText(api.selectAnswerOption({ ...replaced }, options, options[0])), `${options[0]}\n${condition}`);
+
+  const kept = api.selectAnswerOption(reopened, options, reopened.pendingOption, 'keep');
+  assert.equal(api.answerDraftText(kept), `${options[1]}\n${condition}\n${carried}`);
+  const switched = api.selectAnswerOption({ ...kept }, options, options[0]);
+  assert.equal(switched.pendingOption, options[0]);
+  assert.equal(api.answerDraftText(switched), api.answerDraftText(kept));
+  assert.equal(api.answerDraftText(api.selectAnswerOption(switched, options, options[0], 'replace')), `${options[0]}\n${condition}`);
+});
+
 test('only the exact version and answer go to the intended ticket, and receipts must match',async t=>{
   const target=row(api);
   const calls=[];
