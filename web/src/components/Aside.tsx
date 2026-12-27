@@ -24,6 +24,7 @@ export function AskButton({ row, onAsk }: { row?: BriefRow; onAsk: Ask }) {
 
 export interface AsideDraft {
   initialText: string;
+  carried: string;
   onReturn: (text: string) => void;
 }
 
@@ -173,6 +174,7 @@ export function AsideDialog({ target, current, config, onClose, onDraft, onRefre
                   <button type="button" disabled={stale || !!pending} className={primary}
                     onClick={() => onDraft({
                       initialText: turn.edit ?? turn.draft,
+                      carried: turn.draft,
                       onReturn: text => setTurns(list => list.map(t => t === turn ? { ...t, edit: text } : t)),
                     })}>{turn.edit === undefined ? '带回这一句' : '继续编辑'} <ArrowRight className="size-3.5" /></button>
                   <span className="ml-2 text-xs text-slate-400">先编辑，再确认</span>

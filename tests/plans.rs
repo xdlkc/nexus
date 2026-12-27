@@ -318,3 +318,127 @@ async fn concurrent_confirmations_return_the_same_two_tickets() {
     assert_eq!(snapshot.effects.len(), 2);
     assert_eq!(f.app.engine.lock().unwrap().state, snapshot);
 }
+
+#[tokio::test]
+async fn rename_archive_and_restore_preserve_dispatch_history_and_digest() {
+    let mut f = Fixture::new();
+    f.create().await;
+    f.change(edit(), 200).await;
+    let mut send = dispatch();
+    send["revision"] = json!(2);
+    let before = f.change(send.clone(), 200).await;
+    let ticket_id = before["items"][1]["ticket_id"].as_str().unwrap();
+    f.app
+        .engine
+        .lock()
+        .unwrap()
+        .record_worker_report(
+            ticket_id,
+            ReportStatus::Ready,
+            "交付乙",
+            None,
+            None,
+            None,
+            "now",
+        )
+        .unwrap();
+    let engine = f.app.engine.lock().unwrap().state.clone();
+    for title in [
+        String::new(),
+        " ".into(),
+        "文".repeat(81),
+        "交接计划".into(),
+    ] {
+        f.change(json!({"action":"rename","revision":3,"title":title}), 400)
+            .await;
+    }
+    let rename = json!({"action":"rename","revision":3,"title":"  演示 🎬  "});
+    let renamed = f.change(rename.clone(), 200).await;
+    assert_eq!(renamed["title"], "演示 🎬");
+    assert_eq!(f.change(rename, 200).await, renamed);
+    let archive = json!({"action":"archive","revision":4,"archived":true});
+    let archived = f.change(archive.clone(), 200).await;
+    assert_eq!(archived["archived"], true);
+    assert_eq!(archived["items"], before["items"]);
+    f.app.store = Arc::new(SqliteStore::open(&f.dir.join("state.db")).unwrap());
+    assert_eq!(f.read().await, archived);
+    assert_eq!(f.change(archive, 200).await, archived);
+    let index = f.call(ROOT, None, 200).await;
+    assert_eq!(index["plans"][0]["title"], "演示 🎬");
+    assert_eq!(index["plans"][0]["archived"], true);
+    assert_eq!(index["plans"][0]["remaining"], 2);
+    let overview = f.call("/api/overview?toolchain=false", None, 200).await;
+    assert_eq!(
+        overview["plans"],
+        json!({"revision":5,"remaining":0,"next_on":null})
+    );
+    f.change(
+        json!({"action":"rename","revision":4,"title":"过时窗口"}),
+        409,
+    )
+    .await;
+    send["revision"] = json!(5);
+    f.change(send, 400).await;
+    let mut update = edit();
+    update["revision"] = json!(5);
+    update["entry"]["note"] = json!("误改");
+    f.change(update, 400).await;
+    assert_eq!(f.read().await, archived);
+    let restored = f
+        .change(
+            json!({"action":"archive","revision":5,"archived":false}),
+            200,
+        )
+        .await;
+    assert_eq!(restored["archived"], false);
+    assert_eq!(restored["items"], before["items"]);
+    assert_eq!(restored["source"], before["source"]);
+    let overview = f.call("/api/overview?toolchain=false", None, 200).await;
+    assert_eq!(
+        overview["plans"],
+        json!({"revision":6,"remaining":2,"next_on":"2027-01-04"})
+    );
+    assert_eq!(f.app.engine.lock().unwrap().state, engine);
+}
+
+#[tokio::test]
+async fn legacy_plans_migrate_and_duplicate_examples_are_flagged_without_exposing_text() {
+    let mut f = Fixture::new();
+    let mut payload = request();
+    payload["source"] =
+        json!("修好导出重试时的重复下载，准备一分钟的演示讲稿，整理上周的试用反馈。");
+    f.call(ROOT, Some(payload.clone()), 200).await;
+    let db = f.dir.join("state.db");
+    rusqlite::Connection::open(&db)
+        .unwrap()
+        .execute_batch(
+            "ALTER TABLE work_plans DROP COLUMN archived;
+         UPDATE work_plans SET body=json_remove(body,'$.archived');",
+        )
+        .unwrap();
+    f.app.store = Arc::new(SqliteStore::open(&db).unwrap());
+    assert_eq!(f.read().await["archived"], false);
+    assert_eq!(
+        f.call(ROOT, None, 200).await["plans"][0]["same_source"],
+        false
+    );
+    payload["id"] = json!("a".repeat(32));
+    f.call(ROOT, Some(payload), 200).await;
+    f.change(
+        json!({"action":"archive","revision":1,"archived":true}),
+        200,
+    )
+    .await;
+    let list = f.call(ROOT, None, 200).await;
+    for row in list["plans"].as_array().unwrap() {
+        assert_eq!(row["sample"], true);
+        assert_eq!(row["same_source"], true);
+        assert_eq!(row["archived"], row["id"] == ID);
+    }
+    assert!(!list.to_string().contains("重复下载"));
+    let overview = f.call("/api/overview?toolchain=false", None, 200).await;
+    assert_eq!(
+        overview["plans"],
+        json!({"revision":3,"remaining":3,"next_on":"2026-12-26"})
+    );
+}

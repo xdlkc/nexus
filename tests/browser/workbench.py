@@ -1,0 +1,592 @@
+"""Run after cargo build and the web build: python3 tests/browser/workbench.py -v.
+
+Requires Python Playwright and Chrome or Playwright Chromium. Each test runs the
+real Nexus HTTP server with a fresh temporary SQLite database, no credentials,
+adapters or workers. Only the browser sees the synthetic repo and ticket data.
+"""
+import base64
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import socket
+import subprocess
+import tempfile
+import time
+import unittest
+from urllib.parse import parse_qs, urlparse
+from urllib.request import urlopen
+
+from playwright.sync_api import expect, sync_playwright
+
+ROOT = Path(__file__).resolve().parents[2]
+NEXUS = Path(os.environ.get("NEXUS_E2E_BIN", ROOT / "target/debug/nexus"))
+ALPHA, BETA = "alpha/shop", "beta/shop"
+LONG = "an-organization-with-a-very-long-name/shop"
+NOW = "2026-12-27T10:00:00Z"
+
+
+def setUpModule():
+    global playwright, browser
+    playwright = sync_playwright().start()
+    executable = os.environ.get("CHROME_BIN") or shutil.which("google-chrome") or shutil.which("chromium")
+    browser = playwright.chromium.launch(executable_path=executable)
+    print("Chromium", browser.version, flush=True)
+
+
+def tearDownModule():
+    browser.close()
+    playwright.stop()
+
+
+def button(root, name):
+    return root.get_by_role("button", name=name, exact=True)
+
+
+def ticket(key, status):
+    assignment = {"id": "asg-" + key, "status": "running"}
+    data = dict(id=key, title="任务 " + key, repo=ALPHA, short_name=key, status="open",
+                origin_thread_key="github:issue:alpha/shop#" + key.split("-")[-1],
+                created_at=NOW, updated_at=NOW, assignments=[assignment], follows=[],
+                subscriptions=[], inputs=[])
+    if status != "running":
+        assignment.update(status="ended", latest_report=dict(status="ready", at=NOW, summary="交付 " + key))
+    if status == "completed":
+        data.update(status="closed", ended={"outcome": "completed", "at": NOW})
+    return data
+
+
+class Workbench:
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        with socket.socket() as sock:
+            sock.bind(("127.0.0.1", 0))
+            addr = "127.0.0.1:" + str(sock.getsockname()[1])
+        self.url = "http://" + addr
+        config = dict(state_dir=tmp.name, worktree_root=tmp.name + "/worktrees", http_addr=addr,
+                      accept_mode="off", max_concurrent_workers=1, default_repo=ALPHA,
+                      feishu=dict(source_id="test", chat_ids=[], bot_name="奈克斯", lark_bin="none"),
+                      github=dict(source_id="test", repos=[], bot_login="none", gh_bin="none", followed_pr_threads=[]),
+                      repositories={}, allowed_actors=[], allowed_bots=[], proactive_rules=[],
+                      router_llm=dict(provider="test", model="test", think_effort="medium", max_turns=1))
+        (Path(tmp.name) / "config.json").write_text(json.dumps(config))
+        proc = subprocess.Popen([NEXUS, "start", "--state-dir", tmp.name], cwd=ROOT,
+                                env={"HOME": tmp.name, "PATH": tmp.name}, stdout=subprocess.DEVNULL)
+        self.addCleanup(proc.wait, 5)
+        self.addCleanup(proc.terminate)
+        for _ in range(100):
+            self.assertIsNone(proc.poll(), "Nexus exited during startup")
+            try:
+                with urlopen(self.url, timeout=1) as response:
+                    self.assertIn(b"/assets/", response.read(), "Build web/dist first")
+                break
+            except OSError:
+                time.sleep(.03)
+        else:
+            self.fail("Nexus did not start")
+        self.errors, self.posts, self.tickets = [], [], {}
+        self.revision = "rev-1"
+        width, height = self.size
+        self.mobile = width < 1024
+        context = browser.new_context(viewport=dict(width=width, height=height),
+                                      is_mobile=self.mobile, has_touch=self.mobile, reduced_motion="reduce")
+        self.addCleanup(context.close)
+        self.page = context.new_page()
+        self.page.set_default_timeout(5000)
+        self.page.on("pageerror", lambda error: self.errors.append(str(error)))
+        self.page.route("**/api/**", self.route)
+        self.task = self.page.get_by_label("发送新任务")
+        self.repo = self.page.get_by_label("任务仓库")
+        self.plans = self.page.locator("dialog[aria-labelledby=plans-title]")
+
+    def tearDown(self):
+        self.assertEqual(self.errors, [])
+
+    def route(self, route):
+        req = route.request
+        url = urlparse(req.url)
+        path = url.path
+        if req.method == "POST":
+            self.posts.append((path, req.post_data_json))
+            if path == "/api/triggers":
+                return route.fulfill(json={"ok": True})
+            if not path.startswith("/api/plans") or req.post_data_json.get("action") == "dispatch":
+                self.errors.append("Unexpected write " + path)
+                return route.abort()
+        if path == "/api/overview":
+            overview = route.fetch().json()
+            overview["config"]["github"]["repos"] = [ALPHA, BETA, LONG]
+            overview["state"]["tickets"] = self.tickets
+            overview["briefing"] = {
+                key: dict(kind="review", revision="a" * 64, at=NOW, can_answer=False)
+                for key, t in self.tickets.items() if t["status"] == "open" and t["assignments"][0]["status"] == "ended"
+            }
+            return route.fulfill(json=overview)
+        if path == "/api/worker/models":
+            return route.fulfill(json={"harnesses": {"codex": {
+                "default_provider": "test", "providers": {"test": ["standard", "chosen"]},
+                "default_model": "standard", "default_think_effort": "medium"}}})
+        if path == "/api/worker/trace":
+            key = parse_qs(url.query)["ticket_id"][0]
+            return route.fulfill(json=dict(ok=True, ticket_id=key, steps=[], live=None))
+        if path.startswith("/api/tickets/"):
+            key, endpoint = path.split("/")[-2:]
+            base = dict(ok=True, ticket_id=key, assignment_id="asg-" + key)
+            if endpoint == "dependencies":
+                return route.fulfill(json=dict(**base, repo=ALPHA, candidate_ids=list(self.tickets),
+                                               prerequisites=[], children=[], progress={"total": 0}))
+            if endpoint == "checkpoints":
+                return route.fulfill(json=dict(**base, checkpoints=[], head_oid="abcdef01", clean=False))
+            if endpoint == "diff":
+                line = dict(old_line=None, new_line=5, text="drawChart()")
+                file = dict(path="chart.ts", binary=False, untracked=False, additions=1, deletions=0,
+                            hunks=[dict(header="@@ -4,0 +5,1 @@", lines=[line])])
+                return route.fulfill(json=dict(**base, base_oid="abcdef00", head_oid="abcdef01",
+                                               files=[file], truncated=False, revision=self.revision))
+        route.continue_()
+
+    def start(self, route="#workspace"):
+        self.page.goto(self.url + "/" + route)
+        expect(self.page.locator(".toolbar")).to_be_visible()
+
+    def rail(self):
+        if self.mobile:
+            button(self.page, "打开频道").click()
+            return self.page.locator("dialog.nav-sheet")
+        return self.page.locator(".workspace > .rail")
+
+    def nav(self, name):
+        self.rail().get_by_role("link", name=name).click()
+
+    def tool(self, name):
+        if self.mobile:
+            button(self.page, "工具").click()
+            button(self.page.get_by_role("dialog"), name).click()
+        else:
+            button(self.page, name).click()
+
+    def settings(self):
+        if self.mobile:
+            self.page.get_by_role("link", name="设置", exact=True).click()
+        else:
+            self.nav("设置与治理")
+        expect(self.page.locator(".workspace.admin")).to_be_visible()
+
+    def traverse(self, direction, allow, message):
+        answers = []
+        def handle(dialog):
+            answers.append(dialog.message)
+            dialog.accept() if allow else dialog.dismiss()
+        self.page.once("dialog", handle)
+        self.page.evaluate("history." + direction + "()")
+        for _ in range(50):
+            if answers:
+                break
+            self.page.wait_for_timeout(30)
+        self.assertEqual(len(answers), 1)
+        self.assertIn(message, answers[0])
+        if not allow:
+            expect(self.page).to_have_url(self.url + "/#workspace")
+
+    def test_34_repo_drafts_and_history(self):
+        self.start()
+        self.nav(ALPHA)
+        self.task.fill("请为第一个仓库修复测试")
+        self.page.locator(".composer .engine").click()
+        self.page.get_by_label("执行引擎", exact=True).select_option("codex")
+        self.page.get_by_label("执行模型").select_option("chosen")
+        self.page.get_by_label("推理深度").select_option("high")
+        self.nav(BETA)
+        expect(self.task).to_have_value("")
+        expect(self.repo).to_have_value(BETA)
+        expect(self.page.get_by_label("执行引擎", exact=True)).to_have_value("")
+        self.task.fill("第二个任务")
+        self.page.go_back()
+        expect(self.repo).to_have_value(ALPHA)
+        expect(self.task).to_have_value("请为第一个仓库修复测试")
+        expect(self.page.get_by_label("执行模型")).to_have_value("chosen")
+        expect(self.page.get_by_label("推理深度")).to_have_value("high")
+        self.nav("交接简报")
+        button(self.page, "新建任务").click()
+        self.repo.select_option(BETA)
+        expect(self.task).to_have_value("第二个任务")
+        self.page.keyboard.press("Escape")
+        self.page.go_back()
+        expect(self.repo).to_have_value(ALPHA)
+        self.task.press("Enter")
+        expect(self.task).to_have_value("")
+        path, payload = self.posts[0]
+        self.assertEqual((path, payload["meta"]["repo"], payload["text"]),
+                         ("/api/triggers", ALPHA, "请为第一个仓库修复测试"))
+        self.assertEqual(payload["inline_target"]["model"], "chosen")
+        self.assertEqual(payload["inline_target"]["think_effort"], "high")
+        self.nav(BETA)
+        expect(self.task).to_have_value("第二个任务")
+        self.nav(ALPHA)
+        expect(self.task).to_have_value("")
+
+    def test_34_manual_destination_on_non_repo_history(self):
+        self.start("#workspace/general")
+        self.repo.select_option(BETA)
+        self.task.fill("同文任务")
+        self.nav(ALPHA)
+        expect(self.task).to_have_value("")
+        self.task.fill("同文任务")
+        self.page.go_back()
+        expect(self.repo).to_have_value(BETA)
+        self.task.press("Enter")
+        expect(self.task).to_have_value("")
+        self.assertEqual(self.posts[0][1]["meta"]["repo"], BETA)
+        self.page.go_forward()
+        expect(self.repo).to_have_value(ALPHA)
+        expect(self.task).to_have_value("同文任务")
+
+    def test_35_annotation_back_forward_and_discard(self):
+        self.start("#workspace/general")
+        self.nav("交接简报")
+        self.nav("正在执行")
+        self.page.go_back()
+        self.tool("看图提改")
+        png = self.page.evaluate("""() => {
+          const canvas = document.createElement('canvas');
+          canvas.width = 390; canvas.height = 844;
+          return canvas.toDataURL().split(',')[1];
+        }""")
+        self.page.get_by_label("选择本机截图").set_input_files(
+            dict(name="screen.png", mimeType="image/png", buffer=base64.b64decode(png)))
+        expect(self.page.get_by_text("390 × 844")).to_be_visible()
+        self.page.get_by_label("页面名称").fill("订单")
+        self.page.locator("dialog canvas").click(position={"x": 60, "y": 60})
+        self.page.get_by_label("位置名称").fill("折线图")
+        self.page.get_by_label("希望怎么改").fill("调整颜色")
+        mark = self.page.locator("button[aria-label='标记 1 折线图']")
+        style = mark.get_attribute("style")
+        for direction in ("back", "forward"):
+            self.traverse(direction, False, "批注还没有导出")
+            expect(self.page.get_by_text("390 × 844")).to_be_visible()
+            expect(self.page.get_by_label("页面名称")).to_have_value("订单")
+            expect(self.page.get_by_label("位置名称")).to_have_value("折线图")
+            expect(self.page.get_by_label("希望怎么改")).to_have_value("调整颜色")
+            expect(mark).to_have_attribute("style", style)
+        self.traverse("back", True, "批注还没有导出")
+        expect(self.page.get_by_role("dialog")).to_have_count(0)
+        expect(self.page).to_have_url(self.url + "/#workspace/general")
+        self.page.go_forward()
+        self.tool("看图提改")
+        expect(self.page.get_by_text("780 × 440")).to_be_visible()
+        expect(self.page.get_by_text("0 / 8 处")).to_be_visible()
+        self.assertEqual(self.posts, [])
+
+    def test_36_full_repo_names_and_receipt(self):
+        self.start()
+        rail = self.rail()
+        for name in (ALPHA, BETA, LONG):
+            link = rail.get_by_role("link", name=name, exact=True)
+            expect(link).to_have_text(name)
+            self.assertTrue(link.evaluate("e => e.scrollWidth <= e.clientWidth && e.querySelector('span').scrollWidth <= e.querySelector('span').clientWidth"))
+        rail.get_by_role("link", name=BETA, exact=True).click()
+        self.task.fill("核对仓库全名")
+        button(self.page, "发送给奈克斯").click()
+        expect(self.page.get_by_role("status")).to_contain_text("#beta/shop")
+        self.assertEqual(self.posts[0][1]["meta"]["repo"], BETA)
+
+    def test_46_open_reviews_and_channel_filters(self):
+        self.tickets = {f"tkt-{i}": ticket(f"tkt-{i}", "completed") for i in range(10)}
+        self.start("#workspace/general")
+        filters = self.page.get_by_role("group", name="话题筛选")
+        cards = self.page.locator("article.conversation")
+        expect(cards).to_have_count(10)
+        button(filters, "待验收").click()
+        expect(cards).to_have_count(0)
+        expect(self.page.get_by_text("没有匹配的话题")).to_be_visible()
+        self.tickets.update({"tkt-10": ticket("tkt-10", "ready"), "tkt-11": ticket("tkt-11", "running")})
+        button(self.page, "立即同步").click()
+        expect(cards).to_have_count(1)
+        expect(cards).to_contain_text("tkt-10")
+        expect(button(cards, "起草验收回复")).to_be_visible()
+        button(filters, "全部").click()
+        expect(cards).to_have_count(12)
+        for name, labels in [("正在执行", ["全部", "进行中"]), ("待办与审批", ["全部", "待验收", "待拍板"])]:
+            self.nav(name)
+            expect(filters.get_by_role("button")).to_have_text(labels)
+            expect(button(filters, "全部")).to_have_attribute("aria-pressed", "true")
+            expect(cards).to_have_count(1)
+        button(filters, "待拍板").click()
+        expect(cards).to_have_count(0)
+        self.page.go_back()
+        expect(cards).to_have_count(1)
+        expect(cards).to_contain_text("tkt-11")
+
+
+    def test_48_settings_roundtrip_and_progress_discard(self):
+        self.start()
+        button(self.page, "新建任务").click()
+        self.repo.select_option(BETA)
+        self.task.fill("查完配置再发")
+        self.page.keyboard.press("Escape")
+        self.settings()
+        self.page.go_back()
+        button(self.page, "新建任务").click()
+        expect(self.repo).to_have_value(BETA)
+        expect(self.task).to_have_value("查完配置再发")
+        self.page.keyboard.press("Escape")
+        self.settings()
+        self.page.get_by_role("link", name="返回工作台").click()
+        self.tool("拆开跟进")
+        button(self.plans, "保存这 3 件").click()
+        button(self.plans, "改期与进展").first.click()
+        note = self.plans.get_by_label("进展与成果")
+        note.fill("第一件的进展")
+        self.traverse("back", False, "未保存的修改")
+        expect(note).to_have_value("第一件的进展")
+        button(self.plans, "保存这一件").click()
+        expect(self.plans.get_by_text("第一件的进展")).to_be_visible()
+        button(self.plans, "改期与进展").nth(1).click()
+        expect(note).to_have_value("")
+        note.fill("不保留第二件")
+        self.traverse("back", True, "未保存的修改")
+        expect(self.page.locator(".workspace.admin")).to_be_visible()
+        self.page.go_forward()
+        self.tool("打开托付")
+        self.plans.get_by_role("button", name=re.compile("周五产品演示")).click()
+        button(self.plans, "改期与进展").nth(1).click()
+        expect(note).to_have_value("")
+        button(self.plans, "返回").click()
+        expect(self.plans.get_by_text("第一件的进展")).to_be_visible()
+        self.assertEqual(len(self.posts), 2)
+        button(self.plans, "关闭多件托付").click()
+        self.nav(ALPHA)
+        self.task.fill("频道任务草稿")
+        self.settings()
+        self.page.go_back()
+        expect(self.task).to_have_value("频道任务草稿")
+
+    def test_49_ticket_editors_across_tabs(self):
+        self.tickets = {key: ticket(key, "ready") for key in ["tkt-1", "tkt-2"]}
+        self.start()
+        thread = self.page.locator('aside[aria-label="话题详情"]')
+        review = thread.get_by_label("逐行修改意见")
+        child = thread.get_by_label("子工单任务")
+        row = thread.get_by_title("添加修改意见 · chart.ts:5")
+        discuss = thread.get_by_role("button", name=re.compile("讨论"))
+        button(self.page, "查看变更").first.click()
+        row.click()
+        review.fill("请调整折线图颜色")
+        discuss.click()
+        button(thread, "新建子工单").click()
+        child.fill("子任务草稿")
+        choice = thread.get_by_role("checkbox")
+        choice.check()
+        button(thread, "执行步骤").click()
+        button(thread, "变更").click()
+        expect(row).to_have_attribute("aria-pressed", "true")
+        expect(review).to_have_value("请调整折线图颜色")
+        row.click()
+        expect(review).to_have_value("请调整折线图颜色")
+        discuss.click()
+        expect(child).to_have_value("子任务草稿")
+        expect(choice).to_be_checked()
+        self.revision = "rev-2"
+        button(thread, "变更").click()
+        expect(thread.get_by_text(re.compile("原位置已失效"))).to_be_visible()
+        expect(review).to_have_value("请调整折线图颜色")
+        expect(button(thread, "发回修改")).to_be_disabled()
+        row.click()
+        expect(button(thread, "发回修改")).to_be_enabled()
+        button(thread, "关闭话题").click()
+        button(self.page, "查看变更").last.click()
+        expect(row).to_be_visible()
+        expect(review).to_have_count(0)
+        discuss.click()
+        button(thread, "新建子工单").click()
+        expect(child).to_have_value("")
+        expect(choice).not_to_be_checked()
+        self.assertEqual(self.posts, [])
+
+    def test_49_child_retry_survives_tab_switch(self):
+        self.tickets = {"tkt-1": ticket("tkt-1", "ready")}
+        attempts = []
+
+        def create(route):
+            attempts.append(route.request.post_data_json)
+            if len(attempts) == 1:
+                return route.fulfill(status=503, json={"ok": False, "error": "未收到回执"})
+            route.fulfill(json={"ok": True, "child_id": "tkt-3"})
+
+        self.page.route("**/api/tickets/tkt-1/children", create)
+        self.start()
+        button(self.page, "查看变更").click()
+        thread = self.page.locator('aside[aria-label="话题详情"]')
+        discuss = thread.get_by_role("button", name=re.compile("讨论"))
+        discuss.click()
+        button(thread, "新建子工单").click()
+        child = thread.get_by_label("子工单任务")
+        child.fill("校验重试")
+        button(thread, "创建子工单").click()
+        expect(thread.get_by_text("未收到回执")).to_be_visible()
+        button(thread, "执行步骤").click()
+        discuss.click()
+        expect(child).to_have_value("校验重试")
+        button(thread, "创建子工单").click()
+        button(thread, "新建子工单").click()
+        expect(child).to_have_value("")
+        self.assertEqual(len(attempts), 2)
+        self.assertTrue(attempts[0]["idempotency_key"])
+        self.assertEqual(attempts[0], attempts[1])
+
+    def test_50_aside_replace_and_resume(self):
+        self.start()
+        self.tool("只问一下")
+        button(self.page, "上次怎么定的？").click()
+        button(self.page, "带回这一句").click()
+        answer = self.page.get_by_label("给当前工单的答复")
+        carried = "保留 24 小时，只允许原账号下载。"
+        choice = "B. 退出后立即清理"
+        expect(answer).to_have_value(carried)
+        button(self.page, choice).click()
+        expect(answer).to_have_value(choice)
+        button(self.page, "保留为补充").click()
+        expect(answer).to_have_value(choice + "\n" + carried)
+        button(self.page, "替换带回内容").click()
+        expect(answer).to_have_value(choice)
+        answer.fill(choice + "\n先通知用户")
+        button(self.page, "返回旁问").click()
+        button(self.page, "继续编辑").click()
+        button(self.page, "A. 保留 24 小时").click()
+        button(self.page, choice).click()
+        expect(answer).to_have_value(choice + "\n先通知用户")
+        expect(self.page.get_by_text("最终预览")).to_be_visible()
+        button(self.page, "模拟确认答复").click()
+        expect(self.page.locator("dialog[aria-labelledby=answer-title] blockquote")).to_have_text(choice + "\n先通知用户")
+        self.assertEqual(self.posts, [])
+
+    def test_50_edited_decision_needs_explicit_choice(self):
+        self.start()
+        self.tool("只问一下")
+        button(self.page, "上次怎么定的？").click()
+        button(self.page, "带回这一句").click()
+        answer = self.page.get_by_label("给当前工单的答复")
+        answer.fill("只允许原账号下载。")
+        button(self.page, "返回旁问").click()
+        button(self.page, "继续编辑").click()
+        button(self.page, "B. 退出后立即清理").click()
+        expect(button(self.page, "模拟确认答复")).to_be_disabled()
+        expect(answer).to_have_value("只允许原账号下载。")
+        button(self.page, "保留为补充").click()
+        expect(answer).to_have_value("B. 退出后立即清理\n只允许原账号下载。")
+        expect(button(self.page, "模拟确认答复")).to_be_enabled()
+
+    def test_51_convert_after_source_edit(self):
+        self.start()
+        for changed in [True, False]:
+            button(self.page, "新建任务").click()
+            expect(self.task).to_have_value("")
+            self.task.fill("整理日志，修复导出")
+            button(self.page, "拆成多件").click()
+            count = 3 if changed else 2
+            if changed:
+                self.plans.locator("#plan-source").fill("整理日志，修复导出，补充测试")
+            button(self.plans, f"保存这 {count} 件").click()
+            expect(self.plans.get_by_role("status")).to_contain_text("没有派发工单")
+            button(self.plans, "关闭多件托付").click()
+            expect(self.page.get_by_role("dialog")).to_have_count(0)
+            self.assertEqual(len(self.posts[-1][1]["items"]), count)
+        button(self.page, "新建任务").click()
+        expect(self.task).to_have_value("")
+        expect(button(self.page, "发送给奈克斯")).to_be_disabled()
+        self.task.fill("独立任务，保留原文")
+        button(self.page, "拆成多件").click()
+        button(self.plans, "全部托付").click()
+        button(self.plans, "新建托付").click()
+        button(self.plans, "保存这 3 件").click()
+        expect(self.plans.get_by_role("status")).to_contain_text("没有派发工单")
+        button(self.plans, "关闭多件托付").click()
+        expect(self.task).to_have_value("独立任务，保留原文")
+        self.assertEqual([path for path, _ in self.posts], ["/api/plans"] * 3)
+
+    def test_52_rename_archive_restore(self):
+        self.start()
+        self.tool("拆开跟进")
+        for i in range(2):
+            if i:
+                button(self.plans, "新建托付").click()
+            button(self.plans, "保存这 3 件").click()
+            expect(self.plans.get_by_role("status")).to_contain_text("没有派发工单")
+            button(self.plans, "全部托付").click()
+        search = self.plans.get_by_label("查找托付")
+        search.fill("周五")
+        entries = self.plans.get_by_role("button", name=re.compile("周五产品演示"))
+        expect(entries).to_have_count(2)
+        titles = entries.all_text_contents()
+        self.assertNotEqual(titles[0], titles[1])
+        for text in titles:
+            self.assertIn("示例原话", text)
+            self.assertIn("有相同原话", text)
+            self.assertIn("更新于", text)
+        entries.first.click()
+        button(self.plans, "改名").click()
+        self.plans.get_by_label("托付名称").fill("周五演示 · 旧版")
+        button(self.plans, "保存名称").click()
+        expect(self.plans.get_by_role("heading", name="周五演示 · 旧版")).to_be_visible()
+        button(self.plans, "归档").click()
+        expect(button(self.plans, "恢复托付")).to_be_visible()
+        button(self.plans, "全部托付").click()
+        expect(search).to_have_value("周五")
+        expect(entries).to_have_count(1)
+        renamed = self.plans.get_by_role("button", name=re.compile("周五演示 · 旧版"))
+        expect(renamed).to_have_count(0)
+        self.page.reload()
+        self.tool("打开托付")
+        button(self.plans, "已归档").click()
+        renamed.click()
+        button(self.plans, "恢复托付").click()
+        expect(button(self.plans, "归档")).to_be_visible()
+        button(self.plans, "全部托付").click()
+        expect(button(self.plans, "已归档")).to_have_attribute("aria-pressed", "true")
+        button(self.plans, "未归档").click()
+        expect(renamed).to_have_count(1)
+        expect(entries).to_have_count(1)
+        with urlopen(self.url + "/api/overview?toolchain=false") as response:
+            self.assertEqual(json.load(response)["plans"]["remaining"], 6)
+
+    def test_53_invalid_eighth_item_focus(self):
+        self.start()
+        self.tool("拆开跟进")
+        self.plans.locator("#plan-source").fill("甲，乙，丙，丁，戊，己，庚，辛")
+        last = self.plans.get_by_label("第 8 件", exact=True)
+        last.fill("文" * 1020)
+        save = button(self.plans, "保存这 8 件")
+        save.click()
+        expect(last).to_be_focused()
+        expect(last).to_be_in_viewport()
+        expect(last).to_have_attribute("aria-invalid", "true")
+        hint = self.plans.locator("#" + last.get_attribute("aria-describedby"))
+        expect(hint).to_have_text(re.compile("第 8 件.*1020 字.*1 到 1000 字"))
+        expect(hint).to_be_in_viewport()
+        second = self.plans.get_by_label("第 2 件", exact=True)
+        second.fill("")
+        save.click()
+        expect(second).to_be_focused()
+        expect(second).to_be_in_viewport()
+        expect(last).to_have_value("文" * 1020)
+        expect(self.plans.get_by_label("第 7 件", exact=True)).to_have_value("庚")
+        expect(self.plans.locator('[aria-invalid="true"]')).to_have_count(2)
+        self.assertEqual(self.posts, [])
+
+
+class Desktop(Workbench, unittest.TestCase):
+    size = (1366, 820)
+
+
+class Phone(Workbench, unittest.TestCase):
+    size = (390, 844)
+
+    def test_49_landscape(self):
+        self.page.set_viewport_size({"width": 844, "height": 390})
+        self.test_49_ticket_editors_across_tabs()
+
+
+if __name__ == "__main__":
+    unittest.main()
