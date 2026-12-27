@@ -6,6 +6,7 @@ mod briefing;
 mod changes;
 mod dependencies;
 mod lessons;
+mod plans;
 mod retest;
 mod stream;
 
@@ -149,6 +150,8 @@ pub fn build_http_router(state: SharedAppState) -> Router {
         .route("/", get(handle_dashboard))
         .route("/assets/{*path}", get(handle_web_asset))
         .route("/api/overview", get(handle_get_overview))
+        .route("/api/plans", get(plans::list).post(plans::create))
+        .route("/api/plans/{id}", get(plans::read).post(plans::change))
         .route("/api/retest", get(retest::list))
         .route("/api/retest/format", post(retest::save))
         .route("/api/retest/draft", post(retest::edit))
@@ -277,6 +280,7 @@ struct Overview {
     state: EngineState,
     briefing: BTreeMap<String, crate::core::briefing::BriefItem>,
     retest: Option<retest::Index>,
+    plans: Option<crate::infra::store::plans::Digest>,
     config: NexusConfig,
     team_dispatch_presets: BTreeMap<&'static str, ExecutionTarget>,
     memory: String,
@@ -332,6 +336,7 @@ async fn handle_get_overview(
         state,
         briefing,
         retest,
+        plans: app.store.plan_digest().ok(),
         team_dispatch_presets: dependencies::team_presets(&config),
         config,
         memory,

@@ -365,7 +365,7 @@ impl Engine {
         Ok(())
     }
 
-    fn accept_web_ticket(
+    pub(super) fn accept_web_ticket(
         &mut self,
         repo: String,
         brief: &str,

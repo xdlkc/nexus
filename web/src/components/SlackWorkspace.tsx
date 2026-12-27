@@ -49,9 +49,11 @@ import type {
 } from '../types/nexus';
 import { ApprovalInbox } from './ApprovalInbox';
 import { StepTimelineItem } from './StepBadge';
-import { TeamDispatch } from './TeamDispatch';
 import { TicketDependencies } from './TicketDependencies';
 import { WorktreeReview } from './WorktreeReview';
+
+const TeamDispatch = React.lazy(() => import('./TeamDispatch').then(module => ({ default: module.TeamDispatch })));
+const WorkPlans = React.lazy(() => import('./WorkPlans'));
 
 type ChannelSelection =
   | { kind: 'briefing' }
@@ -165,6 +167,7 @@ export const SlackWorkspace: React.FC<SlackWorkspaceProps> = ({
 
   // Main Composer state
   const [composerText, setComposerText] = useState('');
+  const [plans, setPlans] = useState<{ source?: string; id?: string } | null>(null);
   const [composerRepo, setComposerRepo] = useState<string>('xdlkc/nexus');
   const [composerSending, setComposerSending] = useState(false);
   const [showEnginePicker, setShowEnginePicker] = useState(false);
@@ -1183,15 +1186,17 @@ export const SlackWorkspace: React.FC<SlackWorkspaceProps> = ({
         </header>
 
         {channel.kind === 'repo' && overview && (
-          <TeamDispatch
-            key={channel.repo} repo={channel.repo} initialTasks={channel.initialTasks} overview={overview}
-            autoRefresh={autoRefresh} onRefresh={onRefresh}
-            onOpen={id => {
-              setDrawerTab('thread');
-              setActiveThreadKey(id);
-              if (!overview.state.tickets[id]) void onRefresh();
-            }}
-          />
+          <React.Suspense fallback={null}>
+            <TeamDispatch
+              key={channel.repo} repo={channel.repo} initialTasks={channel.initialTasks} overview={overview}
+              autoRefresh={autoRefresh} onRefresh={onRefresh}
+              onOpen={id => {
+                setDrawerTab('thread');
+                setActiveThreadKey(id);
+                if (!overview.state.tickets[id]) void onRefresh();
+              }}
+            />
+          </React.Suspense>
         )}
 
         {/* Scrollable Message Stream */}
@@ -1206,6 +1211,7 @@ export const SlackWorkspace: React.FC<SlackWorkspaceProps> = ({
           </>}
           {channel.kind === 'briefing' && overview ? (
             <Briefing overview={overview} onRefresh={onRefresh} rows={rows} search={searchQuery} approvals={pendingApprovals}
+              onPlans={setPlans}
               active={stats.activeCount} emptyWorkspace={!allThreads.length}
               onNavigate={kind => { setChannel({ kind }); setStatusFilter('all'); setSearchQuery(''); }}
               onOpen={(id, tab) => { setActiveThreadKey(id); setDrawerTab(tab); }}
@@ -1636,6 +1642,12 @@ export const SlackWorkspace: React.FC<SlackWorkspaceProps> = ({
                 </button>
               </div>
 
+              {channel.kind === 'briefing' && overview?.plans && composerText.trim() && (
+                <button type="button" disabled={composerSending} onClick={() => setPlans({ source: composerText })}
+                  className="ml-auto inline-flex items-center gap-1.5 rounded-lg px-2 py-1.5 text-xs text-cyan-200 hover:bg-cyan-400/10">
+                  <ListChecks className="size-4" />拆成多件
+                </button>
+              )}
               <button
                 type="button"
                 disabled={!composerText.trim() || composerSending}
@@ -1650,6 +1662,15 @@ export const SlackWorkspace: React.FC<SlackWorkspaceProps> = ({
         </div>
       </div>
 
+      {plans && overview && (
+        <React.Suspense fallback={<p role="status">正在打开多件托付…</p>}>
+          <WorkPlans initial={plans} overview={overview} rows={rowsById} onRefresh={onRefresh}
+            onClose={() => setPlans(null)}
+            onSaved={source => setComposerText(current => current === source && source === plans.source ? '' : current)}
+            onOpen={id => { setPlans(null); setActiveThreadKey(id); setDrawerTab('thread'); }}
+            onAnswer={row => setAnswering({ row })} />
+        </React.Suspense>
+      )}
       {asking && overview && (
         <AsideDialog target={asking} current={rowsById.get(asking.row.key)}
           config={overview.config.router_llm} onRefresh={onRefresh}

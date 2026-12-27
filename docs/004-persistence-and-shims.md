@@ -10,6 +10,9 @@ Nexus persists all state in `<state_dir>/nexus.db` using SQLite in `WAL` (`Write
 - `execution_debits (id, ticket_id, assignment_id, repo, target_json, credits, kind, started_at_ms)`
 - `retest_formats (repo PRIMARY KEY, version, pattern, enabled)`
 - `retest_drafts (repo, number, ticket_id, title, merged_at, format_version, body, revision, reviewed, PRIMARY KEY (repo, number))`
+- `work_plans (id PRIMARY KEY, title, revision, remaining, total, next_on, updated_at, last_change, body)`
+
+[Work plans](010-work-plans.md) store the original request, individual follow-up dates, notes and up to five previous versions of each item outside the engine snapshot. The overview includes only aggregate counts and the earliest pending day. Dispatch commits the plan links and the engine snapshot together. A plan ticket carries an optional `plan_id`. It requires the selected checkout and skips global memory injection and automatic consolidation.
 
 [Retest drafts](008-retest-drafts.md) are local to this console instance. The GitHub poll commits any new draft in the same transaction as the engine snapshot and source cursors. Subsequent format and draft edits use separate versions and leave the engine untouched.
 

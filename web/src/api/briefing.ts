@@ -122,3 +122,15 @@ async function confirmReply(row: BriefRow, text: string, action: 'answer' | 'fol
     throw new Error('服务未确认此工单的回复，请刷新后核对');
   }
 }
+
+export function localDay(now = new Date(), nextMonday = false) {
+  const day = new Date(now);
+  if (nextMonday) day.setDate(day.getDate() + 8 - (day.getDay() || 7));
+  return [day.getFullYear(), String(day.getMonth() + 1).padStart(2, '0'), String(day.getDate()).padStart(2, '0')].join('-');
+}
+
+export function when(day: string | null, today = localDay()) {
+  if (!day) return '未定日期';
+  if (day === today) return '今天跟进';
+  return day < today ? day + ' · 已到期' : day + ' 跟进';
+}
