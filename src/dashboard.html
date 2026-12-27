@@ -477,7 +477,7 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
 
         <div class="kpi-grid">
           <div class="kpi-card">
-            <div class="kpi-label">活跃工单 / 总工单</div>
+            <div class="kpi-label">执行及排队 / 总工单</div>
             <div class="kpi-value" id="kpi-tickets">0 / 0</div>
             <div class="kpi-sub" id="kpi-effects">待执行副作用: 0</div>
           </div>
@@ -1253,7 +1253,8 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
         if (el) el.classList.toggle('active', m === mode);
       });
 
-      const openTickets = tickets.filter(t => !t.ended).length;
+      const openTickets = tickets.filter(t => !t.ended && !t.delivery_error &&
+        ['pending', 'running'].includes(t.assignments?.at(-1)?.status)).length;
       const sentOutbox = outbox.filter(o => o.status === 'sent').length;
       const pendingOutbox = outbox.filter(o => o.status === 'pending').length;
 
@@ -1297,8 +1298,9 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
           const target = latestAsg.target || {};
           const report = latestAsg.latest_report || {};
           const isOpen = !t.ended;
-          const stageBadge = isOpen
-            ? `<span class="badge badge-green">OPEN (${escapeHtml(latestAsg.status || 'pending')})</span>`
+          const stageBadge = isOpen && ['blocked', 'failed'].includes(report.status)
+            ? '<span class="badge badge-red">任务受阻 / 失败</span>'
+            : isOpen ? `<span class="badge badge-green">OPEN (${escapeHtml(latestAsg.status || 'pending')})</span>`
             : `<span class="badge badge-gray">ENDED (${escapeHtml(t.ended.outcome)})</span>`;
           const summaryText = report.summary
             ? escapeHtml(report.summary)

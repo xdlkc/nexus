@@ -1,3 +1,4 @@
+import { deriveTicketStatus, isTicketOpen, type DerivedTicketStatus } from '../ticketViews';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Bot,
@@ -53,18 +54,6 @@ const TeamDispatch = React.lazy(() => import('./TeamDispatch').then(module => ({
 const WorkPlans = React.lazy(() => import('./WorkPlans'));
 
 type StatusFilter = 'all' | 'running' | 'ready' | 'blocked';
-
-type DerivedTicketStatus =
-  | 'needs_decision'
-  | 'blocked'
-  | 'ready_review'
-  | 'attention'
-  | 'running'
-  | 'queued'
-  | 'idle'
-  | 'completed'
-  | 'stopped'
-  | 'dropped';
 
 interface ThreadTimelineEntry {
   id: string;
@@ -1463,40 +1452,6 @@ export const Workspace: React.FC<WorkspaceProps> = ({
     </div>
   );
 };
-
-function isTicketOpen(t: Ticket): boolean {
-  if (t.status === 'closed') return false;
-  return t.ended == null;
-}
-
-function deriveTicketStatus(t: Ticket): DerivedTicketStatus {
-  if (!isTicketOpen(t)) {
-    const outcome = t.ended?.outcome || t.resolution || '';
-    if (t.ended?.by_person_stop || outcome === 'stopped') return 'stopped';
-    if (outcome === 'dropped') return 'dropped';
-    return 'completed';
-  }
-
-  if (t.delivery_error) return 'attention';
-
-  const lastAsg = t.assignments?.[t.assignments.length - 1];
-  const report = lastAsg?.latest_report;
-
-  if (report) {
-    if (report.question && report.question.trim()) return 'needs_decision';
-    if (report.status === 'ready') return 'ready_review';
-    if (report.status === 'blocked' || report.status === 'failed') {
-      const humanArrivedSince = (t.inputs || []).some(
-        (inp) => inp.from_person && inp.at > report.at
-      );
-      if (!humanArrivedSince) return 'blocked';
-    }
-  }
-
-  if (!lastAsg || lastAsg.status === 'pending') return 'queued';
-  if (lastAsg.status === 'ended' || report?.status === 'waiting') return 'idle';
-  return 'running';
-}
 
 function getStatusBadgeMeta(status: DerivedTicketStatus) {
   switch (status) {

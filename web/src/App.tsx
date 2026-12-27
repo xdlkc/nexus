@@ -61,6 +61,7 @@ import {
   TICKET_HARNESSES,
   filterTickets,
   isTicketOpen,
+  isTicketActive,
   latestAssignment,
   loadTicketViews,
   updateTicketView,
@@ -395,7 +396,7 @@ export default function App() {
   const acceptMode: AcceptMode =
     overview?.state?.accept_mode || overview?.config?.accept_mode || 'auto';
 
-  const openTicketCount = tickets.filter(isTicketOpen).length;
+  const activeTicketCount = tickets.filter(isTicketActive).length;
 
   const repoFilterOptions = useMemo(() => {
     const set = new Set<string>();
@@ -596,8 +597,8 @@ export default function App() {
 
           {activeTab === 'tickets' && <div className="mb-5 grid grid-cols-2 xl:grid-cols-4 gap-3">
             <KpiCard
-              title="活跃 / 总工单"
-              value={`${openTicketCount} / ${tickets.length}`}
+              title="执行及排队 / 总工单"
+              value={`${activeTicketCount} / ${tickets.length}`}
               subtitle="并发池预留 1 个唤醒位"
               icon={<Layers className="w-4 h-4 text-indigo-400" />}
             />

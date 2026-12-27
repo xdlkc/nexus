@@ -9,7 +9,8 @@ use crate::core::engine::Engine;
 use crate::core::model::{AssignmentStatus, EffectKind, ReportStatus};
 use crate::infra::budgets::{BUDGET_HOLD, Launch, LaunchKind, Reservation};
 use crate::infra::store::SqliteStore;
-use crate::router::llm::LlmClient;
+use crate::router::llm::{LlmClient, MissingApiKey};
+use crate::workers::driver::UnavailableCli;
 use std::collections::BTreeSet;
 
 // Called under the engine lock after rechecking ownership. A hold ends this
@@ -89,6 +90,7 @@ impl<J, L: LlmClient> NexusRuntime<J, L> {
         mut ctx: WorkerLaunchContext,
         launch: Launch<'_>,
     ) -> anyhow::Result<WorkerRun> {
+        let mut native_failure = None;
         if ctx.target.harness == HarnessKind::PiNative {
             let failure = match run_pi_native_worker(
                 &self.llm,
@@ -132,7 +134,23 @@ impl<J, L: LlmClient> NexusRuntime<J, L> {
             {
                 return Ok(WorkerRun::FallbackHeld);
             }
+            native_failure = Some(failure);
         }
-        Ok(WorkerRun::Finished(run_cli_harness_worker(&ctx).await))
+        let result = run_cli_harness_worker(&ctx).await;
+        // An unavailable fallback does not make a temporary model failure permanent.
+        // Only include known configuration errors in the public report.
+        if !ctx.github_issue
+            && let Err(error) = &result
+            && error.is::<UnavailableCli>()
+            && let Some(native) = native_failure
+        {
+            if let Some(key) = native.downcast_ref::<MissingApiKey>() {
+                return Ok(WorkerRun::Finished(result.map_err(|err| {
+                    err.context(format!("缺少 {}，备用执行器也不可用", key.0))
+                })));
+            }
+            return Ok(WorkerRun::Finished(Err(native)));
+        }
+        Ok(WorkerRun::Finished(result))
     }
 }

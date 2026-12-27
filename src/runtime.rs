@@ -19,7 +19,7 @@ use crate::core::model::{
 };
 use crate::infra::budgets::{Launch, LaunchKind};
 use crate::infra::effects::{
-    mark_outbox_sent, pop_next_effect_at, record_effect_failure, retry_github_issue_eval,
+    mark_outbox_sent, pop_next_effect_at, record_effect_failure, record_launch_failure, retry_github_issue_eval,
 };
 use crate::infra::shims::provision_agent_workspace_from_config;
 use crate::infra::store::SqliteStore;
@@ -970,9 +970,18 @@ where
                         }
                         Err(e) => {
                             if still_current {
-                                record_effect_failure(&mut eng, eff, e.to_string());
+                                let permanent = e.is::<crate::workers::driver::UnavailableCli>();
+                                let reason = if permanent {
+                                    format!("{e:#}")
+                                } else {
+                                    format!("{} 执行异常，请查看执行步骤", assign.target.harness.as_str())
+                                };
+                                record_launch_failure(
+                                    &mut eng, eff, reason, permanent, Some(&prompt_input_ids),
+                                    &done_at, now_ms,
+                                );
                             }
-                            self.store.save_engine_state(&eng.state, now)?;
+                            self.store.save_engine_state(&eng.state, &done_at)?;
                         }
                     }
                 }

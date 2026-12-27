@@ -127,6 +127,10 @@ pub fn openai_reasoning_effort(effort: ThinkEffort) -> Option<&'static str> {
     }
 }
 
+#[derive(Debug, thiserror::Error)]
+#[error("{0} is not configured")]
+pub struct MissingApiKey(pub &'static str);
+
 /// Concrete HTTP LLM client supporting Anthropic Messages API and OpenAI-compatible Chat Completions,
 /// plus custom Pi providers (`hub`, `kimi-coding`, etc.) defined in `~/.pi/agent/models.json` & `auth.json`.
 #[derive(Clone)]
@@ -289,7 +293,8 @@ impl HttpLlmClient {
     ) -> anyhow::Result<LlmCompletionResponse> {
         let api_key = override_api_key
             .or(self.anthropic_api_key.as_deref())
-            .ok_or_else(|| anyhow::anyhow!("ANTHROPIC_API_KEY is not configured"))?;
+            .filter(|key| !key.trim().is_empty())
+            .ok_or(MissingApiKey("ANTHROPIC_API_KEY"))?;
 
         let mut system_prompts = Vec::new();
         let mut messages = Vec::new();
@@ -447,7 +452,8 @@ impl HttpLlmClient {
     ) -> anyhow::Result<LlmCompletionResponse> {
         let api_key = override_api_key
             .or(self.openai_api_key.as_deref())
-            .ok_or_else(|| anyhow::anyhow!("OPENAI_API_KEY is not configured"))?;
+            .filter(|key| !key.trim().is_empty())
+            .ok_or(MissingApiKey("OPENAI_API_KEY"))?;
         let requires_reasoning_content = resolved
             .map(|r| r.requires_reasoning_content)
             .unwrap_or_else(|| req.provider == "hub" || req.model.contains("deepseek"));
