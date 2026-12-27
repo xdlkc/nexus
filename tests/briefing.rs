@@ -60,8 +60,18 @@ fn app(engine: Engine) -> SharedAppState {
 }
 
 async fn request(app: &SharedAppState, id: &str, data: Option<Value>, status: StatusCode) -> Value {
+    call(app, id, "answer", data, status).await
+}
+
+async fn call(
+    app: &SharedAppState,
+    id: &str,
+    action: &str,
+    data: Option<Value>,
+    status: StatusCode,
+) -> Value {
     let req = match data {
-        Some(body) => Request::post(format!("/api/tickets/{id}/answer"))
+        Some(body) => Request::post(format!("/api/tickets/{id}/{action}"))
             .header("content-type", "application/json")
             .body(Body::from(body.to_string())),
         None => Request::get("/api/overview?toolchain=false").body(Body::empty()),
@@ -71,6 +81,9 @@ async fn request(app: &SharedAppState, id: &str, data: Option<Value>, status: St
         .await
         .unwrap();
     assert_eq!(result.status(), status);
+    if action == "aside" {
+        assert_eq!(result.headers()["cache-control"], "no-store");
+    }
     serde_json::from_slice(&to_bytes(result.into_body(), 128 * 1024).await.unwrap()).unwrap()
 }
 
@@ -358,4 +371,181 @@ async fn failed_answer_save_does_not_publish_input_or_enqueue_work() {
         );
     }
     std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[tokio::test]
+async fn aside_rejects_unbound_selections_and_never_intakes_a_trigger() {
+    let (mut engine, id) = setup();
+    let other = accept(&mut engine);
+    for (ticket, summary) in [(&id, "已验证重试"), (&other, "另一张工单的客户资料")]
+    {
+        engine
+            .record_worker_report(
+                ticket,
+                ReportStatus::Waiting,
+                summary,
+                Some(QUESTION.into()),
+                None,
+                None,
+                NOW,
+            )
+            .unwrap();
+    }
+    let before = engine.state.clone();
+    let app = app(engine);
+    let revision = before.tickets[&id].brief_item().unwrap().revision;
+    let base = json!({
+        "revision":revision,"source":"summary","quote":"已验证重试","question":"哪些用户？",
+        "provider":"anthropic","model":"claude-sonnet-4-6"
+    });
+    for (field, value, status) in [
+        ("quote", json!("另一张工单的客户资料"), StatusCode::CONFLICT),
+        (
+            "revision",
+            json!(before.tickets[&other].brief_item().unwrap().revision),
+            StatusCode::CONFLICT,
+        ),
+        ("source", json!("question"), StatusCode::CONFLICT),
+        ("source", json!("trigger"), StatusCode::BAD_REQUEST),
+        ("provider", json!("unexpected"), StatusCode::CONFLICT),
+        ("model", json!("unexpected"), StatusCode::CONFLICT),
+        ("question", json!("   "), StatusCode::BAD_REQUEST),
+        ("quote", json!("文".repeat(501)), StatusCode::BAD_REQUEST),
+        ("question", json!("文".repeat(501)), StatusCode::BAD_REQUEST),
+        (
+            "previous",
+            json!({"question":"?", "answer":"字".repeat(1001)}),
+            StatusCode::BAD_REQUEST,
+        ),
+        ("tools", json!([]), StatusCode::BAD_REQUEST),
+    ] {
+        let mut invalid = base.clone();
+        invalid[field] = value;
+        call(&app, &id, "aside", Some(invalid), status).await;
+    }
+    call(&app, "missing", "aside", Some(base), StatusCode::NOT_FOUND).await;
+    call(
+        &app,
+        &id,
+        "follow-up",
+        Some(json!({"revision":revision,"answer":"continue"})),
+        StatusCode::CONFLICT,
+    )
+    .await;
+    assert_eq!(before, app.engine.lock().unwrap().state);
+    assert!(app.store.load_engine_state().unwrap().is_none());
+}
+
+#[tokio::test]
+async fn confirmed_follow_up_resumes_only_its_report_and_survives_retry() {
+    let (mut engine, id) = setup();
+    let other = accept(&mut engine);
+    engine
+        .record_worker_report(&id, ReportStatus::Ready, "已交付", None, None, None, NOW)
+        .unwrap();
+    engine.state.effects.clear();
+    let before = engine.state.clone();
+    let app = app(engine);
+    let index = request(&app, &id, None, StatusCode::OK).await;
+    let item = &index["briefing"][&id];
+    assert_eq!(item["can_follow_up"], true);
+    assert_eq!(item["can_answer"], false);
+    let body = json!({"revision":item["revision"],"answer":"  仅补充复测步骤  "});
+    request(&app, &id, Some(body.clone()), StatusCode::CONFLICT).await;
+    let receipt = call(&app, &id, "follow-up", Some(body.clone()), StatusCode::OK).await;
+    assert_eq!(receipt["revision"], item["revision"]);
+    assert_eq!(receipt["ticket_id"], id);
+    let saved = app.store.load_engine_state().unwrap().unwrap();
+    assert_eq!(before.triggers, saved.triggers);
+    assert_eq!(before.threads, saved.threads);
+    assert_eq!(before.approvals, saved.approvals);
+    assert_eq!(before.outbox, saved.outbox);
+    assert_eq!(before.tickets[&other], saved.tickets[&other]);
+    let ticket = &saved.tickets[&id];
+    let latest = ticket.latest_assignment().unwrap();
+    assert!(ticket.is_open());
+    assert_eq!(ticket.assignments.len(), 2);
+    assert_eq!(latest.worktree_dir, ticket.assignments[0].worktree_dir);
+    assert_eq!(latest.status, AssignmentStatus::Pending);
+    assert_eq!(saved.effects.len(), 1);
+    assert!(
+        matches!(&saved.effects[0].kind,EffectKind::LaunchAssignment{ticket_id,assignment_id}
+        if ticket_id==&id && assignment_id==&latest.id)
+    );
+    let input = ticket.inputs.last().unwrap();
+    assert!(input.from_person && ticket.is_subscribed_unread_input(input));
+    assert!(matches!(&input.kind, TicketInputKind::RouterNote{text} if text=="仅补充复测步骤"));
+    assert!(build_worker_prompt(ticket, latest).contains("[Human follow-up]**: 仅补充复测步骤"));
+    *app.engine.lock().unwrap() = Engine::from_state(saved.clone());
+    assert_eq!(
+        call(&app, &id, "follow-up", Some(body), StatusCode::OK).await,
+        receipt
+    );
+    call(
+        &app,
+        &id,
+        "follow-up",
+        Some(json!({"revision":item["revision"],"answer":"另一条"})),
+        StatusCode::CONFLICT,
+    )
+    .await;
+    assert_eq!(app.engine.lock().unwrap().state, saved);
+}
+
+#[tokio::test]
+async fn follow_up_rechecks_report_stop_authority_and_unread_input_before_resuming() {
+    for change in [
+        "report",
+        "stopped",
+        "policy",
+        "unread",
+        "interrupted",
+        "running",
+        "delivery",
+    ] {
+        let (mut engine, id) = setup();
+        engine
+            .record_worker_report(
+                &id,
+                ReportStatus::Ready,
+                "待验收",
+                None,
+                Some(PR.into()),
+                None,
+                NOW,
+            )
+            .unwrap();
+        let t = engine.state.tickets.get_mut(&id).unwrap();
+        let item = t.brief_item().unwrap();
+        assert!(item.can_follow_up);
+        match change {
+            "report" => t
+                .latest_assignment_mut()
+                .unwrap()
+                .latest_report
+                .as_mut()
+                .unwrap()
+                .summary
+                .push('！'),
+            "stopped" => engine.stop_ticket(&id, "stop", NOW).unwrap(),
+            "policy" => engine.state.policy_version = "next".into(),
+            "unread" => t.inputs[0].read_by_worker = false,
+            "interrupted" => t.latest_assignment_mut().unwrap().interrupted_by_restart = true,
+            "running" => t.latest_assignment_mut().unwrap().status = AssignmentStatus::Running,
+            "delivery" => t.delivery_error = Some("send failed".into()),
+            _ => unreachable!(),
+        }
+        let before = engine.state.clone();
+        let app = app(engine);
+        call(
+            &app,
+            &id,
+            "follow-up",
+            Some(json!({"revision":item.revision,"answer":"补充"})),
+            StatusCode::CONFLICT,
+        )
+        .await;
+        assert_eq!(app.engine.lock().unwrap().state, before);
+        assert!(app.store.load_engine_state().unwrap().is_none());
+    }
 }

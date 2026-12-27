@@ -12,6 +12,8 @@ Nexus unifies messaging channels (Feishu, DingTalk, Telegram, Slack, WeChat), co
 
 Start the daemon from the repository root and open the [workspace](http://127.0.0.1:3082/). **交接简报** brings questions, blockers, pending reviews and recent results together. Choose **直接回答** to edit a proposed answer or write your own, then confirm to resume only that ticket. **只标已读** updates this browser's reading history without starting work.
 
+Select a passage in a question or report and choose **只问一下**. On a phone, tap **换一句** to pick the passage. Check the original request or the last confirmed reply locally. **问模型** sends limited report excerpts and your question to the configured router model, including the last model exchange on follow-up. Closing the panel discards the discussion in Nexus. **带回这一句** opens an editable draft. Only confirmation resumes the ticket, including a completed one, and subsequent results may reach its original channel. An empty briefing offers **试试「只问一下」** without a model or repository.
+
 Try **团队派发演练** on a fresh installation. Simulate merging or closing each developer's PR to see when integration can start. The rehearsal needs no repository or model. **带到仓库编辑** copies the three task descriptions into a configured repository's draft. Preview the targets and explicitly confirm before dispatch. [Workflow and API notes (Chinese)](docs/007-briefing.md)
 
 ## Core Design Principles

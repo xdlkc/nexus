@@ -7,6 +7,7 @@ export interface BriefItem {
   revision: string;
   at: string;
   can_answer: boolean;
+  can_follow_up?: boolean;
 }
 
 interface Source {
@@ -101,14 +102,22 @@ export function fillOption(text: string, options: string[], choice: string) {
 }
 
 export async function answerQuestion(row: BriefRow, text: string) {
+  if (!row.can_answer || row.kind !== 'question') throw new Error('请选择待答问题');
+  await confirmReply(row, text, 'answer');
+}
+
+export async function followUp(row: BriefRow, text: string) {
+  if (!row.can_follow_up || row.kind === 'question') throw new Error('此汇报暂时无法续办');
+  await confirmReply(row, text, 'follow-up');
+}
+
+async function confirmReply(row: BriefRow, text: string, action: 'answer' | 'follow-up') {
   const answer = text.trim();
-  if (!row.can_answer || row.kind !== 'question' || !answer || [...answer].length > 4000) {
-    throw new Error('请选择待答问题并填写 1 到 4000 个字符');
-  }
-  const result = await postAction(`/api/tickets/${encodeURIComponent(row.key)}/answer`, {
+  if (!answer || [...answer].length > 4000) throw new Error('请填写 1 到 4000 个字符');
+  const result = await postAction(`/api/tickets/${encodeURIComponent(row.key)}/${action}`, {
     revision: row.revision, answer,
   });
   if (result.ticket_id !== row.key || result.revision !== row.revision) {
-    throw new Error('服务未确认此问题的答复，请刷新后核对');
+    throw new Error('服务未确认此工单的回复，请刷新后核对');
   }
 }

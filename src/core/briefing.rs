@@ -1,5 +1,5 @@
 //! A compact index into an overview snapshot. Read receipts belong to the
-//! browser. Only an explicit answer changes a ticket.
+//! browser. Only a confirmed answer or follow-up changes a ticket.
 use super::engine::{Engine, has_unread_human_input};
 use super::model::{
     AssignmentStatus, EffectKind, Ticket, TicketInput, TicketInputKind, TicketStage,
@@ -25,6 +25,7 @@ pub struct BriefItem {
     pub at: String,
     pub revision: String,
     pub can_answer: bool,
+    pub can_follow_up: bool,
 }
 
 impl Ticket {
@@ -68,10 +69,16 @@ impl Ticket {
             };
             (kind, report.map(|r| &r.at).unwrap_or(&self.created_at))
         };
-        let can_answer = kind == Question
-            && assignment
-                .is_some_and(|a| a.status == AssignmentStatus::Ended && !a.interrupted_by_restart)
+        let idle = assignment
+            .is_some_and(|a| a.status == AssignmentStatus::Ended && !a.interrupted_by_restart)
             && !has_unread_human_input(self);
+        let can_answer = kind == Question && idle;
+        let can_follow_up = idle
+            && !matches!(kind, Question | DeliveryError)
+            && self.delivery_error.is_none()
+            && assignment.is_some_and(|a| a.ticket_id == self.id)
+            && self.subscriptions.contains(&self.origin_thread_key)
+            && report.is_some_and(|r| !r.summary.trim().is_empty());
         // Compute this before the HTTP layer infers any presentation-only PRs.
         let version = serde_json::to_vec(&(
             &self.id,
@@ -93,6 +100,7 @@ impl Ticket {
             at: at.clone(),
             revision,
             can_answer,
+            can_follow_up,
         })
     }
 }
@@ -101,10 +109,16 @@ impl Ticket {
 pub enum AnswerError {
     #[error("工单不存在")]
     NotFound,
-    #[error("请填写 1 到 4000 个字符的答复，并提供问题版本")]
+    #[error("请填写 1 到 4000 个字符，并提供简报版本")]
     Invalid,
-    #[error("问题已更新或已被回答，请刷新后查看最新进展")]
+    #[error("简报已变化或无法续办，请刷新后查看最新进展")]
     Stale,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ReplyKind {
+    Answer,
+    FollowUp,
 }
 
 impl Engine {
@@ -114,6 +128,19 @@ impl Engine {
         &mut self,
         id: &str,
         revision: &str,
+        answer: &str,
+        now: &str,
+    ) -> Result<bool, AnswerError> {
+        self.reply_to_brief(id, revision, ReplyKind::Answer, answer, now)
+    }
+
+    /// Confirmed text only. The selected passage and any private discussion
+    /// have no representation in the durable input or the worker's context.
+    pub(crate) fn reply_to_brief(
+        &mut self,
+        id: &str,
+        revision: &str,
+        reply: ReplyKind,
         answer: &str,
         now: &str,
     ) -> Result<bool, AnswerError> {
@@ -130,34 +157,56 @@ impl Engine {
             .tickets
             .get_mut(id)
             .ok_or(AnswerError::NotFound)?;
-        let input_id = format!("answer:{id}:{revision}");
+        let input_id = match reply {
+            ReplyKind::Answer => format!("answer:{id}:{revision}"),
+            ReplyKind::FollowUp => format!("follow-up:{id}:{revision}"),
+        };
         if let Some(input) = ticket.inputs.iter().find(|i| i.id == input_id) {
-            return match &input.kind {
-                TicketInputKind::QuestionAnswer {
-                    answer: original, ..
-                } if answer == original => Ok(false),
+            return match (reply, &input.kind) {
+                (
+                    ReplyKind::Answer,
+                    TicketInputKind::QuestionAnswer {
+                        answer: original, ..
+                    },
+                ) if answer == original => Ok(false),
+                (ReplyKind::FollowUp, TicketInputKind::RouterNote { text }) if answer == text => {
+                    Ok(false)
+                }
                 _ => Err(AnswerError::Stale),
             };
         }
-        if !ticket
+        let item = ticket
             .brief_item()
-            .is_some_and(|item| item.can_answer && item.revision == revision)
-        {
-            return Err(AnswerError::Stale);
-        }
-        let previous = ticket.latest_assignment().ok_or(AnswerError::Stale)?;
-        let question = previous
-            .latest_report
-            .as_ref()
-            .and_then(|r| r.question.clone())
+            .filter(|item| item.revision == revision)
             .ok_or(AnswerError::Stale)?;
+        let kind = match reply {
+            ReplyKind::Answer if item.can_answer => {
+                let previous = ticket.latest_assignment().ok_or(AnswerError::Stale)?;
+                let question = previous
+                    .latest_report
+                    .as_ref()
+                    .and_then(|r| r.question.clone())
+                    .ok_or(AnswerError::Stale)?;
+                TicketInputKind::QuestionAnswer {
+                    assignment_id: previous.id.clone(),
+                    question,
+                    answer: answer.to_owned(),
+                }
+            }
+            ReplyKind::FollowUp if item.can_follow_up => {
+                if ticket.mandate.policy_version != self.state.policy_version {
+                    return Err(AnswerError::Stale);
+                }
+                ticket.ended = None;
+                TicketInputKind::RouterNote {
+                    text: answer.to_owned(),
+                }
+            }
+            _ => return Err(AnswerError::Stale),
+        };
         ticket.inputs.push(TicketInput {
             id: input_id,
-            kind: TicketInputKind::QuestionAnswer {
-                assignment_id: previous.id.clone(),
-                question,
-                answer: answer.to_owned(),
-            },
+            kind,
             from_person: true,
             read_by_worker: false,
             handed_back_reason: None,

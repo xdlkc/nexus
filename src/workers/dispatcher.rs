@@ -279,6 +279,11 @@ pub fn build_worker_prompt_with_memory(
     if !prior_inputs.is_empty() || !prior_assignments.is_empty() {
         let mut prior_lines = vec!["## Prior Ticket History & Completed Assignments".to_owned()];
         for inp in prior_inputs {
+            if let TicketInputKind::RouterNote { text } = &inp.kind
+                && inp.id.starts_with("follow-up:")
+            {
+                prior_lines.push(format!("- Prior human follow-up: {text}"));
+            }
             if let TicketInputKind::QuestionAnswer {
                 question, answer, ..
             } = &inp.kind
@@ -351,7 +356,12 @@ pub fn build_worker_prompt_with_memory(
                     ));
                 }
                 TicketInputKind::RouterNote { text } => {
-                    input_lines.push(format!("- **[Router Note]**: {text}"));
+                    let label = if inp.id.starts_with("follow-up:") {
+                        "Human follow-up"
+                    } else {
+                        "Router Note"
+                    };
+                    input_lines.push(format!("- **[{label}]**: {text}"));
                 }
                 TicketInputKind::QuestionAnswer {
                     assignment_id,
