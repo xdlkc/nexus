@@ -307,7 +307,9 @@ async fn handle_get_overview(
         .collect();
     for t in state.tickets.values_mut() {
         if t.repo.is_none() {
-            t.repo = crate::runtime::infer_ticket_repo(t, &config);
+            t.repo = state.triggers.get(&t.origin_trigger_id)
+                .and_then(Trigger::web_repo).map(str::to_owned)
+                .or_else(|| crate::runtime::infer_ticket_repo(t, &config));
         }
         if let Some(last_asg) = t.assignments.last_mut()
             && let Some(rep) = &mut last_asg.latest_report
@@ -1037,7 +1039,13 @@ async fn handle_post_trigger(
     Json(trigger): Json<Trigger>,
 ) -> (StatusCode, Json<serde_json::Value>) {
     let now = chrono::Utc::now().to_rfc3339();
-    let policy = app.config.lock().unwrap().admission_policy();
+    let (policy, unmapped_repo) = {
+        let cfg = app.config.lock().unwrap();
+        let missing = trigger.web_repo().filter(|repo| {
+            !cfg.repositories.get(*repo).is_some_and(|path| path.join(".git").exists())
+        });
+        (cfg.admission_policy(), missing)
+    };
     let mut eng = app.engine.lock().unwrap();
     let accept_mode = eng.state.accept_mode.unwrap_or(AcceptMode::Auto);
     let is_subscribed_thread = eng
@@ -1045,6 +1053,11 @@ async fn handle_post_trigger(
         .threads
         .get(&trigger.thread_key)
         .is_some_and(|t| !t.subscribed_tickets.is_empty());
+    if !is_subscribed_thread && let Some(repo) = unmapped_repo {
+        return (StatusCode::BAD_REQUEST, Json(serde_json::json!({
+            "ok": false, "error": format!("仓库 {repo} 缺少有效的本地 Git 映射，请补齐 repositories 配置或重新选择仓库。")
+        })));
+    }
     let mut strength = evaluate_gate_strength(
         &trigger.actor_id,
         trigger.actor_is_bot,

@@ -422,6 +422,8 @@ where
                         match state.tickets.get_mut(ticket_id) {
                             Some(ticket) if can_launch(ticket) => {
                                 let cfg = self.config.lock().unwrap();
+                                let web_repo = state.triggers.get(&ticket.origin_trigger_id)
+                                    .and_then(|trigger| trigger.web_repo()).map(str::to_owned);
                                 if let Some((repo, _)) = ticket.github_issue() {
                                     ticket.repo = Some(repo.to_owned());
                                     if state.accept_mode == Some(AcceptMode::Auto)
@@ -436,6 +438,8 @@ where
                                     {
                                         assignment.target = target.clone();
                                     }
+                                } else if let Some(repo) = &web_repo {
+                                    ticket.repo = Some(repo.to_owned());
                                 } else if ticket.repo.is_none() {
                                     ticket.repo = infer_ticket_repo(ticket, &cfg);
                                 }
@@ -465,6 +469,7 @@ where
                                 // for the two roots that have no dependency edges.
                                 let required_repo = ticket.repo.as_ref().filter(|_| {
                                     github_issue.is_some()
+                                        || (web_repo.is_some() && !eng.state.dependencies.contains_key(ticket_id))
                                         || ticket.team_dispatch_id.is_some()
                                         || ticket.plan_id.is_some()
                                         || ticket.approved_spec.is_some()
@@ -700,6 +705,9 @@ where
                         if let Some(repo) = &required_repo {
                             let problem = if valid_worktree {
                                 preflight_error
+                            } else if eng.state.triggers.get(&eng.state.tickets[ticket_id].origin_trigger_id)
+                                .and_then(|trigger| trigger.web_repo()).is_some() {
+                                Some(format!("无法为 {repo} 准备工作树 {branch}。请检查 repositories 本地 Git 映射和已有工作树，修复后回复重试或重新选择仓库。"))
                             } else {
                                 Some(format!(
                                     "Cannot prepare `{branch}` for `{repo}`. Check the configured checkout and preserved worktree before retrying."

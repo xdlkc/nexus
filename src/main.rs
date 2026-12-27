@@ -256,20 +256,8 @@ async fn main() -> anyhow::Result<()> {
                 cfg.feishu.profile = lark_profile.clone();
             }
             if !github_repo.is_empty() {
-                let parent_dir = std::env::current_dir()
-                    .ok()
-                    .and_then(|d| d.parent().map(|p| p.to_path_buf()));
-                for r in &github_repo {
-                    let short = r.rsplit('/').next().unwrap_or(r);
-                    if let Some(base) = &parent_dir {
-                        let candidate = base.join(short);
-                        if candidate.exists() {
-                            cfg.repositories.insert(r.clone(), candidate.clone());
-                            cfg.repositories.insert(short.to_owned(), candidate);
-                        }
-                    }
-                }
                 cfg.github.repos = github_repo;
+                cfg.sync_local_repositories();
             }
 
             // Auto-detect Feishu profile & bot info via `lark-cli` if available

@@ -218,23 +218,20 @@ impl NexusConfig {
 
     /// Synchronizes `self.repositories` local checkout paths from `self.github.repos`.
     pub fn sync_local_repositories(&mut self) {
-        let cwd = std::env::current_dir().ok();
-        let parent_dir = cwd.as_ref().and_then(|d| d.parent().map(|p| p.to_path_buf()));
-        for r in &self.github.repos {
-            let short = r.rsplit('/').next().unwrap_or(r);
-            if let Some(base) = &parent_dir {
-                let candidate = base.join(short);
-                if candidate.exists() {
-                    self.repositories.insert(r.clone(), candidate.clone());
-                    self.repositories.insert(short.to_owned(), candidate);
-                    continue;
-                }
+        let Ok(cwd) = std::env::current_dir() else { return };
+        let Some(base) = cwd.parent() else { return };
+        for repo in &self.github.repos {
+            let short = repo.rsplit('/').next().unwrap_or(repo);
+            // Guessing from a local basename is ambiguous across owners.
+            if self.github.repos.iter().chain(self.repositories.keys()).any(|other| {
+                other != repo && other.contains('/') && other.rsplit('/').next() == Some(short)
+            }) {
+                continue;
             }
-            if let Some(cur) = &cwd
-                && cur.file_name().and_then(|n| n.to_str()) == Some(short)
-            {
-                self.repositories.insert(r.clone(), cur.clone());
-                self.repositories.insert(short.to_owned(), cur.clone());
+            let candidate = base.join(short);
+            if candidate.join(".git").exists() {
+                let checkout = self.repositories.entry(repo.clone()).or_insert(candidate).clone();
+                self.repositories.entry(short.to_owned()).or_insert(checkout);
             }
         }
     }

@@ -166,7 +166,8 @@ export const Workspace: React.FC<WorkspaceProps> = ({
   // Main Composer state
   const [composerText, setComposerText] = useState('');
   const [plans, setPlans] = useState<{ source?: string; id?: string } | null>(null);
-  const [composerRepo, setComposerRepo] = useState(() => overview.config.default_repo || workspaceRepos(overview)[0]);
+  const unconfigured = !overview.config.github.repos.length && !Object.keys(overview.config.repositories).length;
+  const [composerRepo, setComposerRepo] = useState(() => unconfigured ? '' : overview.config.default_repo || workspaceRepos(overview)[0]);
   const [composerError, setComposerError] = useState('');
   const [composerSending, setComposerSending] = useState(false);
   const [showEnginePicker, setShowEnginePicker] = useState(false);
@@ -254,10 +255,10 @@ export const Workspace: React.FC<WorkspaceProps> = ({
   useEffect(() => {
     if (channel.kind === 'repo') {
       setComposerRepo(channel.repo);
-    } else if (overview?.config?.default_repo && !configuredRepos.includes(composerRepo)) {
+    } else if (!unconfigured && overview?.config?.default_repo && !configuredRepos.includes(composerRepo)) {
       setComposerRepo(overview.config.default_repo);
     }
-  }, [channel, overview?.config?.default_repo, configuredRepos, composerRepo]);
+  }, [channel, overview?.config?.default_repo, configuredRepos, composerRepo, unconfigured]);
 
   // Build conversation threads from EngineState
   const allThreads = useMemo<ConversationThread[]>(() => {
@@ -769,10 +770,10 @@ export const Workspace: React.FC<WorkspaceProps> = ({
       setComposerText((current) => current === composerText ? '' : current);
       if (channel.kind === 'briefing') {
         navigate({ kind: 'general' });
-      } else if (channel.kind === 'inbox' || (channel.kind === 'source' && channel.source !== 'web')) {
+      } else if (targetRepo && (channel.kind === 'inbox' || (channel.kind === 'source' && channel.source !== 'web'))) {
         navigate({ kind: 'repo', repo: targetRepo });
       }
-      onNotify(`已发送到 #${shortRepoName(targetRepo)}，奈克斯正在后台接单处理`);
+      onNotify(targetRepo ? `已发送到 #${targetRepo}，奈克斯正在后台接单处理` : '已发送，奈克斯正在后台接单处理');
       await onRefresh();
       requestAnimationFrame(() => {
         feedEndRef.current?.scrollIntoView({ behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'instant' : 'smooth' });
@@ -941,6 +942,7 @@ export const Workspace: React.FC<WorkspaceProps> = ({
           <select aria-label="任务仓库" disabled={channel.kind === 'repo'}
             value={channel.kind === 'repo' ? channel.repo : composerRepo}
             onChange={e => setComposerRepo(e.target.value)}>
+            {unconfigured && <option value="">未绑定仓库</option>}
             {configuredRepos.map(repo => <option key={repo}>{repo}</option>)}
           </select>
         </label>

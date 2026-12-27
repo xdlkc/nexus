@@ -236,6 +236,21 @@ pub struct Trigger {
     pub meta: BTreeMap<String, serde_json::Value>,
 }
 
+impl Trigger {
+    /// Only the Web composer binds a checkout. Other adapters also use "repo"
+    /// metadata for context, and replies can belong to non-Web threads.
+    pub(crate) fn web_repo(&self) -> Option<&str> {
+        if self.source_id != "web-workspace" {
+            return None;
+        }
+        self.meta.get("repo")
+            .and_then(|value| value.as_str())
+            .or_else(|| self.thread_key.strip_prefix("web:repo:")?.split_once(':').map(|(repo, _)| repo))
+            .map(str::trim)
+            .filter(|repo| !repo.is_empty())
+    }
+}
+
 /// Ordered stream of Triggers belonging to one conversation or PR/Issue.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Thread {

@@ -463,6 +463,8 @@ impl Engine {
             .cloned()
             .ok_or_else(|| format!("Origin trigger {origin_trigger_id} not found"))?;
 
+        // Bind before either router can infer a different project from the text.
+        let repo = trigger.web_repo().map(str::to_owned).or(repo);
         let acknowledgement = acknowledgement.or_else(|| {
             (trigger.source_kind == crate::core::model::SourceKindId::Github
                 && trigger.thread_key.starts_with("github:issue:"))
