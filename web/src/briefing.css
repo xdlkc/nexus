@@ -148,3 +148,23 @@
   .demo-transfer :is(button,select), .rehearsal summary { min-height: 44px; }
   .demo-stages .stage { border-left: 0; }
 }
+
+/* Keep the original shortcut pairs together on narrow screens. */
+@container (width >= 960px) {
+  .launchers .tools:has([data-tool=feedback]) button { gap: 10px; padding-inline: 12px; }
+}
+@container (width < 960px) {
+  .launchers .tools button:last-child:nth-child(odd) { grid-column: 1 / -1; }
+}
+
+@container (width < 640px) {
+  .launchers .tools [data-tool=feedback] span:nth-child(2) { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+  .launchers .tools [data-tool=feedback] small { display: block; margin-top: 0; }
+  .launchers .tools [data-tool=feedback] .tool-chevron { display: block; }
+}
+.feedback-reminder {
+  display: flex; align-items: center; gap: 8px; width: 100%; min-height: 44px;
+  margin-bottom: 12px; padding-inline: 14px; border-radius: 10px; background: #302920; color: var(--color-waiting);
+}
+.feedback-reminder svg:last-child { margin-left: auto; }
+.feedback-reminder:hover { background: #3c3327; }

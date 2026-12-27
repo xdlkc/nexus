@@ -244,6 +244,7 @@ export interface TeamTickets {
 }
 
 export interface NexusOverview {
+  feedback?: { revision: number; pending: number } | null;
   plans?: import('../api/plans').PlanDigest | null;
   retest?: import('../api/retest').RetestIndex | null;
   briefing?: Record<string, import('../api/briefing').BriefItem>;

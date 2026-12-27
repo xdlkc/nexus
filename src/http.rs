@@ -5,6 +5,7 @@ mod aside;
 mod briefing;
 mod changes;
 mod dependencies;
+mod feedback;
 mod identity;
 mod lessons;
 mod plans;
@@ -156,6 +157,12 @@ pub fn build_http_router(state: SharedAppState) -> Router {
         .route("/assets/{*path}", get(handle_web_asset))
         .route("/api/overview", get(handle_get_overview))
         .route("/api/toolchain", get(handle_toolchain))
+        .route("/api/feedback", get(feedback::list).post(feedback::create))
+        .route("/api/feedback/rehearsal", post(feedback::rehearse))
+        .route(
+            "/api/feedback/{id}",
+            get(feedback::read).post(feedback::change),
+        )
         .route("/api/plans", get(plans::list).post(plans::create))
         .route("/api/plans/{id}", get(plans::read).post(plans::change))
         .route("/api/retest", get(retest::list))
@@ -287,6 +294,7 @@ struct Overview {
     state: EngineState,
     briefing: BTreeMap<String, crate::core::briefing::BriefItem>,
     retest: Option<retest::Index>,
+    feedback: Option<crate::infra::store::feedback::Digest>,
     plans: Option<crate::infra::store::plans::Digest>,
     config: NexusConfig,
     team_dispatch_presets: BTreeMap<&'static str, ExecutionTarget>,
@@ -403,6 +411,7 @@ async fn overview_snapshot(
         briefing,
         retest,
         plans: app.store.plan_digest().ok(),
+        feedback: app.store.feedback_digest().ok(),
         team_dispatch_presets: dependencies::team_presets(&config),
         config,
         memory,

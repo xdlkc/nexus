@@ -1,6 +1,7 @@
 pub mod briefing;
 pub mod dependencies;
 pub mod engine;
+pub(crate) mod feedback;
 pub mod gate;
 pub mod model;
 pub(crate) mod plans;
