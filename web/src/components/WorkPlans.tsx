@@ -7,23 +7,25 @@ import { dispatchItems, editItem, lastDecision, listPlans, localDay, managePlan,
 import { usePolling } from '../api/usePolling';
 import type { NexusOverview } from '../types/nexus';
 import { action, CreatePlan, EditPlanItem, input, panel, primary, RenamePlan, small } from './PlanEditor';
+import type { PlanRequest } from './WorkspaceTools';
+import { useDialog } from './useDialog';
 import { useDialogGuard } from './useDialogGuard';
 
 interface Props {
-  initial: { source?: string; id?: string };
+  initial: PlanRequest;
   overview: NexusOverview;
   rows: Map<string, BriefRow>;
   onClose: () => void;
   onOpen: (id: string) => void;
   onConverted: () => void;
   onRefresh: () => Promise<void>;
-  onAnswer: (row: BriefRow) => void;
+  onAnswer: (row: BriefRow, opener: HTMLElement) => void;
 }
 
 type Page = 'new' | 'list' | 'view' | 'dispatch' | 'summary' | 'rename' | number;
 
 export default function WorkPlans({ initial, overview, rows, onClose, onConverted, onOpen, onAnswer, onRefresh }: Props) {
-  const dialog = useRef<HTMLDialogElement>(null);
+  const dialog = useDialog(initial.opener);
   const body = useRef<HTMLDivElement>(null);
   const [page, setPage] = useState<Page>(initial.source !== undefined ? 'new' : 'list');
   const [source, setSource] = useState(initial.source ?? '');
@@ -64,11 +66,6 @@ export default function WorkPlans({ initial, overview, rows, onClose, onConverte
     }
   }
 
-  useEffect(() => {
-    const el = dialog.current!;
-    el.showModal();
-    return () => el.close();
-  }, []);
   const opened = useRef(false);
   useEffect(() => {
     if (!opened.current && initial.id) void load(initial.id);
@@ -254,7 +251,7 @@ function PlanView({ plan, rows, overview, onOpen, onAnswer, go, save, notice, st
       const instruction = lastDecision(ticket);
       const label = '第 ' + (i + 1) + ' 件';
       const status = ticketStatus(ticket, row);
-      return <article key={i} aria-label={label} className={panel + (entry.done ? ' !border-emerald-400/30' : '')}>
+      return <article key={i} aria-label={label} className={panel + (entry.done ? ' !border-emerald-400/30' : '')} data-dialog-focus-scope>
         <div className="flex items-start gap-2.5">
           <span className={'mt-0.5 inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-lg font-mono text-xs ' +
             (entry.done ? 'bg-emerald-300/10 text-emerald-300' : 'bg-indigo-300/10 text-indigo-200')}>
@@ -269,13 +266,14 @@ function PlanView({ plan, rows, overview, onOpen, onAnswer, go, save, notice, st
           <div className="flex flex-wrap items-center gap-2 text-xs">
             <span className="font-mono text-indigo-200">{ticket?.repo} · {id}</span>
             <span className={'mr-auto ' + (row?.kind === 'completed' || row?.kind === 'merged' ? 'text-emerald-200' : 'text-amber-200')}>{status}</span>
-            <button type="button" className={action} disabled={!ticket} onClick={() => onOpen(id)}>工单话题 <ArrowRight className="size-3.5" /></button>
+            <button type="button" className={action} disabled={!ticket} data-dialog-fallback
+              onClick={() => onOpen(id)}>工单话题 <ArrowRight className="size-3.5" /></button>
           </div>
           {instruction && <p className="line-clamp-3 whitespace-pre-wrap text-xs leading-5 text-indigo-100">上次确认 · {instruction}</p>}
           {row?.summary && <p className="line-clamp-4 whitespace-pre-wrap text-sm leading-6 text-slate-200">{row.summary}</p>}
           {row?.question && <p className="whitespace-pre-wrap text-sm text-amber-100">{row.question}</p>}
           {row && (row.can_answer || row.can_follow_up) && <button type="button" className={action + ' bg-indigo-500/20 text-indigo-100'}
-            disabled={stale} onClick={() => onAnswer(row)}>{row.can_answer ? '只回答这一件' : '只续办这一件'}</button>}
+            disabled={stale} onClick={event => onAnswer(row, event.currentTarget)}>{row.can_answer ? '只回答这一件' : '只续办这一件'}</button>}
         </div>}
         {!plan.archived && <div className="mt-2 flex flex-wrap items-center gap-1">
           <span className={'mr-auto text-xs ' + (entry.done ? 'text-emerald-300' : entry.revisit_on && entry.revisit_on <= today ? 'text-amber-200' : 'text-slate-400')}>

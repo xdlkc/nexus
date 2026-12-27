@@ -357,6 +357,8 @@ class Workbench:
         expect(self.plans.get_by_text("第一件的进展")).to_be_visible()
         self.assertEqual(len(self.posts), 2)
         button(self.plans, "关闭多件托付").click()
+        if self.mobile:
+            button(self.page.get_by_role("dialog", name="快捷工具"), "关闭工具").click()
         self.nav(ALPHA)
         self.task.fill("频道任务草稿")
         self.settings()
@@ -492,6 +494,7 @@ class Workbench:
             expect(self.plans.get_by_role("status")).to_contain_text("没有派发工单")
             button(self.plans, "关闭多件托付").click()
             expect(self.page.get_by_role("dialog")).to_have_count(0)
+            expect(button(self.page, "新建任务")).to_be_focused()
             self.assertEqual(len(self.posts[-1][1]["items"]), count)
         button(self.page, "新建任务").click()
         expect(self.task).to_have_value("")
@@ -574,6 +577,50 @@ class Workbench:
         expect(self.plans.get_by_label("第 7 件", exact=True)).to_have_value("庚")
         expect(self.plans.locator('[aria-invalid="true"]')).to_have_count(2)
         self.assertEqual(self.posts, [])
+
+    def test_59_dialog_focus_returns_to_keyboard_launcher(self):
+        self.start()
+        tools = [
+            ("拆开跟进", "一句话托付多件事", "关闭多件托付"),
+            ("看图提改", "看图提改", "关闭看图提改"),
+            ("只问一下", "只问一下", "关闭旁问"),
+            ("试写复测稿", "复测草稿", "关闭复测草稿"),
+        ]
+
+        def check(opener, title, close_label):
+            opener.focus()
+            self.page.keyboard.press("Tab")
+            next_control = self.page.evaluate_handle("document.activeElement")
+            try:
+                for by_keyboard in (True, False):
+                    opener.press("Enter")
+                    dialog = self.page.get_by_role("dialog", name=title, exact=True)
+                    expect(dialog).to_be_visible()
+                    if by_keyboard:
+                        self.page.keyboard.press("Escape")
+                    else:
+                        button(dialog, close_label).click()
+                    expect(dialog).to_have_count(0)
+                    expect(opener).to_be_focused()
+                    self.page.keyboard.press("Tab")
+                    self.assertTrue(self.page.evaluate("el => el === document.activeElement", next_control))
+            finally:
+                next_control.dispose()
+
+        workspace = self.page.locator("main")
+        for name, title, close_label in [("新建任务", "新建任务", "关闭新建任务"), *tools]:
+            with self.subTest(launcher=name):
+                check(button(workspace, name), title, close_label)
+
+        if self.mobile:
+            launcher = button(workspace, "工具")
+            launcher.press("Enter")
+            menu = self.page.get_by_role("dialog", name="快捷工具", exact=True)
+            for name, title, close_label in tools:
+                with self.subTest(nested=name):
+                    check(button(menu, name), title, close_label)
+            self.page.keyboard.press("Escape")
+            expect(launcher).to_be_focused()
 
 
 class Desktop(Workbench, unittest.TestCase):

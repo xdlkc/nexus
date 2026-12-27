@@ -1,4 +1,4 @@
-import { useEffect, useRef, type MouseEvent, type ReactNode } from 'react';
+import { type MouseEvent, type ReactNode } from 'react';
 import {
   Activity, Bot, CheckCheck, ChevronDown, ChevronRight, FolderGit2, Globe, Inbox, Layers,
   ListChecks, MessageCircle, MessagesSquare, Orbit, Radio, Settings2, GitPullRequest, X,
@@ -6,6 +6,7 @@ import {
 } from 'lucide-react';
 import type { TeamTask } from '../api/dependencies';
 import type { NexusOverview } from '../types/nexus';
+import { useDialog } from './useDialog.ts';
 
 const sources = {
   feishu: { label: '飞书群聊', icon: MessageCircle },
@@ -63,15 +64,10 @@ export function Brand() {
 }
 
 // Native dialogs keep the underlying workspace inert, including during nested flows.
-export function Modal({ label, className = '', children, onClose }: {
-  label: string; className?: string; children: ReactNode; onClose: () => void;
+export function Modal({ label, className = '', children, onClose, opener }: {
+  label: string; className?: string; children: ReactNode; onClose: () => void; opener?: HTMLElement | null;
 }) {
-  const ref = useRef<HTMLDialogElement>(null);
-  useEffect(() => {
-    const dialog = ref.current!;
-    dialog.showModal();
-    return () => dialog.close();
-  }, []);
+  const ref = useDialog(opener);
   return <dialog ref={ref} className={'modal ' + className} aria-label={label}
     onCancel={e => { e.preventDefault(); onClose(); }}
     onClick={e => {
@@ -84,16 +80,16 @@ export function Modal({ label, className = '', children, onClose }: {
 }
 
 // Keep normal link behavior for new tabs and modifier clicks.
-export function interceptNavigation(onNavigate: () => void) {
+export function interceptNavigation(onNavigate: (event: MouseEvent<HTMLAnchorElement>) => void) {
   return (event: MouseEvent<HTMLAnchorElement>) => {
     if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
     event.preventDefault();
-    onNavigate();
+    onNavigate(event);
   };
 }
 
 export function NavItem({ icon: Icon, label, count, active, href, onClick, title }: {
-  icon: LucideIcon; label: string; count?: number; active?: boolean; href?: string; onClick?: () => void; title?: string;
+  icon: LucideIcon; label: string; count?: number; active?: boolean; href?: string; onClick?: (opener: HTMLElement) => void; title?: string;
 }) {
   const content = <>
     <Icon aria-hidden="true" /><span className={title ? 'min-w-0 [overflow-wrap:anywhere]' : 'truncate'}>{label}</span>
@@ -101,8 +97,8 @@ export function NavItem({ icon: Icon, label, count, active, href, onClick, title
   </>;
   const props = { className: 'nav-item', title: title || label, 'aria-label': title, 'aria-current': active ? 'page' as const : undefined };
   return href
-    ? <a {...props} href={href} onClick={onClick && interceptNavigation(onClick)}>{content}</a>
-    : <button {...props} type="button" onClick={onClick}>{content}</button>;
+    ? <a {...props} href={href} onClick={onClick && interceptNavigation(event => onClick(event.currentTarget))}>{content}</a>
+    : <button {...props} type="button" onClick={onClick && (event => onClick(event.currentTarget))}>{content}</button>;
 }
 
 interface RailProps {
@@ -112,7 +108,7 @@ interface RailProps {
   stats: { activeCount: number; inboxCount: number; repoActiveCounts: Record<string, number>; repoInboxCounts: Record<string, number> };
   repos: string[];
   threads: number;
-  onPlans: () => void;
+  onPlans: (opener: HTMLElement) => void;
   onClose: () => void;
   onNavigate: (channel: Channel) => void;
 }

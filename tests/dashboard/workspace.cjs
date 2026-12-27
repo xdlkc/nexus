@@ -70,7 +70,7 @@ test('same-name repositories have full visible and accessible names in the share
     jsx: ts.JsxEmit.ReactJSX, module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022,
   } });
   const component = {};
-  compileFunction(outputText, ['exports','require'], { filename })(component, web);
+  compileFunction(outputText, ['exports','require'], { filename })(component, createRequire(filename));
   const html = web('react-dom/server').renderToStaticMarkup(web('react').createElement(component.WorkspaceRail, {
     overview: { config: { feishu: {} } }, repos: [alpha, beta], channel: { kind: 'general' },
     stats: { repoInboxCounts: { [alpha]: 2 }, repoActiveCounts: {} },

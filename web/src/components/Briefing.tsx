@@ -5,6 +5,7 @@ import { example, isCurrent } from '../api/aside';
 import { AskButton } from './Aside';
 import type { TeamTask } from '../api/dependencies';
 import { TeamRehearsal } from './TeamRehearsal';
+import { useDialog } from './useDialog';
 import { PageHeading } from './WorkspaceShell';
 import { PlanReminder, Tools, type ToolsProps } from './WorkspaceTools';
 
@@ -30,7 +31,7 @@ interface Props extends ToolsProps {
   onNavigate: (kind: 'inbox' | 'active' | 'general') => void;
   onOpen: (id: string, tab: 'thread' | 'changes') => void;
   onRead: (rows: BriefRow[], read: boolean) => void;
-  onAnswer: (row: BriefRow) => void;
+  onAnswer: (row: BriefRow, opener: HTMLElement) => void;
   onUse: (repo: string, tasks: TeamTask[]) => void;
 }
 
@@ -82,7 +83,7 @@ export function Briefing({ rows, search, approvals, active, emptyWorkspace, onNa
           const target = overview.retest?.targets[row.key];
           const { name, tone, icon: Icon } = labels[row.kind];
           return (
-            <article key={row.key} aria-label={row.title} data-tone={tone} className="brief-row">
+            <article key={row.key} aria-label={row.title} data-tone={tone} className="brief-row" data-dialog-focus-scope>
               <div className="brief-meta">
                 <span className="brief-state"><Icon size={15} />{name}</span>
                 <span className="brief-origin">{row.sourceLabel}</span>
@@ -104,26 +105,27 @@ export function Briefing({ rows, search, approvals, active, emptyWorkspace, onNa
                 <p className="mt-2 whitespace-pre-wrap break-words rounded-lg bg-slate-800/60 p-3 leading-6 text-slate-200">{prior.kind.text}</p>
               </details>}
               <div className="brief-actions">
-                {row.can_answer && <button type="button" onClick={() => onAnswer(row)} className={primary}>
+                {row.can_answer && <button type="button" onClick={event => onAnswer(row, event.currentTarget)} className={primary}>
                   <MessageSquare />直接回答
                 </button>}
                 {row.kind === 'review' && <button type="button" onClick={() => onOpen(row.key, 'changes')} className={primary}>
                   <FileDiff />查看变更
                 </button>}
                 {target && row.kind === 'merged' && <button type="button" className={action}
-                  onClick={() => onTool({ kind: 'retest', target })}><ClipboardCheck /><span className="pr-number">复测稿 · #{target.number}</span></button>}
+                  onClick={event => onTool({ kind: 'retest', target, opener: event.currentTarget })}><ClipboardCheck /><span className="pr-number">复测稿 · #{target.number}</span></button>}
                 {row.can_follow_up && !row.can_answer && row.kind !== 'review' && <button type="button" className={row.kind === 'blocked' ? primary : action}
-                  onClick={() => onAnswer(row)}><MessageSquare />补充续办</button>}
+                  onClick={event => onAnswer(row, event.currentTarget)}><MessageSquare />补充续办</button>}
                 <AskButton row={row} onAsk={onAsk} />
                 {row.can_annotate && <button type="button" className={action}
-                  onClick={() => onTool({ kind: 'visual', initial: row })}><ImagePlus />看图提改</button>}
-                <button type="button" onClick={() => onOpen(row.key, 'thread')} className={action}>查看话题<ChevronRight /></button>
+                  onClick={event => onTool({ kind: 'visual', initial: row, opener: event.currentTarget })}><ImagePlus />看图提改</button>}
+                <button type="button" data-dialog-fallback onClick={() => onOpen(row.key, 'thread')} className={action}>查看话题<ChevronRight /></button>
                 {row.prUrl && /^https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/pull\/\d+\/?$/.test(row.prUrl) && (
                   <a href={row.prUrl} target="_blank" rel="noreferrer" className={action}><GitPullRequest />打开 PR</a>
                 )}
-                {planId && <button type="button" className={action} onClick={() => onPlans({ id: planId })}><ListChecks />查看托付</button>}
+                {planId && <button type="button" className={action}
+                  onClick={event => onPlans({ id: planId, opener: event.currentTarget })}><ListChecks />查看托付</button>}
                 {row.can_follow_up && row.kind === 'review' && <button type="button" className={action}
-                  onClick={() => onAnswer(row)}><MessageSquare />补充续办</button>}
+                  onClick={event => onAnswer(row, event.currentTarget)}><MessageSquare />补充续办</button>}
               </div>
             </article>
           );
@@ -161,6 +163,7 @@ function Summary({ text }: { text: string }) {
 }
 
 interface AnswerProps {
+  opener: HTMLElement;
   row: BriefRow;
   current?: BriefRow;
   initialText?: string;
@@ -170,8 +173,8 @@ interface AnswerProps {
   onRefresh: () => Promise<void>;
 }
 
-export function AnswerDialog({ row, current, initialText, carried, onClose, onSuccess, onRefresh }: AnswerProps) {
-  const dialog = useRef<HTMLDialogElement>(null);
+export function AnswerDialog({ row, current, initialText, carried, onClose, onSuccess, onRefresh, opener }: AnswerProps) {
+  const dialog = useDialog(opener);
   const input = useRef<HTMLTextAreaElement>(null);
   const [text, setText] = useState(initialText ?? '');
   const [alternatives, setAlternatives] = useState<ReturnType<typeof asideOption> | null>(null);
@@ -185,10 +188,7 @@ export function AnswerDialog({ row, current, initialText, carried, onClose, onSu
   const options = questionOptions(row.question);
   const prompt = options.length ? row.question.split('\n').slice(0, -options.length).join('\n') : row.question;
   useEffect(() => {
-    const el = dialog.current!;
-    el.showModal();
     if (matchMedia('(pointer: fine)').matches) input.current?.focus();
-    return () => el.close();
   }, []);
 
   function choose(option: string) {

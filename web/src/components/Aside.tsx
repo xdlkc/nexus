@@ -3,8 +3,9 @@ import { ArrowRight, ChevronDown, LockKeyhole, Quote, Send, X } from 'lucide-rea
 import { askModel, example, isCurrent, lookup, lookups, passages, selectedPassage, type AsideTarget, type Passage, type Turn } from '../api/aside';
 import type { BriefRow } from '../api/briefing';
 import type { RouterLlmConfig } from '../types/nexus';
+import { useDialog } from './useDialog';
 
-type Ask = (target: AsideTarget) => void;
+type Ask = (target: AsideTarget, opener: HTMLElement) => void;
 
 export function AskButton({ row, onAsk }: { row?: BriefRow; onAsk: Ask }) {
   if (!row || row.kind === 'delivery_error' || (!row.summary && !row.question)) return null;
@@ -15,7 +16,7 @@ export function AskButton({ row, onAsk }: { row?: BriefRow; onAsk: Ask }) {
       onClick={event => {
         const root = event.currentTarget.closest('article, aside')!;
         const passage = selectedPassage(row, root, window.getSelection()) ?? passages(row)[0];
-        if (passage) onAsk({ row, passage });
+        if (passage) onAsk({ row, passage }, event.currentTarget);
       }}>
       <LockKeyhole className="size-3.5" /> 只问一下
     </button>
@@ -29,21 +30,22 @@ export interface AsideDraft {
 }
 
 interface Props {
+  opener: HTMLElement;
   target: AsideTarget;
   current?: BriefRow;
   config: RouterLlmConfig;
   onClose: () => void;
-  onDraft: (draft: AsideDraft) => void;
+  onDraft: (draft: AsideDraft, opener: HTMLElement) => void;
   onRefresh: () => Promise<void>;
 }
 
 const secondary = 'inline-flex min-h-9 items-center justify-center gap-1.5 rounded-lg px-2 text-xs font-medium text-slate-300 hover:bg-slate-800 hover:text-white';
 const primary = 'inline-flex min-h-10 items-center justify-center gap-1.5 rounded-lg bg-teal-300 px-3 text-xs font-semibold text-slate-950 hover:bg-teal-200';
 
-export function AsideDialog({ target, current, config, onClose, onDraft, onRefresh }: Props) {
+export function AsideDialog({ target, current, config, onClose, onDraft, onRefresh, opener }: Props) {
   const { row } = target;
   const demo = row === example;
-  const dialog = useRef<HTMLDialogElement>(null);
+  const dialog = useDialog(opener);
   const end = useRef<HTMLDivElement>(null);
   const request = useRef<AbortController | null>(null);
   const [passage, setPassage] = useState(target.passage);
@@ -59,11 +61,7 @@ export function AsideDialog({ target, current, config, onClose, onDraft, onRefre
   const canBring = demo || row.can_answer || row.can_follow_up;
   const previous = turns.slice().reverse().find(turn => turn.model);
 
-  useEffect(() => {
-    const el = dialog.current!;
-    el.showModal();
-    return () => { request.current?.abort(); el.close(); };
-  }, []);
+  useEffect(() => () => request.current?.abort(), []);
 
   useEffect(() => {
     if (turns.length || pending) end.current?.scrollIntoView({ block: 'end' });
@@ -172,11 +170,11 @@ export function AsideDialog({ target, current, config, onClose, onDraft, onRefre
                   <h3 className="text-xs text-teal-200">{turn.edit === undefined ? '建议带回的文字' : '你的草稿 · 未提交'}</h3>
                   <p className="my-2 whitespace-pre-wrap">{turn.edit ?? turn.draft}</p>
                   <button type="button" disabled={stale || !!pending} className={primary}
-                    onClick={() => onDraft({
+                    onClick={event => onDraft({
                       initialText: turn.edit ?? turn.draft,
                       carried: turn.draft,
                       onReturn: text => setTurns(list => list.map(t => t === turn ? { ...t, edit: text } : t)),
-                    })}>{turn.edit === undefined ? '带回这一句' : '继续编辑'} <ArrowRight className="size-3.5" /></button>
+                    }, event.currentTarget)}>{turn.edit === undefined ? '带回这一句' : '继续编辑'} <ArrowRight className="size-3.5" /></button>
                   <span className="ml-2 text-xs text-slate-400">先编辑，再确认</span>
                 </div>}
               </section>

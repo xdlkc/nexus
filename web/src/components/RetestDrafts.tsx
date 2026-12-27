@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
+import { useDialog } from './useDialog';
 import { ArrowRight, Check, ClipboardCheck, Copy, FilePenLine, GitMerge, Pause, Repeat2, X } from 'lucide-react';
 import { examples, fields, initialPattern, insertField, preview, readBook, repositories, saveDraft, saveFormat,
   type Draft, type RetestBook, type RetestIndex, type Target } from '../api/retest';
@@ -11,26 +12,21 @@ const input = 'block w-full resize-y rounded-xl border border-slate-700 bg-field
 const demo: RetestBook = { repo: '', format: null, drafts: [], sources: [] };
 
 interface Props {
+  opener: HTMLElement;
   index: RetestIndex;
   target?: Target;
   onClose: () => void;
   onRefresh: () => Promise<void>;
 }
 
-export default function RetestDialog({ index, target, onClose, onRefresh }: Props) {
-  const dialog = useRef<HTMLDialogElement>(null);
+export default function RetestDialog({ index, target, opener, onClose, onRefresh }: Props) {
+  const dialog = useDialog(opener);
   const repos = repositories(index);
   const [repo, setRepo] = useState(target?.repo ?? repos[0] ?? '');
   const [busy, setBusy] = useState(false);
   const [dirty, setDirty] = useState(false);
   const [reload, setReload] = useState(0);
   const mayLeave = () => !busy && (!repo || !dirty || window.confirm('还有未保存的修改，放弃这些文字吗？'));
-
-  useEffect(() => {
-    const el = dialog.current!;
-    el.showModal();
-    return () => el.close();
-  }, []);
 
   return (
     <dialog ref={dialog} aria-labelledby="retest-title" onCancel={e => { e.preventDefault(); if (mayLeave()) onClose(); }}
