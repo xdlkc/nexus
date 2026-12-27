@@ -111,6 +111,7 @@ flowchart TD
    - Built with **React 19 + TypeScript + Vite + Tailwind CSS v4** (`web/`):
      - **Collaborative Workspace (`#workspace`, default)**: Slack-style channel view (`Inbox`, `General`, `Active`, per-repository `#repo` channels, per-source channels), status filters, inline engine/model/think picker (`POST /api/triggers`), and a slide-over Thread + Worker Trace Drawer.
      - **Control Plane Admin (`#admin`)**: Ticket dashboard with mid-flight hot-switching, live Worker Trace studio (`.nexus/traces/*.jsonl`), conversation stream, Dual-Engine Router & Jev tester, `MEMORY.md` editor, identity isolation matrix, and toolchain configuration.
+     - **Admin sync controls**: Pause or resume automatic sync from the toolbar on mobile and desktop. Use the adjacent refresh button to sync immediately.
 
 ---
 
