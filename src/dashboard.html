@@ -1192,24 +1192,26 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
           catch { showToast('此浏览器无法保存已读状态'); return; }
           renderBriefing(latestOverview);
         };
-        if (item.can_answer) {
+        if (item.can_answer || (item.kind === 'blocked' && item.can_follow_up)) {
+          const follow = !item.can_answer;
           const button = document.createElement('button');
           button.className = 'btn btn-sm btn-primary';
-          button.textContent = '直接回答';
-          button.onclick = () => openAnswer(id, item.revision, report.question);
+          button.textContent = follow ? '补充续办' : '直接回答';
+          button.onclick = () => openAnswer(id, item.revision, follow ? report.summary : report.question, follow);
           row.append(button);
         }
         return row;
       }));
     }
 
-    function openAnswer(id, revision, question) {
+    function openAnswer(id, revision, question, follow = false) {
       const dialog = document.getElementById('answer-dialog');
       const field = document.getElementById('answer-text');
       const submit = document.getElementById('answer-submit');
       const cancel = document.getElementById('answer-cancel');
       const error = document.getElementById('answer-error');
-      document.getElementById('answer-title').textContent = '答复 ' + id;
+      document.getElementById('answer-title').textContent = (follow ? '续办 ' : '答复 ') + id;
+      submit.textContent = follow ? '确认补充并续办' : '确认答复并继续';
       document.getElementById('answer-question').textContent = question;
       field.value = error.textContent = '';
       dialog.oncancel = event => { if (submit.disabled) event.preventDefault(); };
@@ -1224,7 +1226,7 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
           return;
         }
         submit.disabled = field.readOnly = cancel.disabled = true;
-        const result = await postAction('/api/tickets/' + encodeURIComponent(id) + '/answer', {revision, answer});
+        const result = await postAction('/api/tickets/' + encodeURIComponent(id) + (follow ? '/follow-up' : '/answer'), {revision, answer});
         submit.disabled = field.readOnly = cancel.disabled = false;
         if (result?.ticket_id === id && result.revision === revision) {
           dialog.close();

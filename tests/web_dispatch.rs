@@ -298,3 +298,36 @@ async fn exhausted_retries_end_the_assignment_and_persist_the_brief() {
     f.assert_terminal(ReportStatus::Failed, "5 次");
     assert_eq!(*f.runtime.llm.calls.get_mut(), 5);
 }
+
+#[tokio::test]
+async fn restart_repairs_legacy_web_launch_only_if_no_retry_is_scheduled() {
+    let mut f = Fixture::new(&[]);
+    f.runtime.llm.transient_failures = 1;
+    f.start_without_cli("pi-native").await;
+    let restart = || {
+        let state = f.app.store.load_engine_state().unwrap().unwrap();
+        NexusRuntime::new(
+            Arc::new(Mutex::new(Engine::from_state(state))),
+            f.app.store.clone(),
+            f.app.config.clone(),
+            HeuristicJevClassifier,
+            Worker::default(),
+        )
+        .unwrap()
+    };
+    let runtime = restart();
+    let mut snapshot = runtime.engine.lock().unwrap().state.clone();
+    let ticket = snapshot.tickets.values().next().unwrap();
+    assert!(ticket.brief_item().is_none());
+    assert!(snapshot.effects[0].retry_after_ms.is_some());
+    snapshot.effects.clear();
+    f.app.store.save_engine_state(&snapshot, NOW).unwrap();
+    let mut repaired = restart();
+    repaired
+        .drain_effects(&mut RuntimeTickSummary::default(), NOW)
+        .await
+        .unwrap();
+    f.assert_terminal(ReportStatus::Blocked, "没有找到");
+    let saved = f.app.store.load_engine_state().unwrap().unwrap();
+    assert_eq!(restart().engine.lock().unwrap().state, saved);
+}

@@ -13,6 +13,44 @@ use crate::router::llm::{LlmClient, MissingApiKey};
 use crate::workers::driver::UnavailableCli;
 use std::collections::BTreeSet;
 
+/// Older versions dropped exhausted launches without recording the outcome.
+/// Only repair pending Web assignments with no durable launch or delivery.
+/// Never start a second worker automatically on a preserved worktree.
+pub(super) fn recover_unscheduled_web_assignments(engine: &mut Engine, now: &str) -> bool {
+    let scheduled: BTreeSet<_> = engine
+        .state
+        .effects
+        .iter()
+        .filter_map(|effect| match &effect.kind {
+            EffectKind::LaunchAssignment { assignment_id, .. }
+            | EffectKind::DeliverInputs { assignment_id, .. } => Some(assignment_id),
+            _ => None,
+        })
+        .collect();
+    let stranded: Vec<_> = engine
+        .state
+        .tickets
+        .values()
+        .filter(|ticket| ticket.is_open() && ticket.mandate.source_id == "web-workspace")
+        .filter(|ticket| {
+            ticket.latest_assignment().is_some_and(|assignment| {
+                assignment.status == AssignmentStatus::Pending
+                    && assignment.latest_report.is_none()
+                    && !scheduled.contains(&assignment.id)
+            })
+        })
+        .map(|ticket| ticket.id.clone())
+        .collect();
+    for id in &stranded {
+        let _ = engine.record_worker_report(
+            id, ReportStatus::Blocked,
+            "服务重启时没有找到这次派工的调度记录。请检查执行步骤与工具链，确认旧进程已停止后补充续办以重试。",
+            None, None, None, now,
+        );
+    }
+    !stranded.is_empty()
+}
+
 // Called under the engine lock after rechecking ownership. A hold ends this
 // attempt without consuming unread inputs or scheduling issue verification.
 pub(super) fn reserve_worker_launch(

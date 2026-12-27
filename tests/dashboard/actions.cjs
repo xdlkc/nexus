@@ -86,3 +86,18 @@ test('embedded settings protect the original draft across polling and conflicts'
   assert.equal(fields['cfg-git-user-name'].value, 'mine');
   assert.equal(vm.runInContext('configDirty',context), true);
 });
+
+test('embedded blocked briefing resumes only the selected assignment revision', async () => {
+  const calls = [];
+  const {context} = dashboard(async (url,options) => {
+    calls.push([url,JSON.parse(options.body)]);
+    return Response.json({ok:true,ticket_id:'ticket',revision:'current'});
+  });
+  const fields = {};
+  context.document.getElementById = id => fields[id] ||= {showModal(){}, close(){}};
+  vm.runInContext("latestOverview={briefing:{ticket:{revision:'current'}}}",context);
+  context.openAnswer('ticket','current','启动失败',true);
+  fields['answer-text'].value = '请重试';
+  await fields['answer-submit'].onclick();
+  assert.deepEqual(calls,[['/api/tickets/ticket/follow-up',{revision:'current',answer:'请重试'}]]);
+});

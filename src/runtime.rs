@@ -107,7 +107,8 @@ where
         {
             let mut engine = engine.lock().unwrap();
             let now = chrono::Utc::now().to_rfc3339();
-            if engine.recover_interrupted_issue_assignments(&now) {
+            let stranded = launch::recover_unscheduled_web_assignments(&mut engine, &now);
+            if engine.recover_interrupted_issue_assignments(&now) || stranded {
                 store.save_engine_state(&engine.state, &now)?;
             }
         }
