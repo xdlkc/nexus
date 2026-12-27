@@ -896,6 +896,7 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
     let latestOverview = null;
     let memoryDirty = false;
     let configDirty = false;
+    let configBase = null;
     let targetDirty = false;
     let overviewRequest = null;
     let selectedTraceTicketId = null;
@@ -1449,7 +1450,7 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
         document.getElementById('cfg-wake-keywords').value = (cfg.feishu.wake_keywords || []).join(', ');
         document.getElementById('cfg-chat-ids').value = (cfg.feishu.chat_ids || []).join(', ');
         document.getElementById('cfg-github-repos').value = (cfg.github && cfg.github.repos || []).join(', ');
-        document.getElementById('cfg-default-repo').value = cfg.default_repo || 'xdlkc/nexus';
+        document.getElementById('cfg-default-repo').value = cfg.default_repo || '';
         document.getElementById('cfg-allowed-actors').value = (cfg.allowed_actors || []).join(', ');
         const reposMap = cfg.repositories || {};
         const reposEntries = Object.entries(reposMap).filter(([k]) => k.includes('/')).map(([k, v]) => `<code>${escapeHtml(k)} → ${escapeHtml(v)}</code>`).join(' · ');
@@ -1487,6 +1488,8 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
         document.getElementById('cfg-router-provider').value = rllm.provider || 'anthropic';
         document.getElementById('cfg-router-model').value = rllm.model || 'claude-sonnet-4-6';
         document.getElementById('cfg-router-think').value = rllm.think_effort || 'medium';
+        configBase = readSettings();
+        configBase.default_target = cfg.proactive_rules?.[0]?.default_target ?? null;
       }
 
     }
@@ -1514,7 +1517,7 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
       }
     }
 
-    async function postAction(url, payload) {
+    async function postAction(url, payload, retry = true) {
       try {
         const response = await fetch(url, {
           method: 'POST',
@@ -1522,6 +1525,12 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
           body: JSON.stringify(payload)
         });
         const data = await response.json().catch(() => null);
+        if (response.status === 409 && retry && payload.edits && data?.conflicts) {
+          const fields = Object.keys(data.conflicts).join('、');
+          if (!confirm('这些字段已被其他页面修改 ' + fields + '。确定使用本页的值，取消则保留草稿。')) return null;
+          for (const [key, value] of Object.entries(data.conflicts)) payload.edits[key].before = value;
+          return postAction(url, payload, false);
+        }
         if (!response.ok || data?.ok !== true) {
           throw new Error(data?.error || (response.ok ? '服务未确认操作结果' : 'HTTP ' + response.status));
         }
@@ -1651,8 +1660,7 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
       }
     }
 
-    async function saveConfig() {
-      if (!latestOverview?.config) return showToast('请先加载当前配置');
+    function readSettings() {
       const splitCsv = (s) => s.split(',').map(x => x.trim()).filter(Boolean);
       const jevMode = document.getElementById('cfg-jev-mode').value;
       const jevEnabled = jevMode !== 'heuristic';
@@ -1665,10 +1673,9 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
         wake_keywords: splitCsv(document.getElementById('cfg-wake-keywords').value),
         chat_ids: splitCsv(document.getElementById('cfg-chat-ids').value),
         github_repos: splitCsv(document.getElementById('cfg-github-repos').value),
-        default_repo: document.getElementById('cfg-default-repo').value.trim() || 'xdlkc/nexus',
+        default_repo: document.getElementById('cfg-default-repo').value.trim(),
         allowed_actors: splitCsv(document.getElementById('cfg-allowed-actors').value),
         agent_identity: {
-          ...latestOverview?.config?.agent_identity,
           git_user_name: document.getElementById('cfg-git-user-name').value.trim() || 'Nexus Agent (奈克斯)',
           git_user_email: document.getElementById('cfg-git-user-email').value.trim() || 'nexus-agent@users.noreply.github.com',
           github_agent_token: document.getElementById('cfg-github-agent-token').value.trim() || null,
@@ -1682,7 +1689,6 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
           model: document.getElementById('cfg-default-model').value.trim() || 'gpt-6-astra',
           think_effort: document.getElementById('cfg-default-think').value
         } : undefined,
-        jev_enabled: jevEnabled,
         jev: jevEnabled ? {
           protocol: jevMode,
           base_url: document.getElementById('cfg-jev-base-url').value.trim(),
@@ -1694,12 +1700,30 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
           provider: document.getElementById('cfg-router-provider').value.trim() || 'anthropic',
           model: document.getElementById('cfg-router-model').value.trim() || 'claude-sonnet-4-6',
           think_effort: document.getElementById('cfg-router-think').value || 'medium',
-          max_turns: latestOverview?.config?.router_llm?.max_turns ?? 4
         }
       };
-      if (await postAction('/api/config', payload)) {
-        targetDirty = false;
-        configDirty = false;
+      return payload;
+    }
+
+    async function saveConfig() {
+      if (!configBase) return showToast('请先加载当前配置');
+      const draft = readSettings();
+      const edits = {};
+      const compare = (key, before, after) => {
+        if (JSON.stringify(before) !== JSON.stringify(after)) edits[key] = { before, after };
+      };
+      for (const [key, after] of Object.entries(draft)) {
+        if (after === undefined) continue;
+        const before = configBase[key];
+        if (before && after && typeof after === 'object' && !Array.isArray(after)) {
+          for (const [field, value] of Object.entries(after)) compare(key + '.' + field, before[field], value);
+        } else compare(key, before, after);
+      }
+      if (await postAction('/api/config', { edits })) {
+        if (JSON.stringify(draft) === JSON.stringify(readSettings())) {
+          targetDirty = false;
+          configDirty = false;
+        }
         showToast('配置已保存并热更新生效！');
         fetchOverview();
       }

@@ -36,7 +36,6 @@ import {
   stopTicket,
   switchWorkerTarget,
   testJevTriage,
-  updateSystemConfig,
 } from './api/client';
 import type {
   AcceptMode,
@@ -47,6 +46,7 @@ import type {
   ThinkEffort,
   Ticket,
 } from './types/nexus';
+import { configEdits, configFields, saveEdits } from './api/settings';
 import { BudgetGovernor } from './components/BudgetGovernor';
 import { StepTimelineItem } from './components/StepBadge';
 import { Toolchain } from './components/Toolchain';
@@ -146,6 +146,7 @@ export default function App() {
   const [memoryDirty, setMemoryDirty] = useState(false);
 
   // System Config Form
+  const configBase = useRef<NexusOverview['config'] | null>(null);
   const [cfgDirty, setCfgDirty] = useState(false);
   const [targetDirty, setTargetDirty] = useState(false);
   const [feishuProfile, setFeishuProfile] = useState('');
@@ -154,7 +155,7 @@ export default function App() {
   const [dingtalkChatIds, setDingtalkChatIds] = useState('');
   const [dingtalkRobotCode, setDingtalkRobotCode] = useState('');
   const [githubRepos, setGithubRepos] = useState('');
-  const [defaultRepo, setDefaultRepo] = useState('xdlkc/nexus');
+  const [defaultRepo, setDefaultRepo] = useState('');
   const [gitUserName, setGitUserName] = useState('Nexus Agent (奈克斯)');
   const [gitUserEmail, setGitUserEmail] = useState('');
   const [githubBotLogin, setGithubBotLogin] = useState('');
@@ -205,45 +206,49 @@ export default function App() {
       setMemoryDraft(data.memory);
     }
 
-    if (!cfgDirty && data.config) {
-      const c = data.config;
-      setFeishuProfile(c.feishu?.profile || '');
-      setWakeKeywords((c.feishu?.wake_keywords || []).join(', '));
-      setChatIds((c.feishu?.chat_ids || []).join(', '));
-      setDingtalkChatIds((c.dingtalk?.chat_ids || []).join(', '));
-      setDingtalkRobotCode(c.dingtalk?.robot_code || '');
-      setGithubRepos((c.github?.repos || []).join(', '));
-      setDefaultRepo(c.default_repo || '');
-
-      const aid = c.agent_identity || ({} as NexusOverview['config']['agent_identity']);
-      setGitUserName(aid.git_user_name || 'Nexus Agent (奈克斯)');
-      setGitUserEmail(aid.git_user_email || '');
-      setGithubBotLogin(c.github?.bot_login || '');
-
-      const dt = c.proactive_rules?.[0]?.default_target;
-      if (dt) {
-        setDefHarness(dt.harness || 'codex');
-        setDefProvider(dt.provider || 'openai');
-        setDefModel(dt.model || 'gpt-6-astra');
-        setDefThink(dt.think_effort || 'medium');
-      }
-
-      if (c.jev && c.jev.protocol) {
-        setJevMode(c.jev.protocol);
-        setJevBaseUrl(c.jev.base_url || '');
-        setJevModel(c.jev.model || 'jev-1');
-        setJevApiKey(c.jev.api_key || '');
-      } else {
-        setJevMode('heuristic');
-      }
-
-      if (c.router_llm) {
-        setRouterProvider(c.router_llm.provider || 'anthropic');
-        setRouterModel(c.router_llm.model || 'claude-sonnet-4-6');
-        setRouterThink(c.router_llm.think_effort || 'medium');
-      }
-    }
+    if (!cfgDirty && data.config) populateConfig(data.config);
   }, [overview]);
+
+  function populateConfig(c: NexusOverview['config']) {
+    configBase.current = c;
+    setFeishuProfile(c.feishu?.profile || '');
+    setWakeKeywords((c.feishu?.wake_keywords || []).join(', '));
+    setChatIds((c.feishu?.chat_ids || []).join(', '));
+    setDingtalkChatIds((c.dingtalk?.chat_ids || []).join(', '));
+    setDingtalkRobotCode(c.dingtalk?.robot_code || '');
+    setGithubRepos((c.github?.repos || []).join(', '));
+    setDefaultRepo(c.default_repo || '');
+
+    const aid = c.agent_identity || ({} as NexusOverview['config']['agent_identity']);
+    setGitUserName(aid.git_user_name || 'Nexus Agent (奈克斯)');
+    setGitUserEmail(aid.git_user_email || '');
+    setGithubBotLogin(c.github?.bot_login || '');
+
+    const dt = c.proactive_rules?.[0]?.default_target;
+
+    setDefHarness(dt?.harness || 'codex');
+    setDefProvider(dt?.provider || 'openai');
+    setDefModel(dt?.model || 'gpt-6-astra');
+    setDefThink(dt?.think_effort || 'medium');
+
+    if (c.jev && c.jev.protocol) {
+      setJevMode(c.jev.protocol);
+      setJevBaseUrl(c.jev.base_url || '');
+      setJevModel(c.jev.model || 'jev-1');
+      setJevApiKey(c.jev.api_key || '');
+    } else {
+      setJevMode('heuristic');
+      setJevBaseUrl('https://api.typesafe.ai/v1');
+      setJevModel('jev-1');
+      setJevApiKey('');
+    }
+
+    if (c.router_llm) {
+      setRouterProvider(c.router_llm.provider || 'anthropic');
+      setRouterModel(c.router_llm.model || 'claude-sonnet-4-6');
+      setRouterThink(c.router_llm.think_effort || 'medium');
+    }
+  }
 
   const identityRequest = useRef(0);
   const loadIdentity = async () => {
@@ -355,7 +360,8 @@ export default function App() {
         .map((x) => x.trim())
         .filter(Boolean);
     const jevEnabled = jevMode !== 'heuristic';
-    await updateSystemConfig({
+    if (!configBase.current) return;
+    const edits = configEdits(configFields(configBase.current), {
       feishu_profile: feishuProfile.trim(),
       github_bot_login: githubBotLogin.trim(),
       wake_keywords: splitCsv(wakeKeywords),
@@ -365,7 +371,6 @@ export default function App() {
       github_repos: splitCsv(githubRepos),
       default_repo: defaultRepo.trim(),
       agent_identity: {
-        ...overview.config.agent_identity,
         git_user_name: gitUserName.trim() || 'Nexus Agent (奈克斯)',
         git_user_email: gitUserEmail.trim(),
       },
@@ -375,7 +380,6 @@ export default function App() {
         model: defModel.trim() || 'gpt-6-astra',
         think_effort: defThink,
       } : undefined,
-      jev_enabled: jevEnabled,
       jev: jevEnabled
         ? {
             protocol: jevMode,
@@ -388,9 +392,11 @@ export default function App() {
         provider: routerProvider.trim() || 'anthropic',
         model: routerModel.trim() || 'claude-sonnet-4-6',
         think_effort: routerThink,
-        max_turns: overview.config.router_llm?.max_turns ?? 4,
       },
     });
+    const saved = await saveEdits(edits, message => window.confirm(message));
+    if (!saved) return;
+    populateConfig(saved);
     setCfgDirty(false);
     setTargetDirty(false);
     notify('配置已保存');
@@ -1177,7 +1183,7 @@ export default function App() {
                       {settingsSections.find(item => item.id === settingsSection)?.label}设置
                     </h2>
                     <p className="text-xs text-slate-400 mt-0.5">
-                      一并保存身份、仓库、群聊与模型的修改。
+                      只保存本页编辑过的字段。
                     </p>
                   </div>
                   <button

@@ -43,6 +43,7 @@ const DASHBOARD_HTML: &str = include_str!("dashboard.html");
 
 mod budgets;
 mod signals;
+mod settings;
 
 /// Shared daemon state accessible by the `axum` HTTP server and the background runtime loop.
 #[derive(Clone)]
@@ -114,6 +115,8 @@ pub struct SimulateChatPayload {
 
 #[derive(Debug, Serialize, Deserialize)]
 pub struct UpdateConfigPayload {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub edits: Option<BTreeMap<String, settings::Edit>>,
     pub bot_name: Option<String>,
     pub feishu_profile: Option<String>,
     pub github_bot_login: Option<String>,
@@ -555,6 +558,13 @@ async fn handle_update_config(
     Json(payload): Json<UpdateConfigPayload>,
 ) -> (StatusCode, Json<serde_json::Value>) {
     let mut current = app.config.lock().unwrap();
+    let payload = match payload.edits {
+        Some(edits) => match settings::apply_edits(&current, edits) {
+            Ok(patch) => patch,
+            Err(error) => return error,
+        },
+        None => payload,
+    };
     let mut cfg = current.clone();
     if let Some(name) = payload.bot_name
         && !name.is_empty()

@@ -104,3 +104,53 @@ async fn diagnostic_uses_the_same_single_classification_for_preview_and_route() 
         }
     );
 }
+
+async fn save_settings(
+    app: &SharedAppState,
+    body: serde_json::Value,
+    expected: StatusCode,
+) -> serde_json::Value {
+    let (code, Json(reply)) = handle_update_config(
+        State(app.clone()),
+        Json(serde_json::from_value(body).unwrap()),
+    )
+    .await;
+    assert_eq!(code, expected, "{reply}");
+    reply
+}
+
+#[tokio::test]
+async fn settings_merge_independent_tabs_and_reject_stale_same_field_writes() {
+    let dir = std::env::temp_dir().join(format!("nexus-tabs-{}", std::process::id()));
+    let app = test_app(dir.clone());
+    let original = app.config.lock().unwrap().clone();
+    let first = json!({"edits":{
+        "default_repo":{"before":original.default_repo,"after":"sample/blue"},
+        "agent_identity.git_user_email":{"before":original.agent_identity.git_user_email,"after":"blue@example.org"}
+    }});
+    save_settings(&app, first, StatusCode::OK).await;
+    let second = json!({"edits":{"agent_identity.git_user_name":{"before":original.agent_identity.git_user_name,"after":"QA Check"}}});
+    let saved = save_settings(&app, second, StatusCode::OK).await;
+    assert_eq!(saved["config"]["default_repo"], "sample/blue");
+    assert_eq!(
+        saved["config"]["agent_identity"]["git_user_email"],
+        "blue@example.org"
+    );
+    assert_eq!(
+        saved["config"]["agent_identity"]["git_user_name"],
+        "QA Check"
+    );
+    let mut stale = json!({"edits":{
+        "default_repo":{"before":original.default_repo,"after":"sample/red"},
+        "agent_identity.git_user_name":{"before":"QA Check","after":"Another"}
+    }});
+    let response = save_settings(&app, stale.clone(), StatusCode::CONFLICT).await;
+    assert_eq!(response["conflicts"], json!({"default_repo":"sample/blue"}));
+    let disk = NexusConfig::load_or_default(&dir).unwrap();
+    assert_eq!(disk.agent_identity.git_user_name, "QA Check");
+    assert_eq!(disk.default_repo.as_deref(), Some("sample/blue"));
+    stale["edits"]["default_repo"]["before"] = json!("sample/blue");
+    let reply = save_settings(&app, stale, StatusCode::OK).await;
+    assert_eq!(reply["config"]["default_repo"], "sample/red");
+    std::fs::remove_dir_all(dir).unwrap();
+}
