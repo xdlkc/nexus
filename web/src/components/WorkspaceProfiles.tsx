@@ -8,7 +8,7 @@ type Refresh = () => Promise<void>;
 export function WorkspaceProfiles({ config, onSaved }: { config: NexusConfig; onSaved: Refresh }) {
   const repos = workspaceRepositories(config);
   return (
-    <section className="rounded-2xl border border-slate-800/90 bg-[#0b0f17] text-xs">
+    <section className="rounded-2xl border border-slate-800/90 bg-panel text-xs">
       <div className="p-5">
         <h3 className="flex items-center gap-2 text-sm font-semibold text-slate-100">
           <ListChecks className="h-4 w-4 text-indigo-300" /> 工作区启动检查
@@ -68,7 +68,7 @@ function RepositoryProfile({ repo, saved, onSaved }: { repo: string; saved: Work
             edit(profile === 'rust-web' ? { profile, bootstrap: false }
               : { profile: profile === 'rust-locked' ? profile : 'disabled' });
           }}
-          className="rounded-lg border border-slate-700 bg-[#080b11] px-3 py-2 text-slate-200"
+          className="rounded-lg border border-slate-700 bg-field px-3 py-2 text-slate-200"
         >
           <option value="disabled">关闭 (disabled)</option>
           <option value="rust-locked">Rust (rust-locked)</option>

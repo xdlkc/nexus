@@ -8,6 +8,7 @@ export interface SelectOption {
 }
 
 interface SearchableSelectProps {
+  id?: string;
   value: string;
   onChange: (nextValue: string) => void;
   options: (string | SelectOption)[];
@@ -18,11 +19,12 @@ interface SearchableSelectProps {
 }
 
 export const SearchableSelect: React.FC<SearchableSelectProps> = ({
+  id,
   value,
   onChange,
   options,
-  placeholder = '请选择...',
-  searchPlaceholder = '输入关键字快速筛选...',
+  placeholder = '请选择…',
+  searchPlaceholder = '输入关键字快速筛选…',
   allowCustom = true,
   className = '',
 }) => {
@@ -30,6 +32,7 @@ export const SearchableSelect: React.FC<SearchableSelectProps> = ({
   const [query, setQuery] = useState('');
   const [highlightIdx, setHighlightIdx] = useState(0);
   const containerRef = useRef<HTMLDivElement>(null);
+  const trigger = useRef<HTMLButtonElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
   const listRef = useRef<HTMLDivElement>(null);
 
@@ -69,20 +72,21 @@ export const SearchableSelect: React.FC<SearchableSelectProps> = ({
     [normalizedOptions, value, placeholder]
   );
 
-  useEffect(() => {
-    if (open) {
-      setQuery('');
-      const idx = normalizedOptions.findIndex((o) => o.value === value);
-      setHighlightIdx(idx >= 0 ? idx : 0);
-      requestAnimationFrame(() => {
-        inputRef.current?.focus();
-      });
-    }
-  }, [open, normalizedOptions, value]);
+  // A background refresh can rebuild the catalog while a user is typing.
+  // Reset the query only when opening, never when the options array changes.
+  const expand = () => {
+    setQuery('');
+    setHighlightIdx(Math.max(0, normalizedOptions.findIndex(option => option.value === value)));
+    setOpen(true);
+  };
 
   useEffect(() => {
-    setHighlightIdx(0);
-  }, [query]);
+    if (open) inputRef.current?.focus();
+  }, [open]);
+
+  useEffect(() => {
+    if (open) listRef.current?.children[highlightIdx]?.scrollIntoView({ block: 'nearest' });
+  }, [open, highlightIdx]);
 
   useEffect(() => {
     const handleClickOutside = (e: MouseEvent) => {
@@ -99,21 +103,27 @@ export const SearchableSelect: React.FC<SearchableSelectProps> = ({
   const commitValue = (nextVal: string) => {
     onChange(nextVal);
     setOpen(false);
+    trigger.current?.focus();
     setQuery('');
   };
 
   const handleKeyDown = (e: React.KeyboardEvent) => {
+    if (e.nativeEvent.isComposing) return;
     if (!open) {
       if (e.key === 'Enter' || e.key === ' ' || e.key === 'ArrowDown') {
         e.preventDefault();
-        setOpen(true);
+        expand();
       }
       return;
     }
 
     if (e.key === 'Escape') {
       e.preventDefault();
+      e.stopPropagation();
+      trigger.current?.focus();
       setOpen(false);
+    } else if (e.target !== inputRef.current) {
+      return;
     } else if (e.key === 'ArrowDown') {
       e.preventDefault();
       setHighlightIdx((prev) =>
@@ -137,11 +147,13 @@ export const SearchableSelect: React.FC<SearchableSelectProps> = ({
   };
 
   return (
-    <div ref={containerRef} className={`relative ${className}`} onKeyDown={handleKeyDown}>
+    <div ref={containerRef} className={`relative min-w-0 max-w-full ${className}`} onKeyDown={handleKeyDown}
+      onBlur={e => { if (e.relatedTarget && !e.currentTarget.contains(e.relatedTarget)) setOpen(false); }}>
       <button
+        id={id} ref={trigger} aria-expanded={open}
         type="button"
-        onClick={() => setOpen((prev) => !prev)}
-        className={`w-full flex items-center justify-between gap-2 px-3 py-2 rounded-xl bg-[#070a10] border text-xs text-left transition cursor-pointer ${
+        onClick={() => open ? setOpen(false) : expand()}
+        className={`w-full flex items-center justify-between gap-2 px-3 py-2 rounded-xl bg-field border text-xs text-left transition cursor-pointer ${
           open
             ? 'border-indigo-500/80 ring-2 ring-indigo-500/20 text-white'
             : 'border-slate-800 hover:border-slate-700 text-slate-100'
@@ -150,7 +162,7 @@ export const SearchableSelect: React.FC<SearchableSelectProps> = ({
         <span className="truncate font-mono">{selectedOption.label || selectedOption.value}</span>
         <span className="flex items-center gap-1.5 shrink-0">
           {normalizedOptions.length > 5 && (
-            <span className="text-[10px] font-mono px-1.5 py-0.2 rounded bg-slate-800/90 text-slate-400">
+            <span className="text-xs font-mono px-1.5 py-0.2 rounded bg-slate-800/90 text-slate-400">
               {normalizedOptions.length}
             </span>
           )}
@@ -163,23 +175,25 @@ export const SearchableSelect: React.FC<SearchableSelectProps> = ({
       </button>
 
       {open && (
-        <div className="absolute left-0 right-0 mt-1.5 z-50 rounded-xl border border-slate-700/90 bg-[#0b101b] shadow-2xl shadow-black/80 overflow-hidden">
+        <div className="absolute left-0 right-0 mt-1.5 z-50 rounded-xl border border-slate-700/90 bg-panel shadow-2xl shadow-black/80 overflow-hidden">
           {/* Search Input Header */}
-          <div className="p-2 border-b border-slate-800/90 bg-[#080c14] flex items-center gap-1.5">
+          <div className="p-2 border-b border-slate-800/90 bg-field flex items-center gap-1.5">
             <Search className="w-3.5 h-3.5 text-indigo-400 ml-1.5 shrink-0" />
             <input
-              ref={inputRef}
+              ref={inputRef} aria-label="搜索选项" autoComplete="off"
               type="text"
               value={query}
-              onChange={(e) => setQuery(e.target.value)}
+              onChange={(e) => { setQuery(e.target.value); setHighlightIdx(0); }}
               placeholder={searchPlaceholder}
               className="w-full bg-transparent text-xs text-slate-100 placeholder-slate-500 focus:outline-none font-mono py-0.5"
             />
             {query && (
               <button
                 type="button"
+                aria-label="清空搜索"
                 onClick={() => {
                   setQuery('');
+                  setHighlightIdx(0);
                   inputRef.current?.focus();
                 }}
                 className="p-0.5 rounded hover:bg-slate-800 text-slate-400 hover:text-slate-200 cursor-pointer"
@@ -187,7 +201,7 @@ export const SearchableSelect: React.FC<SearchableSelectProps> = ({
                 <X className="w-3 h-3" />
               </button>
             )}
-            <span className="text-[10px] font-mono text-slate-500 shrink-0 pr-1">
+            <span className="text-xs font-mono text-slate-500 shrink-0 pr-1">
               {filteredOptions.length}/{normalizedOptions.length}
             </span>
           </div>
@@ -228,7 +242,7 @@ export const SearchableSelect: React.FC<SearchableSelectProps> = ({
                     <span className="truncate font-mono">{opt.label || opt.value}</span>
                     <span className="flex items-center gap-1.5 shrink-0">
                       {opt.badge && (
-                        <span className="text-[10px] font-mono px-1.5 py-0.2 rounded bg-slate-800 text-slate-400">
+                        <span className="text-xs font-mono px-1.5 py-0.2 rounded bg-slate-800 text-slate-400">
                           {opt.badge}
                         </span>
                       )}

@@ -3,27 +3,31 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>Nexus Super-Agent Control Plane · 管理后台</title>
+  <meta name="theme-color" content="#101217" />
+  <link rel="icon" href="data:," />
+  <title>Nexus · 工作台</title>
   <style>
     :root {
-      --bg: #0b1120;
-      --bg-panel: #111827;
-      --bg-card: #1e293b;
-      --bg-hover: #273549;
-      --border: #334155;
-      --text: #f8fafc;
-      --text-muted: #94a3b8;
-      --accent: #38bdf8;
-      --accent-hover: #0ea5e9;
-      --success: #22c55e;
-      --warning: #f59e0b;
-      --danger: #ef4444;
-      --purple: #a855f7;
+      color-scheme: dark;
+      font-variant-numeric: tabular-nums;
+      --bg: #101217;
+      --bg-panel: #191c24;
+      --bg-card: #232833;
+      --bg-hover: #2c313d;
+      --border: #353b48;
+      --text: #f3f5fb;
+      --text-muted: #9ca5b9;
+      --accent: #b2bfff;
+      --accent-hover: #c6cfff;
+      --success: #6eddbc;
+      --warning: #ffd086;
+      --danger: #ff9da8;
+      --purple: #c6acff;
     }
     * { box-sizing: border-box; }
     body {
       margin: 0;
-      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "PingFang SC", sans-serif;
+      font-family: Inter, -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", "Noto Sans CJK SC", sans-serif;
       background: var(--bg);
       color: var(--text);
       line-height: 1.5;
@@ -33,7 +37,7 @@
       align-items: center;
       justify-content: space-between;
       padding: 0.9rem 1.75rem;
-      background: rgba(17, 24, 39, 0.92);
+      background: var(--bg);
       border-bottom: 1px solid var(--border);
       position: sticky;
       top: 0;
@@ -49,13 +53,12 @@
       width: 34px;
       height: 34px;
       border-radius: 8px;
-      background: linear-gradient(135deg, #38bdf8, #6366f1);
+      color: var(--accent);
       display: flex;
       align-items: center;
       justify-content: center;
       font-weight: 800;
       font-size: 1.1rem;
-      color: #fff;
     }
     .brand h1 {
       margin: 0;
@@ -101,12 +104,12 @@
       font-size: 0.84rem;
       font-weight: 500;
       cursor: pointer;
-      transition: all 0.15s;
+      transition: background-color 150ms, border-color 150ms;
     }
     .btn:hover { background: var(--bg-hover); }
     .btn-primary {
       background: var(--accent);
-      color: #0b1120;
+      color: #101217;
       border-color: var(--accent);
       font-weight: 600;
     }
@@ -124,7 +127,7 @@
 
     .layout {
       display: grid;
-      grid-template-columns: 230px 1fr;
+      grid-template-columns: 234px minmax(0, 1fr);
       min-height: calc(100vh - 63px);
     }
     aside {
@@ -155,7 +158,7 @@
       color: var(--text);
     }
     .nav-item.active {
-      background: rgba(56, 189, 248, 0.14);
+      background: #282e46;
       color: var(--accent);
       font-weight: 600;
     }
@@ -256,7 +259,7 @@
       font-weight: 600;
     }
     .badge-green { background: rgba(34, 197, 94, 0.16); color: #4ade80; }
-    .badge-blue { background: rgba(56, 189, 248, 0.16); color: #38bdf8; }
+    .badge-blue { background: rgba(56, 189, 248, 0.16); color: #b2bfff; }
     .badge-amber { background: rgba(245, 158, 11, 0.16); color: #fbbf24; }
     .badge-red { background: rgba(239, 68, 68, 0.16); color: #f87171; }
     .badge-purple { background: rgba(168, 85, 247, 0.16); color: #c084fc; }
@@ -293,7 +296,6 @@
       resize: vertical;
     }
     input:focus, select:focus, textarea:focus {
-      outline: none;
       border-color: var(--accent);
     }
 
@@ -333,8 +335,8 @@
       position: fixed;
       bottom: 1.5rem;
       right: 1.5rem;
-      background: #0ea5e9;
-      color: #0b1120;
+      background: #c6cfff;
+      color: #101217;
       font-weight: 600;
       padding: 0.65rem 1.1rem;
       border-radius: 8px;
@@ -359,15 +361,66 @@
       width: 100%;
       max-width: 480px;
     }
+    :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+    button, summary, select { touch-action: manipulation; font-family: inherit; }
+    main, .card, .form-group { min-width: 0; overflow-wrap: anywhere; }
+    .card:has(table) { overflow: auto; }
+    .modal { width: min(94vw, 480px); max-height: 92dvh; overflow: auto; overscroll-behavior: contain; }
+    #brief-card .chat-item { background: var(--bg); }
+    #brief-card .chat-meta { color: var(--text); font-weight: 600; font-size: .88rem; }
+    #brief-card .chat-item[data-kind=question] .chat-meta { color: var(--warning); }
+    #brief-card :is([data-kind=blocked], [data-kind=delivery_error]) .chat-meta { color: var(--danger); }
+    #brief-card [data-kind=review] .chat-meta { color: #8bcaff; }
+    .card-header { flex-wrap: wrap; gap: 10px; }
+    @media (width < 960px) {
+      header, .header-actions { flex-wrap: wrap; gap: 8px; }
+      header { padding: 12px 16px; position: static; }
+      .layout { display: block; }
+      aside { display: flex; flex-flow: row wrap; gap: 4px; padding: 8px 12px; }
+      .nav-item { width: auto; gap: 6px; padding: 8px; }
+      main { padding: 16px; }
+      .card { padding: 14px; }
+      .card table { min-width: 650px; }
+      .card-header > div { min-width: 0 !important; width: 100%; }
+      .kpi-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+      .kpi-card { padding: 12px; }
+      .kpi-value { font-size: 1.2rem; }
+      .btn, .nav-item, .mode-btn { min-height: 44px; }
+      .form-grid { grid-template-columns: 1fr; }
+      .form-group, input, select { min-width: 0; }
+      .mode-group { order: 1; }
+      .header-actions { justify-content: space-between; }
+      .toast { max-width: 92vw; overflow-wrap: anywhere; }
+    }
+    @media (prefers-reduced-motion: reduce) {
+      * { transition: none !important; }
+    }
   </style>
 </head>
 <body>
   <header>
     <div class="brand">
-      <div class="brand-logo">N</div>
+      <div class="brand-logo"><!-- ISC License
+
+Copyright (c) 2026 Lucide Icons and Contributors
+
+Permission to use, copy, modify, and/or distribute this software for any
+purpose with or without fee is hereby granted, provided that the above
+copyright notice and this permission notice appear in all copies.
+
+THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES
+WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF
+MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR
+ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
+WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN
+ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
+OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
+
+-->
+<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32" viewBox="0 0 24 24" fill="none" stroke="#b2bfff" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-orbit" aria-hidden="true"><path d="M20.341 6.484A10 10 0 0 1 10.266 21.85"></path><path d="M3.659 17.516A10 10 0 0 1 13.74 2.152"></path><circle cx="12" cy="12" r="3"></circle><circle cx="19" cy="5" r="2"></circle><circle cx="5" cy="19" r="2"></circle></svg></div>
       <div>
-        <h1>Nexus Super-Agent Control Plane</h1>
-        <span id="header-sub">双引擎路由 (Jev + LLM) · 多态 Worker 池 · 飞书 & GitHub 闭环</span>
+        <h1>Nexus 工作台</h1>
+        <span id="header-sub">交接简报与工单管理</span>
       </div>
     </div>
     <div class="header-actions">
@@ -384,35 +437,44 @@
   <div class="layout">
     <aside>
       <button class="nav-item active" id="nav-btn-overview" onclick="switchTab('overview', this)">
-        <span>总览与工单池</span>
+        <span>交接与工单</span>
         <span class="nav-count" id="nav-tickets-count">0</span>
       </button>
       <button class="nav-item" id="nav-btn-trajectory" onclick="switchTab('trajectory', this)">
-        <span>Worker 处理轨迹</span>
+        <span>执行轨迹</span>
         <span class="nav-count" id="nav-trace-count">0</span>
       </button>
       <button class="nav-item" onclick="switchTab('conversation', this)">
-        <span>飞书对话与发件箱</span>
+        <span>消息记录</span>
         <span class="nav-count" id="nav-chat-count">0</span>
       </button>
       <button class="nav-item" onclick="switchTab('decisions', this)">
-        <span>双引擎路由决策</span>
+        <span>路由决策</span>
         <span class="nav-count" id="nav-decisions-count">0</span>
       </button>
       <button class="nav-item" onclick="switchTab('memory', this)">
-        <span>长期记忆 (MEMORY)</span>
+        <span>长期记忆</span>
       </button>
       <button class="nav-item" onclick="switchTab('settings', this)">
-        <span>唤醒规则与系统配置</span>
+        <span>系统设置</span>
       </button>
       <button class="nav-item" onclick="switchTab('toolchain', this)">
-        <span>工具链与环境探针</span>
+        <span>工具链</span>
       </button>
     </aside>
 
     <main>
       <!-- TAB 1: OVERVIEW & TICKETS -->
       <section class="tab-pane active" id="tab-overview">
+        <div class="card" id="brief-card" hidden>
+          <div class="card-header">
+            <h2 class="card-title" id="brief-heading">交接简报</h2>
+            <label><input id="brief-all" type="checkbox" onchange="renderBriefing(latestOverview)"> 包含已读</label>
+          </div>
+          <p class="kpi-sub">已读仅存此浏览器。标为已读后仍可在「包含已读」中回答。</p>
+          <div id="brief-list" class="timeline" style="max-height:40vh;overflow-y:auto"></div>
+        </div>
+
         <div class="kpi-grid">
           <div class="kpi-card">
             <div class="kpi-label">活跃工单 / 总工单</div>
@@ -436,28 +498,19 @@
           </div>
         </div>
 
-        <div class="card" id="brief-card" hidden>
-          <div class="card-header">
-            <h2 class="card-title" id="brief-heading">交接简报</h2>
-            <label><input id="brief-all" type="checkbox" onchange="renderBriefing(latestOverview)"> 包含已读</label>
-          </div>
-          <p class="kpi-sub">已读仅存此浏览器。标为已读后仍可在「包含已读」中回答。</p>
-          <div id="brief-list" class="timeline" style="max-height:40vh;overflow-y:auto"></div>
-        </div>
-
         <div class="card">
           <div class="card-header">
-            <h2 class="card-title">快速派发任务 / 模拟飞书群消息</h2>
+            <h2 class="card-title">派发任务（模拟飞书消息）</h2>
           </div>
           <div style="display:flex; gap:0.75rem; align-items:center;">
-            <input type="text" id="quick-msg-input" placeholder="例如：奈克斯，帮我检查一下 clipboard-history 仓库的最近提交（可带 [codex:gpt-6-astra:high] 指令）" />
+            <input type="text" id="quick-msg-input" aria-label="派发任务内容" placeholder="例如，检查最近的提交…" />
             <button class="btn btn-primary" style="white-space:nowrap" onclick="dispatchSimulatedMessage()">立即派发</button>
           </div>
         </div>
 
         <div class="card">
           <div class="card-header">
-            <h2 class="card-title">工单列表 (Tickets & Polymorphic Worker Assignments)</h2>
+            <h2 class="card-title">工单列表</h2>
           </div>
           <table>
             <thead>
@@ -835,7 +888,7 @@
     </div>
   </div>
 
-  <div class="toast" id="toast"></div>
+  <div class="toast" id="toast" role="status"></div>
 
   <script>
     let autoRefresh = true;
@@ -1046,7 +1099,7 @@
           const bodyHtml = isLong
             ? `<details style="margin-top:0.35rem"${s.kind !== 'launch' ? ' open' : ''}>
                  <summary style="cursor:pointer;color:var(--accent);font-size:0.8rem">展开/折叠详情 (${(s.detail || '').length} chars)</summary>
-                 <pre style="margin-top:0.4rem;white-space:pre-wrap;word-break:break-word;background:#0b1120;padding:0.65rem;border-radius:6px;border:1px solid var(--border);max-height:360px;overflow-y:auto;font-size:0.78rem">${escapeHtml(s.detail)}</pre>
+                 <pre style="margin-top:0.4rem;white-space:pre-wrap;word-break:break-word;background:#101217;padding:0.65rem;border-radius:6px;border:1px solid var(--border);max-height:360px;overflow-y:auto;font-size:0.78rem">${escapeHtml(s.detail)}</pre>
                </details>`
             : `<pre style="margin:0.35rem 0 0 0;white-space:pre-wrap;word-break:break-word;font-size:0.84rem">${escapeHtml(s.detail)}</pre>`;
           return `<div class="chat-item ${s.kind === 'thinking' || s.kind === 'finish' ? 'bot' : 'user'}">
@@ -1124,6 +1177,7 @@
         const seen = read[id] === item.revision;
         const row = document.createElement('div');
         row.className = 'chat-item';
+        row.dataset.kind = item.kind;
         const text = item.kind === 'delivery_error' ? t.delivery_error :
           item.kind === 'question' ? report?.question : report?.summary;
         row.innerHTML = `<div class="chat-meta">${names[item.kind]} · ${escapeHtml(id)} · ${escapeHtml(t.title)}</div>
@@ -1266,7 +1320,7 @@
           const cachedSteps = inlineTraceCache[t.id] || [];
           const inlineTraceRow = isExpanded
             ? `<tr>
-                <td colspan="6" style="background:#0b1120; padding:0.9rem 1.1rem; border-left:3px solid var(--accent)">
+                <td colspan="6" style="background:#101217; padding:0.9rem 1.1rem; border-left:3px solid var(--accent)">
                   <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:0.65rem">
                     <strong>🔍 工单 <code>${escapeHtml(t.id)}</code> Worker 内部执行轨迹 (${cachedSteps.length} 步)</strong>
                     <button class="btn btn-sm" onclick="switchTab('trajectory', document.getElementById('nav-btn-trajectory'))">在全屏轨迹页打开 ↗</button>

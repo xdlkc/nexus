@@ -105,7 +105,7 @@ export function AsideDialog({ target, current, config, onClose, onDraft, onRefre
 
   return (
     <dialog ref={dialog} aria-labelledby="aside-title" onCancel={e => { e.preventDefault(); onClose(); }}
-      className="fixed inset-y-0 mr-0 ml-auto h-dvh max-h-dvh w-full max-w-full overflow-hidden border-l border-slate-700 bg-[#0c1220] text-slate-100 shadow-2xl backdrop:bg-black/55 sm:w-[480px]">
+      className="fixed inset-y-0 mr-0 ml-auto h-dvh max-h-dvh w-full max-w-full overflow-hidden border-l border-slate-700 bg-overlay text-slate-100 shadow-2xl backdrop:bg-black/55 sm:w-[480px]">
       <div className="flex h-full flex-col">
         <header className="border-b border-slate-800 px-4 py-3 sm:px-5">
           <div className="flex items-center gap-2">
@@ -120,7 +120,7 @@ export function AsideDialog({ target, current, config, onClose, onDraft, onRefre
         </header>
 
         <div className="min-h-0 flex-1 space-y-4 overflow-y-auto px-4 py-4 text-sm leading-6 [overflow-wrap:anywhere] sm:px-5">
-          <section className="rounded-xl border border-slate-700/80 bg-[#121c2c] px-3.5 pb-3 pt-1.5">
+          <section className="rounded-xl border border-slate-700/80 bg-hover px-3.5 pb-3 pt-1.5">
             <div className="flex items-center gap-2 text-xs text-teal-200">
               <Quote className="size-3.5" /> {passage.source === 'question' ? '待答问题' : '本轮汇报'}
               <button type="button" aria-expanded={choosing} disabled={!!pending} className={secondary + ' ml-auto'}
@@ -189,7 +189,7 @@ export function AsideDialog({ target, current, config, onClose, onDraft, onRefre
           {failure && <p role="alert" className="text-sm text-amber-200">{failure}</p>}
           <textarea aria-label="旁问内容" aria-describedby="aside-scope" value={text} readOnly={!!pending || stale}
             onChange={e => setText(e.target.value)} rows={2} placeholder={previous ? '继续追问这句话…' : '例如，这个方案有什么代价？'}
-            className="block w-full resize-none rounded-xl border border-slate-700 bg-[#080d16] p-3 text-base outline-none focus:border-teal-400 sm:text-sm" />
+            className="block w-full resize-none rounded-xl border border-slate-700 bg-field p-3 text-base outline-none focus:border-teal-400 sm:text-sm" />
           <div className="flex items-end gap-3">
             <p id="aside-scope" className="flex-1 text-xs leading-5 text-slate-400 [overflow-wrap:anywhere]">
               点击后把选段、本轮汇报和待答问题的节选、{previous && '上一轮模型问答、'}你的问题交给 {config.provider}/{config.model}。

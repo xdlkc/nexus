@@ -83,7 +83,7 @@ export function CheckpointBar({ ticket, history, view, error, disabled, onView, 
         <select aria-label="选择检查点" disabled={busy || disabled || !history}
           value={view === 'staged' ? view : selected?.checkpoint.id ?? ''}
           onChange={event => choose(event.target.value)}
-          className="min-w-0 flex-1 truncate rounded-md border border-slate-700 bg-[#0c101a] p-1 text-slate-200">
+          className="min-w-0 flex-1 truncate rounded-md border border-slate-700 bg-rail p-1 text-slate-200">
           <option value="">工作区变更 · {history?.checkpoints.length ?? 0} 个检查点</option>
           <option value="staged">暂存区变更</option>
           {history?.checkpoints.map(item => (
@@ -113,7 +113,7 @@ export function CheckpointBar({ ticket, history, view, error, disabled, onView, 
           <input autoFocus aria-label="检查点说明" maxLength={200} value={description} disabled={busy}
             placeholder={`为 HEAD ${history?.head_oid.slice(0, 8)} 添加说明`}
             onChange={event => setDescription(event.target.value)}
-            className="min-w-0 flex-1 rounded-md border border-slate-700 bg-[#070a10] p-1.5 text-slate-100" />
+            className="min-w-0 flex-1 rounded-md border border-slate-700 bg-field p-1.5 text-slate-100" />
           <button type="button" disabled={busy} onClick={() => setEditing(false)} className="text-slate-400">取消</button>
           <button disabled={!canSave || !description.trim()} className={`${button} border-sky-500/40 text-sky-200`}>
             {busy ? '保存中…' : '保存'}

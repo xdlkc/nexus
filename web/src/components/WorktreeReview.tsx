@@ -150,7 +150,7 @@ export function WorktreeReview({ ticket, autoRefresh, onRefresh, onNotify }: Rev
       </div>
 
       {!view && draft && (
-        <div className="border-t border-slate-800 bg-[#0c101a] p-3 space-y-2">
+        <div className="border-t border-slate-800 bg-rail p-3 space-y-2">
           <div className="flex items-center justify-between gap-2">
             {current && draft.anchor ? (
               <code className="truncate text-sky-300">{draft.anchor.path}:{draft.anchor.new_line}</code>
@@ -167,7 +167,7 @@ export function WorktreeReview({ ticket, autoRefresh, onRefresh, onNotify }: Rev
           <textarea ref={editor} autoFocus rows={3} maxLength={4000} disabled={sending}
             aria-label="逐行修改意见" placeholder="说明这一行需要如何修改…"
             value={draft.comment} onChange={e => setDraft({ ...draft, comment: e.target.value })}
-            className="w-full resize-none rounded-lg border border-slate-700 bg-[#070a10] p-2.5 text-slate-100 focus:outline-none focus:border-sky-500" />
+            className="w-full resize-none rounded-lg border border-slate-700 bg-field p-2.5 text-slate-100 focus:outline-none focus:border-sky-500" />
           {sendError && <p role="alert" className="text-rose-300">{sendError}</p>}
           <div className="flex items-center justify-between gap-2">
             <span className="text-[11px] text-slate-400">发送至 {ticket.id} · 下一轮处理</span>

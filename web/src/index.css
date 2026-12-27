@@ -1,47 +1,134 @@
 @import "tailwindcss";
+@import "./workspace.css";
+@import "./briefing.css";
 
+@theme {
+  --font-sans: Inter, -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Microsoft YaHei", "Noto Sans CJK SC", sans-serif;
+  --font-mono: "JetBrains Mono", "SF Mono", Menlo, Consolas, monospace;
+
+  --color-canvas: #101217;
+  --color-rail: #14171e;
+  --color-panel: #191c24;
+  --color-overlay: #1b1f29;
+  --color-field: #11141b;
+  --color-hover: #232833;
+  --color-line: #2c313d;
+  --color-selected: #282e46;
+  --color-ink: #f3f5fb;
+  --color-body: #cbd0de;
+  --color-muted: #9ca5b9;
+  --color-accent: #b2bfff;
+  --color-waiting: #ffd086;
+  --color-blocked: #ff9da8;
+  --color-review: #8bcaff;
+  --color-ready: #6eddbc;
+  --color-sandbox: #c6acff;
+  --color-private: #77dce1;
+  --radius-control: 8px;
+  --radius-panel: 14px;
+  --radius-sheet: 18px;
+
+  /* Keep Tailwind utilities in existing ticket, review and governance components in sync. */
+  --color-slate-950: var(--color-field);
+  --color-slate-900: var(--color-panel);
+  --color-slate-800: var(--color-line);
+  --color-slate-700: #414959;
+  --color-slate-600: #69748c;
+  --color-slate-500: #959fb4;
+  --color-slate-400: var(--color-muted);
+  --color-slate-300: var(--color-body);
+  --color-slate-100: var(--color-ink);
+  --color-indigo-600: #455ac0;
+  --color-indigo-500: #5064cc;
+  --color-indigo-400: #9baeff;
+  --color-indigo-300: var(--color-accent);
+  --color-amber-300: var(--color-waiting);
+  --color-rose-300: var(--color-blocked);
+  --color-sky-300: var(--color-review);
+  --color-emerald-300: var(--color-ready);
+  --color-teal-300: var(--color-private);
+}
+
+:root {
+  color-scheme: dark;
+  --title: 28px;
+  --rail-width: 234px;
+  --toolbar: 64px;
+  --measure: 1040px;
+  --gutter: clamp(24px, 3vw, 48px);
+  --space: 24px;
+  --fast: 150ms;
+  --focus-ring: 2px solid var(--color-accent);
+}
+@media (width < 640px) {
+  :root { --title: 23px; --toolbar: 60px; --gutter: 16px; --space: 16px; }
+}
 @layer base {
-  body {
-    font-family: -apple-system, BlinkMacSystemFont, "Inter", "SF Pro Text", "PingFang SC", sans-serif;
-    background-color: #07090e;
-    color: #f1f5f9;
-  }
-
-  code, pre, .font-mono {
-    font-family: "JetBrains Mono", "SF Mono", "Menlo", monospace;
-  }
-}
-
-::-webkit-scrollbar {
-  width: 6px;
-  height: 6px;
-}
-
-::-webkit-scrollbar-track {
-  background: rgba(15, 23, 42, 0.4);
-}
-
-::-webkit-scrollbar-thumb {
-  background: rgba(71, 85, 105, 0.5);
-  border-radius: 9999px;
-}
-
-::-webkit-scrollbar-thumb:hover {
-  background: rgba(99, 102, 241, 0.6);
-}
-
-@layer base {
+  body { background: var(--color-canvas); color: var(--color-ink); font: 14px/1.55 var(--font-sans); font-variant-numeric: tabular-nums; }
+  code, pre, kbd, .font-mono { font-family: var(--font-mono); }
+  h1, h2, h3 { text-wrap: balance; }
+  button, a, select, summary, input[type=checkbox] { cursor: pointer; touch-action: manipulation; -webkit-tap-highlight-color: transparent; }
+  button, a, summary { transition: color var(--fast), background-color var(--fast), border-color var(--fast); }
   button:disabled { cursor: not-allowed; opacity: .55; }
-  button:focus-visible, select:focus-visible {
-    outline: 2px solid #a5b4fc;
-    outline-offset: 2px;
-  }
+  button:enabled:active { opacity: .84; }
+  button, input, textarea, select { max-width: 100%; }
+  input, textarea { caret-color: var(--color-accent); }
+  input::placeholder, textarea::placeholder { color: var(--color-muted); }
+  select, option { background-color: var(--color-field); color: var(--color-ink); }
+  svg.lucide { flex-shrink: 0; stroke-width: 1.8; }
+  dialog { color: var(--color-ink); overscroll-behavior: contain; overflow-wrap: anywhere; }
+  dialog::backdrop { background: rgb(3 6 12 / .7); }
+  ::selection { background: #394c9c; color: white; }
+  * { scrollbar-width: thin; scrollbar-color: #454e60 transparent; }
 }
 
+:focus-visible:not([tabindex="-1"]) { outline: var(--focus-ring); outline-offset: 2px; }
+.skip-link { position: fixed; top: -100px; left: 16px; z-index: 90; padding: 12px; background: var(--color-panel); }
+.skip-link:focus { top: 12px; }
+.icon-btn, .action, .primary {
+  display: inline-flex; align-items: center; justify-content: center; gap: 7px; flex-shrink: 0;
+  min-height: 36px; padding-inline: 12px; font-size: 13px; font-weight: 500; border-radius: var(--radius-control);
+  line-height: 1.5; color: var(--color-body);
+}
+.icon-btn { width: 36px; padding: 0; color: var(--color-muted); }
+.icon-btn > svg { width: 18px; height: 18px; }
+.action > svg, .primary > svg { width: 16px; height: 16px; }
+.action:hover, .icon-btn:hover { color: var(--color-ink); background: var(--color-hover); }
+.primary { background: var(--color-accent); color: #141b37; font-weight: 600; padding-inline: 16px; }
+.primary:enabled:hover { background: #c6cfff; }
+.modal {
+  margin: auto; max-height: 92dvh; width: min(620px,94vw); border-radius: var(--radius-sheet);
+  background: var(--color-overlay); border: 1px solid #393f4f;
+}
+.modal-head { display: flex; align-items: center; justify-content: space-between; padding: 12px 18px; border-bottom: 1px solid var(--color-line); }
+.modal-head h2 { font-size: 16px; font-weight: 600; }
+dialog[open] { animation: reveal 160ms ease-out; }
+@keyframes reveal { from { transform: translateY(5px); opacity: .5; } }
+@media (width < 640px) {
+  .action, .primary, .icon-btn { min-height: 44px; min-width: 44px; }
+  dialog :is(button, select, summary, a):not(.absolute), .thread button, .feed article :is(button,a) { min-height: 44px; }
+  dialog button[aria-label^="关闭"] { min-width: 44px; }
+  :is(dialog, .composer, .thread, .search-box) :is(input:not([type=date]),textarea) { font-size: 16px; }
+}
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after {
-    animation-duration: 0s !important;
+    animation: none !important;
     transition-duration: 0s !important;
     scroll-behavior: auto !important;
   }
+}
+@media (width < 640px) {
+  .toolbar { padding-top: max(8px, env(safe-area-inset-top)); }
+  .rail-heading { padding-top: env(safe-area-inset-top); }
+  [aria-label="团队派发"] :is(button, select) { min-height: 44px; }
+  .stage textarea { scroll-margin-top: 52px; }
+  .admin-body textarea { font-size: 16px; }
+}
+@media (height < 560px) {
+  .workspace-main { overflow-y: auto; }
+  .workspace-main > .feed { overflow: visible; flex: none; }
+  .workspace-main .mobile-nav { margin-top: auto; }
+  .thread > aside { overflow-y: auto; }
+  .thread > aside > * { flex-shrink: 0; }
+  .thread > aside > .flex-1 { min-height: 180px; }
 }

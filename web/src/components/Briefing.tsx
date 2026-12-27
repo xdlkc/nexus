@@ -1,31 +1,27 @@
-import { lazy, Suspense, useEffect, useRef, useState } from 'react';
-import { ArrowRight, CheckCheck, CircleAlert, ClipboardCheck, Crosshair, FileDiff, GitBranch, GitMerge, GitPullRequest, GitPullRequestClosed, Inbox, ListChecks, Mail, MessageCircleQuestion, MessageSquare, PackageCheck, Send, X } from 'lucide-react';
-import { when, answerQuestion, followUp, fillOption, filterBrief, needsAction, questionOptions, unreadDeliveries, type BriefRow } from '../api/briefing';
-import { example, isCurrent, passages, type AsideTarget } from '../api/aside';
+import { useEffect, useRef, useState } from 'react';
+import { ArrowRight, CalendarDays, CheckCheck, ChevronRight, CircleAlert, CircleCheck, ClipboardCheck, FileDiff, GitMerge, GitPullRequest, GitPullRequestClosed, ImagePlus, Inbox, ListChecks, Mail, MessageCircleQuestion, MessageSquare, PackageCheck, Send, X } from 'lucide-react';
+import { answerQuestion, briefQueue, followUp, fillOption, questionOptions, unreadDeliveries, type BriefRow } from '../api/briefing';
+import { example, isCurrent } from '../api/aside';
 import { AskButton } from './Aside';
 import type { TeamTask } from '../api/dependencies';
-import type { NexusOverview } from '../types/nexus';
-import type { Target } from '../api/retest';
 import { TeamRehearsal } from './TeamRehearsal';
-
-const VisualReview = lazy(() => import('./VisualReview'));
-const RetestDialog = lazy(() => import('./RetestDrafts'));
+import { PageHeading } from './WorkspaceShell';
+import { PlanReminder, Tools, type ToolsProps } from './WorkspaceTools';
 
 const labels = {
-  question: { name: '等你回答', icon: MessageCircleQuestion, color: 'text-amber-300' },
-  blocked: { name: '任务受阻', icon: CircleAlert, color: 'text-rose-300' },
-  delivery_error: { name: '投递异常', icon: CircleAlert, color: 'text-rose-300' },
-  review: { name: '待验收', icon: GitPullRequest, color: 'text-sky-300' },
-  merged: { name: 'PR 已合并', icon: GitMerge, color: 'text-emerald-300' },
-  completed: { name: '已交付', icon: PackageCheck, color: 'text-emerald-300' },
-  closed: { name: '有 PR 关闭未合并', icon: GitPullRequestClosed, color: 'text-rose-300' },
+  question: { name: '等你回答', icon: MessageCircleQuestion, tone: 'waiting' },
+  blocked: { name: '任务受阻', icon: CircleAlert, tone: 'blocked' },
+  delivery_error: { name: '投递异常', icon: CircleAlert, tone: 'blocked' },
+  review: { name: '待验收', icon: GitPullRequest, tone: 'review' },
+  merged: { name: 'PR 已合并', icon: GitMerge, tone: 'ready' },
+  completed: { name: '已交付', icon: PackageCheck, tone: 'ready' },
+  closed: { name: '有 PR 关闭未合并', icon: GitPullRequestClosed, tone: 'blocked' },
 };
 
-const action = 'inline-flex min-h-9 items-center justify-center gap-1.5 rounded-lg px-2.5 text-xs font-medium text-slate-300 hover:bg-slate-800 hover:text-white';
-const primary = 'inline-flex min-h-9 items-center justify-center gap-1.5 rounded-lg bg-indigo-600 px-3 text-xs font-medium text-white hover:bg-indigo-500 disabled:opacity-50';
+const action = 'action';
+const primary = 'primary';
 
-interface Props {
-  overview: NexusOverview;
+interface Props extends ToolsProps {
   rows: BriefRow[];
   search: string;
   approvals: number;
@@ -33,182 +29,123 @@ interface Props {
   emptyWorkspace: boolean;
   onNavigate: (kind: 'inbox' | 'active' | 'general') => void;
   onOpen: (id: string, tab: 'thread' | 'changes') => void;
-  onPlans: (target: { source?: string; id?: string }) => void;
   onRead: (rows: BriefRow[], read: boolean) => void;
   onAnswer: (row: BriefRow) => void;
-  onAsk: (target: AsideTarget) => void;
-  onRefresh: () => Promise<void>;
   onUse: (repo: string, tasks: TeamTask[]) => void;
 }
 
-export function Briefing({ overview, rows, search, approvals, active, emptyWorkspace, onNavigate, onOpen, onRead, onAnswer, onAsk, onUse, onRefresh, onPlans }: Props) {
-  const plans = overview.plans;
-  const [visual, setVisual] = useState<{ initial?: BriefRow } | null>(null);
-  const [retest, setRetest] = useState<{ target?: Target } | null>(null);
-  const formats = Object.values(overview.retest?.repos ?? {});
-  const pending = formats.reduce((sum, f) => sum + f.pending, 0);
-  const [tab, setTab] = useState('未读');
-  const [demoOpen, setDemoOpen] = useState<boolean | null>(null);
-  const showDemo = demoOpen ?? (emptyWorkspace && !approvals);
-  const matches = filterBrief(rows, search);
-  const tabs = [
-    { label: '未读', items: matches.filter(row => !row.read) },
-    { label: '待处理', items: matches.filter(needsAction) },
-    { label: '交付', items: matches.filter(row => !needsAction(row)) },
-    { label: '已读', items: matches.filter(row => row.read) },
-  ];
-  const items = tabs.find(t => t.label === tab)!.items;
+export function Briefing({ rows, search, approvals, active, emptyWorkspace, onNavigate, onOpen, onRead, onAnswer, onUse, ...tools }: Props) {
+  const { overview, onPlans, onAsk, onTool } = tools;
+  const [tab, setTab] = useState<string | null>(null);
+  const { tabs, current, pendingRead } = briefQueue(rows, search, tab);
+  const items = current.items;
   const deliveries = unreadDeliveries(items);
-  const pendingRead = tabs[1].items.filter(row => row.read).length;
-
-  return (
-    <div className="mx-auto max-w-5xl space-y-4">
-      {approvals > 0 && (
-        <button type="button" onClick={() => onNavigate('inbox')}
-          className="flex w-full items-center gap-2 rounded-xl border border-amber-400/30 bg-amber-500/10 p-3 text-left text-sm text-amber-200">
+  const fresh = emptyWorkspace && !approvals && !search && !overview.plans?.revision;
+  const [demoOpen, setDemoOpen] = useState<boolean | null>(null);
+  const showDemo = demoOpen ?? fresh;
+  const date = new Intl.DateTimeFormat('zh-CN', { month: 'long', day: 'numeric', weekday: 'long' }).format(new Date());
+  return <div className="content briefing">
+    <PageHeading title="交接简报"><span className="brief-date"><CalendarDays size={16} />{date}</span></PageHeading>
+    {fresh ? <>
+      <section className="quiet">
+        <h2><CircleCheck />暂无待处理事项</h2>
+        <p>等你答复、受阻或待验收的任务会优先出现在这里。</p>
+        <button type="button" onClick={() => onNavigate('general')}>查看全部话题 <ChevronRight size={15} /></button>
+      </section>
+      <section className="launchers"><h2>快捷工具</h2><Tools {...tools} /></section>
+    </> : <div className="brief-layout">
+      <section className="min-w-0" aria-label="交接队列">
+        {approvals > 0 && <button type="button" onClick={() => onNavigate('inbox')}
+          className="mb-3 flex w-full items-center gap-2 rounded-xl border border-amber-400/30 bg-amber-500/10 p-3 text-left text-sm text-amber-200">
           <Inbox className="size-4" /> 有 {approvals} 项发布审批待处理，前往收件箱 <ArrowRight className="ml-auto size-4" />
-        </button>
-      )}
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="flex flex-wrap gap-1" aria-label="简报筛选">
-          {tabs.map(t => (
-            <button key={t.label} type="button" aria-pressed={tab === t.label} onClick={() => setTab(t.label)}
-              className={`inline-flex min-h-9 items-center gap-1.5 rounded-lg px-2.5 text-xs font-medium ${
-                tab === t.label ? 'bg-indigo-500/20 text-indigo-100' : 'text-slate-400 hover:bg-slate-800 hover:text-slate-200'
-              }`}>
-              {t.label} <span className="font-mono">{t.items.length}</span>
-            </button>
-          ))}
+        </button>}
+        <PlanReminder {...tools} />
+        <div className="queue-tabs" role="group" aria-label="简报筛选">
+          {tabs.map(t => <button key={t.label} type="button" aria-pressed={current === t} onClick={() => setTab(t.label)}>
+            {t.label} {t.label !== '全部' && <span>{t.items.length}</span>}
+          </button>)}
         </div>
-        <div className="flex flex-wrap gap-2 max-sm:grid max-sm:w-full max-sm:grid-cols-2 max-sm:gap-1.5 max-sm:[&>button]:justify-center max-sm:[&>button]:px-2">
-          <button type="button" onClick={() => setVisual({})} title="点图写意见，导出批注图或交回工单"
-            className="inline-flex min-h-9 items-center gap-1.5 rounded-lg border border-rose-400/30 bg-rose-400/10 px-3 text-xs font-medium text-rose-200 hover:bg-rose-400/20">
-            <Crosshair className="size-3.5" />看图提改
+        {current.label === '未读' && pendingRead > 0 && (
+          <button type="button" onClick={() => setTab('待处理')} className="mt-3 inline-flex min-h-9 items-center gap-1.5 text-sm text-amber-200 hover:underline">
+            {pendingRead} 项已读，仍需处理 <ArrowRight size={15} />
           </button>
-          {overview.retest && <button type="button" onClick={() => setRetest({})}
-            className="inline-flex min-h-9 items-center gap-1.5 rounded-lg border border-teal-400/30 bg-teal-400/10 px-3 text-xs font-medium text-teal-100 hover:bg-teal-400/20">
-            <ClipboardCheck className="size-3.5" />{formats.some(f => f.version) ? '复测草稿' : '试写复测稿'}
-            {pending > 0 && <span className="rounded-full bg-teal-300 px-2 py-0.5 font-medium text-slate-950">{pending} 待核对</span>}
-          </button>}
-          {!items.length && <button type="button" onClick={() => onAsk({ row: example, passage: passages(example)[0] })}
-            className="inline-flex min-h-9 items-center gap-1.5 rounded-lg border border-teal-400/30 px-3 text-xs text-teal-200 hover:bg-teal-500/10">
-            <MessageCircleQuestion className="size-3.5" /> 试试「只问一下」
-          </button>}
-          <button type="button" aria-expanded={showDemo} onClick={() => setDemoOpen(!showDemo)}
-            className="inline-flex min-h-9 items-center gap-1.5 rounded-lg border border-indigo-500/30 px-3 text-xs text-indigo-200 hover:bg-indigo-500/15">
-            <GitBranch className="size-3.5" /> {showDemo ? '收起演练' : '试试团队派发'}
-          </button>
-        </div>
-      </div>
-      {plans && <div className="flex items-center gap-2 rounded-xl border border-cyan-300/20 bg-cyan-400/5 px-3 py-2.5 sm:px-4">
-        <ListChecks className="mr-1 hidden size-5 text-cyan-300 sm:block" />
-        <div className="mr-auto min-w-0">
-          <h2 className="text-sm font-semibold text-cyan-50">{plans.revision ? '多件托付' : '一句话托付多件事'}</h2>
-          <p className="mt-0.5 text-pretty text-xs leading-5 text-slate-300">{plans.revision
-            ? (plans.remaining ? plans.remaining + ' 件待跟进' + (plans.next_on ? ' · ' + when(plans.next_on) : '') : '全部完成，可回看或重新跟进')
-            : '分开记进展，下周接着做'}</p>
-        </div>
-        {plans.revision > 0 && <button type="button" className={action + ' shrink-0 max-sm:hidden'} onClick={() => onPlans({ source: '' })}>新建</button>}
-        <button type="button" className="inline-flex min-h-10 shrink-0 items-center gap-1.5 rounded-lg bg-cyan-200 px-3 text-xs font-semibold text-slate-950 hover:bg-cyan-100"
-          onClick={() => onPlans(plans.revision ? {} : { source: '' })}>
-          {plans.revision ? '打开托付' : '拆开跟进'} <ArrowRight className="size-4" />
-        </button>
-      </div>}
-      {/* Keep an edited draft mounted when collapsed or when the first live ticket arrives. */}
-      <div hidden={!showDemo} onFocus={() => setDemoOpen(true)} onChange={() => setDemoOpen(true)}>
-        {(showDemo || demoOpen !== null) && <TeamRehearsal overview={overview} onUse={onUse} />}
-      </div>
-      {tab === '未读' && pendingRead > 0 && (
-        <button type="button" onClick={() => setTab('待处理')} className="inline-flex items-center gap-1.5 text-xs text-amber-200 hover:underline">
-          {pendingRead} 项已读，仍需处理 <ArrowRight className="size-3.5" />
-        </button>
-      )}
-      {deliveries.length > 1 && (
-        <div className="text-right">
+        )}
+        {deliveries.length > 1 && <div className="mt-3 text-right">
           <button type="button" className={action} onClick={() => onRead(deliveries, true)}>
-            <CheckCheck className="size-4" /> 将 {deliveries.length} 项已交付或合并的结果标为已读
+            <CheckCheck /> 将 {deliveries.length} 项已交付或合并的结果标为已读
           </button>
-        </div>
-      )}
-      {items.map(row => {
-        const planId = row.ticket?.plan_id;
-        const prior = row.ticket?.inputs?.slice().reverse().find(i => i.from_person && !i.handed_back_reason
-          && i.kind.type === 'router_note' && i.id.startsWith('follow-up:visual:'));
-        const target = overview.retest?.targets[row.key];
-        const { name, color, icon: Icon } = labels[row.kind];
-        return (
-          <article key={row.key} aria-label={row.title} className="rounded-xl border border-slate-800 bg-[#0e1421] p-4">
-            <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-slate-400">
-              <span className={`inline-flex items-center gap-1.5 font-medium ${color}`}><Icon className="size-4" /> {name}</span>
-              <span>{row.sourceLabel}</span>
-              <span className="break-all font-mono text-indigo-300">{row.repo}</span>
-              <span className="font-mono">{row.key}</span>
-              {row.read && <span>已读</span>}
-              <time dateTime={row.at} className="ml-auto">{new Date(row.at).toLocaleString('zh-CN', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' })}</time>
-            </div>
-            <h2 className="mt-2 break-words text-base font-semibold leading-6 text-white">{row.title}</h2>
-            {row.question && <p data-aside-source="question" className="mt-2 whitespace-pre-wrap break-words text-sm leading-6 text-amber-100">{row.question}</p>}
-            {row.summary && <Summary key={row.revision} text={row.summary} />}
-            {prior?.kind.text && <details key={prior.id} className="mt-2 text-sm" onToggle={e => {
-              if (e.currentTarget.open) e.currentTarget.scrollIntoView({ block: 'nearest' });
-            }}>
-              <summary className="w-fit cursor-pointer text-rose-200">对照上次批注</summary>
-              <p className="mt-2 whitespace-pre-wrap break-words rounded-lg bg-slate-800/60 p-3 leading-6 text-slate-200">{prior.kind.text}</p>
-            </details>}
-            <div className="mt-3 flex flex-wrap items-center gap-1">
-              {planId && <button type="button" className={action + ' text-cyan-200'}
-                onClick={() => onPlans({ id: planId })}><ListChecks className="size-4" />查看托付</button>}
-              <AskButton row={row} onAsk={onAsk} />
-              {row.can_annotate && <button type="button" className={action + ' text-rose-200 hover:bg-rose-400/10'}
-                onClick={() => setVisual({ initial: row })}><Crosshair className="size-4" />看图提改</button>}
-              {target && row.kind === 'merged' && <button type="button" className={action + ' text-teal-200 hover:bg-teal-400/10'}
-                onClick={() => setRetest({ target })}>
-                <ClipboardCheck className="size-4" />复测稿 · #{target.number}
-              </button>}
-              {row.can_answer && (
-                <button type="button" onClick={() => onAnswer(row)} className={primary}>
-                  <MessageSquare className="size-3.5" /> 直接回答
+        </div>}
+        {items.map(row => {
+          const planId = row.ticket?.plan_id;
+          const prior = row.ticket?.inputs?.slice().reverse().find(i => i.from_person && !i.handed_back_reason
+            && i.kind.type === 'router_note' && i.id.startsWith('follow-up:visual:'));
+          const target = overview.retest?.targets[row.key];
+          const { name, tone, icon: Icon } = labels[row.kind];
+          return (
+            <article key={row.key} aria-label={row.title} data-tone={tone} className="brief-row">
+              <div className="brief-meta">
+                <span className="brief-state"><Icon size={15} />{name}</span>
+                <span className="brief-origin">{row.sourceLabel}</span>
+                <code translate="no">{row.repo}</code><code translate="no">{row.key}</code>
+                {row.read && <span className="brief-origin">已读</span>}
+                <time dateTime={row.at}>{new Date(row.at).toLocaleString('zh-CN', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' })}</time>
+                <button type="button" onClick={() => onRead([row], !row.read)} className="action mark-read"
+                  title={row.read ? '标为未读' : '只标已读，仅在此浏览器保存'}>
+                  {row.read ? <Mail /> : <CheckCheck />}<span>{row.read ? '标为未读' : '只标已读'}</span>
                 </button>
-              )}
-              {row.prUrl && /^https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/pull\/\d+\/?$/.test(row.prUrl) && (
-                <a href={row.prUrl} target="_blank" rel="noreferrer" className={action}>
-                  <GitPullRequest className="size-3.5" /> 打开 PR
-                </a>
-              )}
-              {row.kind === 'review' && (
-                <button type="button" onClick={() => onOpen(row.key, 'changes')} className={action}>
-                  <FileDiff className="size-3.5" /> 查看变更
-                </button>
-              )}
-              <button type="button" onClick={() => onOpen(row.key, 'thread')} className={action}>查看话题 <ArrowRight className="size-3.5" /></button>
-              <button type="button" onClick={() => onRead([row], !row.read)} className={action + ' ml-auto'} title="仅更新此浏览器的已读状态">
-                {row.read ? <Mail className="size-4" /> : <CheckCheck className="size-4" />}
-                {row.read ? '标为未读' : '只标已读'}
-              </button>
-            </div>
-          </article>
-        );
-      })}
-      {!items.length && !(emptyWorkspace && showDemo && !search) && (
-        <div className="py-6 text-center text-sm text-slate-300">
-          <p>{search ? '当前筛选下没有匹配的更新' : tab === '未读' ? '没有未读的交接事项' : `暂无${tab}记录`}</p>
-          <button type="button" className={action + ' mt-2'} onClick={() => onNavigate(active ? 'active' : 'general')}>
-            {active ? `查看 ${active} 项执行中的任务` : '查看综合大厅'} <ArrowRight className="size-3.5" />
+              </div>
+              <h2>{row.title}</h2>
+              {row.question && <p data-aside-source="question" className="brief-question">{row.question}</p>}
+              {row.summary && <Summary key={row.revision} text={row.summary} />}
+              {prior?.kind.text && <details key={prior.id} className="mt-2 text-sm" onToggle={e => {
+                if (e.currentTarget.open) e.currentTarget.scrollIntoView({ block: 'nearest' });
+              }}>
+                <summary className="w-fit cursor-pointer text-rose-200">对照上次批注</summary>
+                <p className="mt-2 whitespace-pre-wrap break-words rounded-lg bg-slate-800/60 p-3 leading-6 text-slate-200">{prior.kind.text}</p>
+              </details>}
+              <div className="brief-actions">
+                {row.can_answer && <button type="button" onClick={() => onAnswer(row)} className={primary}>
+                  <MessageSquare />直接回答
+                </button>}
+                {row.kind === 'review' && <button type="button" onClick={() => onOpen(row.key, 'changes')} className={primary}>
+                  <FileDiff />查看变更
+                </button>}
+                {target && row.kind === 'merged' && <button type="button" className={action}
+                  onClick={() => onTool({ kind: 'retest', target })}><ClipboardCheck /><span className="pr-number">复测稿 · #{target.number}</span></button>}
+                {row.can_follow_up && !row.can_answer && row.kind !== 'review' && <button type="button" className={row.kind === 'blocked' ? primary : action}
+                  onClick={() => onAnswer(row)}><MessageSquare />补充续办</button>}
+                <AskButton row={row} onAsk={onAsk} />
+                {row.can_annotate && <button type="button" className={action}
+                  onClick={() => onTool({ kind: 'visual', initial: row })}><ImagePlus />看图提改</button>}
+                <button type="button" onClick={() => onOpen(row.key, 'thread')} className={action}>查看话题<ChevronRight /></button>
+                {row.prUrl && /^https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/pull\/\d+\/?$/.test(row.prUrl) && (
+                  <a href={row.prUrl} target="_blank" rel="noreferrer" className={action}><GitPullRequest />打开 PR</a>
+                )}
+                {planId && <button type="button" className={action} onClick={() => onPlans({ id: planId })}><ListChecks />查看托付</button>}
+                {row.can_follow_up && row.kind === 'review' && <button type="button" className={action}
+                  onClick={() => onAnswer(row)}><MessageSquare />补充续办</button>}
+              </div>
+            </article>
+          );
+        })}
+        {!items.length && <div className="quiet">
+          <h2><CircleCheck />{search ? '没有匹配的更新' : current.label === '全部' ? '暂无交接事项' : '暂无' + current.label + '事项'}</h2>
+          <p>{search ? '换个关键词或切换筛选条件。' : '有新问题或交付时，简报会在这里更新。'}</p>
+          <button type="button" onClick={() => onNavigate(active ? 'active' : 'general')}>
+            {active ? '查看 ' + active + ' 项执行中的任务' : '查看全部话题'} <ChevronRight size={15} />
           </button>
-        </div>
-      )}
-      {visual && <Suspense fallback={<p role="status">正在打开看图提改…</p>}>
-        <VisualReview initial={visual.initial} rows={rows} onClose={() => setVisual(null)}
-          onRefresh={onRefresh} onThread={key => onOpen(key, 'thread')} />
-      </Suspense>}
-      {retest && overview.retest && (
-        <Suspense fallback={<p role="status">正在打开复测草稿…</p>}>
-          <RetestDialog index={overview.retest} target={retest.target} onRefresh={onRefresh} onClose={() => setRetest(null)} />
-        </Suspense>
-      )}
-      {emptyWorkspace && showDemo && <p className="text-center text-xs leading-relaxed text-slate-400">也可以直接在下方发送第一项任务。需要回答的问题、阻塞和交付会出现在这里。</p>}
+        </div>}
+      </section>
+      <section className="tool-rail"><h2>快捷工具</h2><Tools {...tools} compact />
+        <p>选中问题或汇报中的一句话，就能单独旁问。已读状态仅保存在此浏览器。</p>
+      </section>
+    </div>}
+    {/* Preserve an edited rehearsal through polling and collapse. */}
+    <div hidden={!showDemo} onFocus={() => setDemoOpen(true)} onChange={() => setDemoOpen(true)}>
+      {(showDemo || demoOpen !== null) && <TeamRehearsal overview={overview} onUse={onUse} onClose={() => setDemoOpen(false)} inline />}
     </div>
-  );
+    {fresh && !showDemo && <button type="button" className="action mt-5" onClick={() => setDemoOpen(true)}>展开团队派发演练 <ChevronRight /></button>}
+  </div>;
 }
 
 function Summary({ text }: { text: string }) {
@@ -248,7 +185,7 @@ export function AnswerDialog({ row, current, initialText, onClose, onSuccess, on
   useEffect(() => {
     const el = dialog.current!;
     el.showModal();
-    input.current?.focus();
+    if (matchMedia('(pointer: fine)').matches) input.current?.focus();
     return () => el.close();
   }, []);
 
@@ -278,7 +215,7 @@ export function AnswerDialog({ row, current, initialText, onClose, onSuccess, on
   const close = () => simulated ? onSuccess() : onClose(text);
   return (
     <dialog ref={dialog} aria-labelledby="answer-title" onCancel={e => { e.preventDefault(); if (!sending) close(); }}
-      className="fixed inset-0 m-auto max-h-[90dvh] w-[min(92vw,500px)] rounded-2xl border border-slate-700 bg-[#101626] p-5 text-slate-100 shadow-xl backdrop:bg-black/70">
+      className="fixed inset-0 m-auto max-h-[90dvh] w-[min(92vw,500px)] rounded-2xl border border-slate-700 bg-overlay p-5 text-slate-100 backdrop:bg-black/65">
       <div className="flex items-center justify-between gap-3">
         <h2 id="answer-title" className="font-semibold">{follow ? '补充给' : '答复'} {row.key} · {row.sourceLabel}</h2>
         <button type="button" aria-label="关闭答复" className={action} disabled={sending} onClick={close}><X className="size-4" /></button>
@@ -303,7 +240,7 @@ export function AnswerDialog({ row, current, initialText, onClose, onSuccess, on
         )}
         <textarea ref={input} rows={3} aria-label="给当前工单的答复" aria-describedby="answer-question" readOnly={stale || sending} value={text} onChange={e => setText(e.target.value)}
           placeholder={options.length ? '选一项后补充，或直接写下你的决定' : '写下你的决定'}
-          className="w-full rounded-xl border border-slate-700 bg-[#090c14] p-3 text-sm focus:border-indigo-400 focus:outline-none" />
+          className="w-full rounded-xl border border-slate-700 bg-field p-3 text-sm focus:border-indigo-400 focus:outline-none" />
         {fromAside && <p className="mt-1 text-xs leading-5 text-teal-200">只带回输入框里的文字，旁问对话不会提交。</p>}
         {follow && row.ticket?.ended && <p className="mt-1 text-xs leading-5 text-amber-200">确认后将重新打开已结束的工单，执行者可能修改文件。</p>}
         <p className="mt-1 text-xs leading-5 text-slate-400">{demo ? '模拟确认不会触发真实任务。' :

@@ -40,31 +40,32 @@ export const StepTimelineItem = React.memo(function StepTimelineItem({ step, def
         {meta.icon}
       </div>
 
-      <div className="rounded-xl border border-slate-800/80 bg-[#0d111a]/90 hover:border-slate-700/80 transition-colors p-3.5 shadow-sm">
+      <div className="@container trace-step rounded-xl border border-slate-800/80 bg-panel/90 hover:border-slate-700/80 transition-colors p-3.5 shadow-sm">
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <div className="flex items-center gap-2 min-w-0">
-            <span className="text-[11px] font-mono px-1.5 py-0.5 rounded bg-slate-800/90 text-slate-400">
+          <div className="flex min-w-0 flex-wrap @sm:flex-nowrap items-center gap-2">
+            <span className="shrink-0 whitespace-nowrap text-xs font-mono px-1.5 py-0.5 rounded bg-slate-800/90 text-slate-400">
               {step.seq == null ? 'LIVE' : `#${step.seq}`}
             </span>
             <span
-              className={`text-[11px] font-medium px-2 py-0.5 rounded-full border ${meta.badgeClass}`}
+              className={`max-w-full truncate shrink-0 text-xs font-medium px-2 py-0.5 rounded-full border ${meta.badgeClass}`}
             >
               {meta.label}
             </span>
-            <span className={`text-xs font-medium text-slate-200 ${step.kind === 'file_change' || check ? 'break-all' : 'truncate'}`}>
+            <span className={`min-w-0 basis-full @sm:basis-auto text-[13px] font-medium text-slate-200 ${step.kind === 'file_change' || check ? 'break-all' : '@sm:truncate'}`} title={step.title}>
               {step.title}
             </span>
           </div>
 
-          <div className="flex items-center gap-2 text-[11px] text-slate-500 font-mono shrink-0">
-            <span>{step.assignment_id}</span>
+          <div className="flex items-center gap-1.5 flex-wrap text-xs text-muted font-mono min-w-0 @max-sm:w-full">
+            <span className="max-w-full">{step.assignment_id}</span>
             <span>·</span>
             <span>{formatTime(step.at)}</span>
             {isLong && (
               <button
                 type="button"
+                aria-expanded={expanded}
                 onClick={() => setExpanded(!expanded)}
-                className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-slate-800/70 hover:bg-slate-700/70 text-slate-300 transition"
+                className="ml-auto inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-slate-800/70 hover:bg-slate-700/70 text-slate-300 transition"
               >
                 {expanded ? (
                   <>
@@ -72,7 +73,7 @@ export const StepTimelineItem = React.memo(function StepTimelineItem({ step, def
                   </>
                 ) : (
                   <>
-                    <ChevronRight className="w-3 h-3" /> 展开 ({detail.length} chars)
+                    <ChevronRight className="w-3 h-3" /> 展开<span className="hidden @sm:inline">（{detail.length} 字符）</span>
                   </>
                 )}
               </button>
@@ -101,8 +102,9 @@ export const StepTimelineItem = React.memo(function StepTimelineItem({ step, def
                 {expanded ? detail : detail.slice(0, 260) + (isLong ? ' …' : '')}
               </div>
             ) : (
-              <pre className="text-[11.5px] leading-relaxed font-mono text-slate-300 bg-[#070a10] border border-slate-800/90 rounded-lg p-3 overflow-x-auto whitespace-pre-wrap break-words max-h-96 overflow-y-auto">
-                {expanded ? detail : detail.slice(0, 260) + (isLong ? '\n... (点击右上角展开完整输出)' : '')}
+              <pre tabIndex={expanded && isLong ? 0 : undefined}
+                className="text-xs leading-relaxed font-mono text-slate-300 bg-field border border-slate-800/90 rounded-lg p-3 whitespace-pre-wrap break-words max-h-96 overflow-auto">
+                {expanded ? detail : detail.slice(0, 260) + (isLong ? '\n…（展开查看完整输出）' : '')}
               </pre>
             )}
           </div>
@@ -123,7 +125,7 @@ function getStepMeta(kind: string) {
   switch (kind) {
     case 'launch':
       return {
-        label: 'LAUNCH',
+        label: '启动',
         icon: <Play className="w-3 h-3 text-indigo-400" />,
         ringClass: 'border-indigo-500/40',
         bgClass: 'bg-indigo-500/10',
@@ -131,7 +133,7 @@ function getStepMeta(kind: string) {
       };
     case 'thinking':
       return {
-        label: 'THINKING 💭',
+        label: '思考',
         icon: <Brain className="w-3 h-3 text-amber-400" />,
         ringClass: 'border-amber-500/40',
         bgClass: 'bg-amber-500/10',
@@ -140,7 +142,7 @@ function getStepMeta(kind: string) {
     case 'tool_execution':
     case 'tool_call':
       return {
-        label: 'EXEC / TOOL',
+        label: '工具调用',
         icon: <Terminal className="w-3 h-3 text-cyan-400" />,
         ringClass: 'border-cyan-500/40',
         bgClass: 'bg-cyan-500/10',
@@ -149,7 +151,7 @@ function getStepMeta(kind: string) {
     case 'preflight':
     case 'verification':
       return {
-        label: kind === 'preflight' ? '启动检查' : 'VERIFY',
+        label: kind === 'preflight' ? '启动检查' : '验证',
         icon: <ListChecks className="w-3 h-3 text-sky-400" />,
         ringClass: 'border-sky-500/40',
         bgClass: 'bg-sky-500/10',
@@ -158,7 +160,7 @@ function getStepMeta(kind: string) {
     case 'file_change':
     case 'tool_result':
       return {
-        label: kind === 'file_change' ? 'FILE' : 'STDOUT / EXIT',
+        label: kind === 'file_change' ? '文件变更' : '输出',
         icon: <FileCode2 className="w-3 h-3 text-emerald-400" />,
         ringClass: 'border-emerald-500/40',
         bgClass: 'bg-emerald-500/10',
@@ -166,7 +168,7 @@ function getStepMeta(kind: string) {
       };
     case 'usage':
       return {
-        label: 'TOKENS',
+        label: 'Token 用量',
         icon: <Cpu className="w-3 h-3 text-purple-400" />,
         ringClass: 'border-purple-500/40',
         bgClass: 'bg-purple-500/10',
@@ -175,7 +177,7 @@ function getStepMeta(kind: string) {
     case 'terminal':
     case 'finish':
       return {
-        label: kind === 'terminal' ? 'END' : 'READY',
+        label: kind === 'terminal' ? '结束' : '就绪',
         icon: <CheckCircle2 className="w-3 h-3 text-emerald-400" />,
         ringClass: 'border-emerald-500/50',
         bgClass: 'bg-emerald-500/15',
@@ -184,7 +186,7 @@ function getStepMeta(kind: string) {
     case 'preflight_failed':
     case 'error':
       return {
-        label: kind === 'preflight_failed' ? '启动检查失败' : 'ERROR',
+        label: kind === 'preflight_failed' ? '启动检查失败' : '错误',
         icon: <AlertTriangle className="w-3 h-3 text-rose-400" />,
         ringClass: 'border-rose-500/50',
         bgClass: 'bg-rose-500/15',
