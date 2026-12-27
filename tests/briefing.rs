@@ -717,3 +717,34 @@ async fn a_report_with_an_outstanding_question_cannot_take_visual_feedback() {
     .await;
     assert!(app.store.load_engine_state().unwrap().is_none());
 }
+
+#[test]
+fn first_delivery_creates_neutral_memory_and_preserves_custom_notes() {
+    let (mut engine, id) = setup();
+    engine
+        .record_worker_report(&id, ReportStatus::Ready, "delivered", None, None, None, NOW)
+        .unwrap();
+    let dir = std::env::temp_dir().join(format!("nexus-memory-{}", std::process::id()));
+    std::fs::create_dir(&dir).unwrap();
+    let config = NexusConfig::default_with_state_dir(dir.clone());
+    let path = dir.join("MEMORY.md");
+    for notes in ["", "# My own notes\n\nKeep this line.\n"] {
+        std::fs::write(&path, notes).unwrap();
+        for _ in 0..2 {
+            nexus::runtime::consolidate_memory_file(&config, &engine.state);
+        }
+        let memory = std::fs::read_to_string(&path).unwrap();
+        let header = memory.split_once("## 近期").unwrap().0;
+        assert_eq!(
+            header.trim(),
+            if notes.is_empty() {
+                "# Nexus Persistent Memory (MEMORY.md)"
+            } else {
+                notes.trim()
+            }
+        );
+        assert_eq!(memory.matches("delivered").count(), 1);
+        assert!(memory.contains("demo/export"));
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}

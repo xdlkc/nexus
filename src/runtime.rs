@@ -1161,24 +1161,18 @@ pub fn infer_ticket_repo(ticket: &crate::core::model::Ticket, cfg: &NexusConfig)
         .or_else(|| cfg.github.repos.first().cloned())
 }
 
-/// Automatically consolidates completed Ticket milestones, PR links, and active identity settings
+/// Automatically consolidates completed Ticket milestones and PR links
 /// into `<state_dir>/MEMORY.md` so persistent memory stays up to date after every task.
 pub fn consolidate_memory_file(cfg: &NexusConfig, state: &crate::core::engine::EngineState) {
     let mem_path = cfg.state_dir.join("MEMORY.md");
-    let existing = std::fs::read_to_string(&mem_path).unwrap_or_default();
+    let existing = match std::fs::read_to_string(&mem_path) {
+        Ok(content) => content,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => String::new(),
+        Err(_) => return, // Never replace unreadable custom notes.
+    };
     let mut updated = existing.clone();
-
     if updated.trim().is_empty() {
-        updated = format!(
-            "# Nexus Persistent Memory (MEMORY.md)\n\n\
-             - **User**: 张俊博 (`ou_d59820429ccf6256556f7b9ac0c26f0f`)\n\
-             - **Host GitHub Account**: `xdlkc`\n\
-             - **Nexus Isolated GitHub Account**: `{}` (`{}`)\n\
-             - **Default Repository**: `{}`\n",
-            cfg.github.bot_login,
-            cfg.agent_identity.git_user_email,
-            cfg.default_repo.as_deref().unwrap_or("xdlkc/nexus")
-        );
+        updated = "# Nexus Persistent Memory (MEMORY.md)\n".to_owned();
     }
 
     let section_header = "## 近期自动沉淀结论与工单交付记录 (Auto-Consolidated Milestones)";
@@ -1212,7 +1206,7 @@ pub fn consolidate_memory_file(cfg: &NexusConfig, state: &crate::core::engine::E
             .repo
             .as_deref()
             .or(cfg.default_repo.as_deref())
-            .unwrap_or("xdlkc/nexus");
+            .unwrap_or("未指定仓库");
         let summary_one_line = rep
             .summary
             .lines()
