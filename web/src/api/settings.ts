@@ -74,6 +74,7 @@ export async function saveEdits(edits: Edits, confirm: (message: string) => bool
 }
 
 export const repoHint = '支持 owner/repo、GitHub 仓库网址或本地仓库别名';
+export const defaultRepoHint = '支持 owner/repo、GitHub 仓库网址或已配置的本地仓库别名';
 
 // Parse only repository roots. Preserve spelling and the case of checkout keys.
 export function normalizeRepository(input: string): string | null {
@@ -110,9 +111,19 @@ export function validCommitEmail(input: string): boolean {
 
 export type FieldIssue = { name: 'gitUserEmail' | 'defaultRepo' | 'githubRepos'; message: string };
 
-export function validateSettings(email: string, repo: string, repos: string[]): FieldIssue | null {
+export function validateSettings(
+  email: string,
+  repo: string | undefined,
+  repos: string[],
+  repositories: NexusConfig['repositories'],
+): FieldIssue | null {
   if (!validCommitEmail(email)) return { name: 'gitUserEmail', message: '请输入有效的 Git 提交邮箱，例如 name@example.com' };
-  if (repo.trim() && !normalizeRepository(repo)) return { name: 'defaultRepo', message: `仓库格式无效。${repoHint}` };
+  if (repo?.trim()) {
+    const name = normalizeRepository(repo);
+    if (!name || (!name.includes('/') && !Object.hasOwn(repositories, name))) {
+      return { name: 'defaultRepo', message: `无法识别此仓库。${defaultRepoHint}` };
+    }
+  }
   const index = repos.findIndex(item => !normalizeRepository(item));
   return index < 0 ? null : { name: 'githubRepos', message: `第 ${index + 1} 项格式无效。${repoHint}` };
 }

@@ -47,7 +47,7 @@ import type {
   ThinkEffort,
   Ticket,
 } from './types/nexus';
-import { configEdits, configFields, repoHint, saveEdits, validateSettings, type FieldIssue } from './api/settings';
+import { configEdits, configFields, defaultRepoHint, repoHint, saveEdits, validateSettings, type FieldIssue } from './api/settings';
 import { BudgetGovernor } from './components/BudgetGovernor';
 import { StepTimelineItem } from './components/StepBadge';
 import { Toolchain } from './components/Toolchain';
@@ -375,29 +375,36 @@ export default function App() {
   }, [fieldIssue, settingsSection, pending]);
 
   const handleSaveConfig = async () => {
-    if (!overview) return;
+    const base = configBase.current;
+    if (!overview || !base) return;
     const splitCsv = (s: string) =>
       s
         .split(',')
         .map((x) => x.trim())
         .filter(Boolean);
-    const issue = validateSettings(gitUserEmail, defaultRepo, splitCsv(githubRepos));
+    const defaultRepoDraft = defaultRepo.trim();
+    const githubRepoDraft = splitCsv(githubRepos);
+    const issue = validateSettings(
+      gitUserEmail,
+      defaultRepoDraft === (base.default_repo ?? '') ? undefined : defaultRepoDraft,
+      githubRepoDraft,
+      overview.config.repositories,
+    );
     setFieldIssue(issue);
     if (issue) {
       location.hash = '#admin/settings/' + (issue.name === 'gitUserEmail' ? 'identity' : 'repos');
       return;
     }
     const jevEnabled = jevMode !== 'heuristic';
-    if (!configBase.current) return;
-    const edits = configEdits(configFields(configBase.current), {
+    const edits = configEdits(configFields(base), {
       feishu_profile: feishuProfile.trim(),
       github_bot_login: githubBotLogin.trim(),
       wake_keywords: splitCsv(wakeKeywords),
       chat_ids: splitCsv(chatIds),
       dingtalk_chat_ids: splitCsv(dingtalkChatIds),
       dingtalk_robot_code: dingtalkRobotCode.trim(),
-      github_repos: splitCsv(githubRepos),
-      default_repo: defaultRepo.trim(),
+      github_repos: githubRepoDraft,
+      default_repo: defaultRepoDraft,
       agent_identity: {
         git_user_name: gitUserName.trim() || 'Nexus Agent (奈克斯)',
         git_user_email: gitUserEmail.trim(),
@@ -1298,7 +1305,7 @@ export default function App() {
                         className="form-input"
                       />
                     </FormField>
-                    <FormField label="默认仓库" error={fieldIssue?.name === 'defaultRepo' ? fieldIssue.message : undefined} hint={repoHint}>
+                    <FormField label="默认仓库" error={fieldIssue?.name === 'defaultRepo' ? fieldIssue.message : undefined} hint={defaultRepoHint}>
                       <input
                         type="text" name="defaultRepo" autoComplete="off" spellCheck={false}
                         value={defaultRepo}

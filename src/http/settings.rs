@@ -162,12 +162,22 @@ fn commit_email(input: &str) -> bool {
         })
 }
 
-pub(super) fn validate(payload: &mut UpdateConfigPayload) -> Result<(), ErrorResponse> {
+pub(super) fn validate(
+    cfg: &NexusConfig,
+    payload: &mut UpdateConfigPayload,
+) -> Result<(), ErrorResponse> {
     let hint = "请输入 owner/repo、GitHub 仓库网址或本地仓库别名";
     if let Some(repo) = &mut payload.default_repo
         && !repo.trim().is_empty()
     {
-        *repo = repository(repo).ok_or_else(|| field_error("default_repo", hint))?;
+        *repo = repository(repo)
+            .filter(|name| name.contains('/') || cfg.repositories.contains_key(name))
+            .ok_or_else(|| {
+                field_error(
+                    "default_repo",
+                    "请输入 owner/repo、GitHub 仓库网址或已配置的本地仓库别名",
+                )
+            })?;
     }
     if let Some(repos) = &mut payload.github_repos {
         for (i, repo) in repos.iter_mut().enumerate() {
