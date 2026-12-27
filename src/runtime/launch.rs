@@ -6,11 +6,14 @@ use super::{
     run_cli_harness_worker, run_pi_native_worker,
 };
 use crate::core::engine::Engine;
-use crate::core::model::{AssignmentStatus, EffectKind, ReportStatus};
+use crate::core::model::{AssignmentStatus, Effect, EffectKind, ReportStatus};
 use crate::infra::budgets::{BUDGET_HOLD, Launch, LaunchKind, Reservation};
+use crate::infra::effects::{MAX_EFFECT_ATTEMPTS, compute_backoff_ms};
 use crate::infra::store::SqliteStore;
-use crate::router::llm::LlmClient;
+use crate::router::llm::{LlmClient, MissingLlmApiKey};
+use crate::workers::driver::CliSpawnError;
 use std::collections::BTreeSet;
+use std::io::ErrorKind;
 
 // Called under the engine lock after rechecking ownership. A hold ends this
 // attempt without consuming unread inputs or scheduling issue verification.
@@ -76,6 +79,185 @@ pub(super) fn clear_queued_launches(engine: &mut Engine, ticket_id: &str) {
     });
 }
 
+const RETRY_INSTRUCTIONS: &str = "修复后，在话题中点「切换模型」重新派发，可沿用当前模型。";
+
+fn report_worker_failure(
+    engine: &mut Engine,
+    ticket_id: &str,
+    status: ReportStatus,
+    reason: &str,
+    now: &str,
+) -> anyhow::Result<()> {
+    engine
+        .record_worker_report_for_inputs(
+            ticket_id,
+            status,
+            format!("{reason}{RETRY_INSTRUCTIONS}"),
+            None,
+            None,
+            None,
+            Some(&BTreeSet::new()),
+            now,
+        )
+        .map_err(anyhow::Error::msg)?;
+    clear_queued_launches(engine, ticket_id);
+    Ok(())
+}
+
+/// Older versions could drop the final effect while leaving its assignment active.
+/// Run this at startup, when there are no in-process worker attempts.
+pub(super) fn recover_unscheduled_worker_assignments(
+    engine: &mut Engine,
+    now: &str,
+) -> anyhow::Result<bool> {
+    let scheduled: BTreeSet<_> = engine
+        .state
+        .effects
+        .iter()
+        .filter_map(|effect| match &effect.kind {
+            EffectKind::LaunchAssignment {
+                ticket_id,
+                assignment_id,
+            }
+            | EffectKind::DeliverInputs {
+                ticket_id,
+                assignment_id,
+                ..
+            } => Some((ticket_id.as_str(), assignment_id.as_str())),
+            _ => None,
+        })
+        .collect();
+    let unscheduled: Vec<_> = engine
+        .state
+        .tickets
+        .values()
+        .filter(|ticket| ticket.is_open() && ticket.github_issue().is_none())
+        .filter_map(|ticket| {
+            let assignment = ticket.latest_assignment()?;
+            (assignment.status != AssignmentStatus::Ended
+                && !scheduled.contains(&(ticket.id.as_str(), assignment.id.as_str())))
+            .then(|| ticket.id.clone())
+        })
+        .collect();
+    for ticket_id in &unscheduled {
+        report_worker_failure(
+            engine,
+            ticket_id,
+            ReportStatus::Blocked,
+            "服务重启时已没有待执行的派工。请查看「执行步骤」，确认此前的执行器已停止。",
+            now,
+        )?;
+    }
+    Ok(!unscheduled.is_empty())
+}
+
+fn configuration_problem(error: &anyhow::Error) -> Option<String> {
+    if let Some(key) = error.downcast_ref::<MissingLlmApiKey>() {
+        return Some(format!("缺少 `{}`，请配置模型凭据并重启 Nexus。", key.0));
+    }
+    let cli = error.downcast_ref::<CliSpawnError>()?;
+    matches!(
+        cli.source.kind(),
+        ErrorKind::NotFound | ErrorKind::PermissionDenied
+    )
+    .then(|| {
+        format!(
+            "无法启动 `{}` CLI，请确认已安装且可从 Nexus 的 PATH 运行。",
+            cli.program
+        )
+    })
+}
+
+#[derive(Debug, thiserror::Error)]
+#[error("pi-native: {primary}; fallback: {fallback}")]
+struct FallbackError {
+    primary: anyhow::Error,
+    fallback: anyhow::Error,
+}
+
+// Only stop immediately when every attempted harness needs a configuration fix.
+fn blocking_problem(error: &anyhow::Error) -> Option<String> {
+    if let Some(failure) = error.downcast_ref::<FallbackError>() {
+        let primary = configuration_problem(&failure.primary)?;
+        let fallback = configuration_problem(&failure.fallback)?;
+        return Some(format!("{primary}备用执行器也无法启动。{fallback}"));
+    }
+    configuration_problem(error)
+}
+
+pub(super) fn record_worker_attempt_failure(
+    engine: &mut Engine,
+    mut effect: Effect,
+    error: anyhow::Error,
+    finished_at: chrono::DateTime<chrono::Utc>,
+    tick_ms: i64,
+) -> anyhow::Result<()> {
+    let (ticket_id, assignment_id) = match &effect.kind {
+        EffectKind::LaunchAssignment {
+            ticket_id,
+            assignment_id,
+        }
+        | EffectKind::DeliverInputs {
+            ticket_id,
+            assignment_id,
+            ..
+        } => (ticket_id, assignment_id),
+        _ => unreachable!("worker attempt requires a dispatch effect"),
+    };
+    let now = finished_at.to_rfc3339();
+    if let Some(problem) = blocking_problem(&error) {
+        return report_worker_failure(engine, ticket_id, ReportStatus::Blocked, &problem, &now);
+    }
+
+    effect.attempts += 1;
+    if effect.attempts >= MAX_EFFECT_ATTEMPTS {
+        let reason = if let Some(failure) = error.downcast_ref::<FallbackError>() {
+            let primary = configuration_problem(&failure.primary)
+                .unwrap_or_else(|| "pi-native 模型请求失败。".to_owned());
+            let fallback = configuration_problem(&failure.fallback)
+                .unwrap_or_else(|| "备用执行器在完成前出错。".to_owned());
+            format!("{primary}{fallback}")
+        } else if let Some(cli) = error.downcast_ref::<CliSpawnError>() {
+            format!("启动 `{}` CLI 时出错。", cli.program)
+        } else {
+            "执行器通信中断。".to_owned()
+        };
+        return report_worker_failure(
+            engine,
+            ticket_id,
+            ReportStatus::Failed,
+            &format!(
+                "派工尝试 {} 次后仍未完成。{reason}请在「执行步骤」查看错误。",
+                effect.attempts
+            ),
+            &now,
+        );
+    }
+
+    // Inputs remain on the ticket. A single retry handles both initial work and
+    // follow-ups that arrived during the failed attempt.
+    clear_queued_launches(engine, ticket_id);
+    let assignment = engine
+        .state
+        .tickets
+        .get_mut(ticket_id)
+        .unwrap()
+        .latest_assignment_mut()
+        .unwrap();
+    assignment.status = AssignmentStatus::Pending;
+    effect.key = format!("launch:{ticket_id}");
+    effect.kind = EffectKind::LaunchAssignment {
+        ticket_id: ticket_id.to_owned(),
+        assignment_id: assignment_id.to_owned(),
+    };
+    effect.last_error = Some(error.to_string());
+    effect.retry_after_ms = Some(
+        finished_at.timestamp_millis().max(tick_ms) + compute_backoff_ms(effect.attempts) as i64,
+    );
+    engine.state.effects.push(effect);
+    Ok(())
+}
+
 pub(super) enum WorkerRun {
     Finished(anyhow::Result<WorkerExecutionResult>),
     FallbackHeld,
@@ -89,7 +271,7 @@ impl<J, L: LlmClient> NexusRuntime<J, L> {
         mut ctx: WorkerLaunchContext,
         launch: Launch<'_>,
     ) -> anyhow::Result<WorkerRun> {
-        if ctx.target.harness == HarnessKind::PiNative {
+        let primary_failure = if ctx.target.harness == HarnessKind::PiNative {
             let failure = match run_pi_native_worker(
                 &self.llm,
                 &ctx,
@@ -119,20 +301,32 @@ impl<J, L: LlmClient> NexusRuntime<J, L> {
                 ctx.target.model = "gpt-6-astra".to_owned();
             }
             // Pi may have been stopped or superseded while awaiting the model.
-            let mut engine = self.engine.lock().unwrap();
-            if reporting_assignment(&engine, launch.ticket_id, launch.assignment_id).is_none() {
-                return Ok(WorkerRun::Finished(Err(failure)));
-            }
-            let fallback = Launch {
-                target: &ctx.target,
-                kind: LaunchKind::Fallback,
-                ..launch
-            };
-            if reserve_worker_launch(&self.store, &mut engine, &fallback, switch_target)?.is_none()
             {
-                return Ok(WorkerRun::FallbackHeld);
+                let mut engine = self.engine.lock().unwrap();
+                if reporting_assignment(&engine, launch.ticket_id, launch.assignment_id).is_none() {
+                    return Ok(WorkerRun::Finished(Err(failure)));
+                }
+                let fallback = Launch {
+                    target: &ctx.target,
+                    kind: LaunchKind::Fallback,
+                    ..launch
+                };
+                if reserve_worker_launch(&self.store, &mut engine, &fallback, switch_target)?
+                    .is_none()
+                {
+                    return Ok(WorkerRun::FallbackHeld);
+                }
             }
-        }
-        Ok(WorkerRun::Finished(run_cli_harness_worker(&ctx).await))
+            Some(failure)
+        } else {
+            None
+        };
+        let result = run_cli_harness_worker(&ctx)
+            .await
+            .map_err(|fallback| match primary_failure {
+                Some(primary) if !ctx.github_issue => FallbackError { primary, fallback }.into(),
+                _ => fallback,
+            });
+        Ok(WorkerRun::Finished(result))
     }
 }

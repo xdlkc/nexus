@@ -1296,6 +1296,13 @@ impl CliStreamTracker {
     }
 }
 
+#[derive(Debug, thiserror::Error)]
+#[error("Could not start {program} CLI: {source}")]
+pub(crate) struct CliSpawnError {
+    pub program: String,
+    pub source: std::io::Error,
+}
+
 /// Executes an external CLI Worker Harness (`pi-rpc`, `claude-code`, `codex`, `opencode`, `agy`) inside `ctx.worktree_dir`.
 pub async fn run_cli_harness_worker(
     ctx: &WorkerLaunchContext,
@@ -1333,7 +1340,23 @@ pub async fn run_cli_harness_worker(
     }
     cmd.env("PATH", &search_path);
 
-    let mut child = cmd.spawn()?;
+    let mut trace_seq = 0usize;
+    let mut child = cmd.spawn().map_err(|source| {
+        let error = CliSpawnError {
+            program: spec.program.clone(),
+            source,
+        };
+        append_worker_trace_step(
+            &ctx.state_dir,
+            &mut trace_seq,
+            &ctx.assignment_id,
+            &ctx.ticket_id,
+            "error",
+            "执行器启动失败",
+            error.to_string(),
+        );
+        error
+    })?;
     if let Some(mut stdin) = child.stdin.take() {
         for line in &spec.stdin_lines {
             stdin.write_all(line.as_bytes()).await?;
@@ -1358,8 +1381,6 @@ pub async fn run_cli_harness_worker(
     let mut stdout_buf = String::new();
     let mut reader = BufReader::new(stdout_pipe).lines();
     let mut tracker = CliStreamTracker::default();
-    let mut trace_seq = 0usize;
-
     append_worker_trace_step(
         &ctx.state_dir,
         &mut trace_seq,

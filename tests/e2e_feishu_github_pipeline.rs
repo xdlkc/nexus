@@ -12,10 +12,11 @@ use nexus::core::model::{
     AcceptMode, AdmissionStrength, AssignmentStatus, EffectKind, HarnessKind, ReportStatus,
     TaskKind, ThinkEffort, Ticket, TicketStage, Trigger,
 };
+use nexus::infra::effects::MAX_EFFECT_ATTEMPTS;
 use nexus::infra::store::SqliteStore;
 use nexus::router::jev_http::HeuristicJevClassifier;
 use nexus::router::llm::{
-    LlmClient, LlmCompletionRequest, LlmCompletionResponse, LlmToolCall,
+    LlmClient, LlmCompletionRequest, LlmCompletionResponse, LlmToolCall, MissingLlmApiKey,
 };
 use nexus::runtime::{NexusRuntime, RuntimeTickSummary};
 use std::os::unix::fs::PermissionsExt;
@@ -260,6 +261,7 @@ struct CountingPiWorker {
     models: Mutex<Vec<String>>,
     stop_during_call: Option<(Arc<Mutex<Engine>>, String)>,
     fail: bool,
+    missing_api_key: bool,
 }
 
 impl LlmClient for CountingPiWorker {
@@ -277,6 +279,9 @@ impl LlmClient for CountingPiWorker {
         }
         if self.fail {
             anyhow::bail!("Mock Pi failure");
+        }
+        if self.missing_api_key {
+            return Err(MissingLlmApiKey("ANTHROPIC_API_KEY").into());
         }
         // A non-report tool streams the text as progress before the final report.
         Ok(LlmCompletionResponse {
@@ -354,14 +359,41 @@ impl WorkerFixture {
         })
     }
 
-    async fn drain(&mut self) -> anyhow::Result<(RuntimeTickSummary, Ticket)> {
+    async fn drain_at(&mut self, now: &str) -> anyhow::Result<RuntimeTickSummary> {
         let mut summary = RuntimeTickSummary::default();
-        self.runtime.drain_effects(&mut summary, WORKER_NOW).await?;
+        self.runtime.drain_effects(&mut summary, now).await?;
         assert_eq!(self.runtime.slots.active_count(), 0);
         let saved = self.runtime.store.load_engine_state()?.unwrap();
         assert_eq!(saved, self.runtime.engine.lock().unwrap().state);
+        Ok(summary)
+    }
+
+    async fn drain(&mut self) -> anyhow::Result<(RuntimeTickSummary, Ticket)> {
+        let summary = self.drain_at(WORKER_NOW).await?;
+        let saved = self.runtime.store.load_engine_state()?.unwrap();
         assert!(saved.effects.is_empty());
         Ok((summary, saved.tickets[&self.ticket_id].clone()))
+    }
+
+    fn unavailable_codex(&self) {
+        let nonexistent = self.dir.join("missing-interpreter");
+        write_executable_script(
+            &self.dir.join("worker-bin/codex"),
+            &format!("#!{}\n", nonexistent.display()),
+        );
+    }
+
+    fn restart(&mut self) -> anyhow::Result<()> {
+        let restored = Engine::from_state(self.runtime.store.load_engine_state()?.unwrap());
+        let llm = std::mem::take(&mut self.runtime.llm);
+        self.runtime = NexusRuntime::new(
+            Arc::new(Mutex::new(restored)),
+            Arc::clone(&self.runtime.store),
+            Arc::clone(&self.runtime.config),
+            HeuristicJevClassifier,
+            llm,
+        )?;
+        Ok(())
     }
 }
 
@@ -538,6 +570,200 @@ async fn stopped_pi_failure_does_not_launch_fallback() -> anyhow::Result<()> {
     assert_eq!(case.runtime.llm.models.lock().unwrap().len(), 1);
     assert!(!fallback.with_extension("log").exists());
     assert!(ticket.ended.as_ref().unwrap().by_person_stop);
+    Ok(())
+}
+
+fn stopped_attempt(ticket: &Ticket, status: ReportStatus) -> &str {
+    assert!(ticket.is_open());
+    assert_eq!(ticket.stage(), TicketStage::PersonBlockedFailed);
+    let assignment = ticket.latest_assignment().unwrap();
+    assert_eq!(assignment.status, AssignmentStatus::Ended);
+    assert!(assignment.ended_at.is_some());
+    let report = assignment.latest_report.as_ref().unwrap();
+    assert_eq!(report.status, status);
+    assert_eq!(
+        ticket.brief_item().unwrap().kind,
+        nexus::core::briefing::BriefKind::Blocked,
+    );
+    assert!(report.summary.contains("切换模型"));
+    assert!(!ticket.inputs[0].read_by_worker);
+    &report.summary
+}
+
+#[tokio::test]
+async fn missing_credentials_and_unavailable_fallback_end_on_first_attempt() -> anyhow::Result<()> {
+    let mut case = WorkerFixture::restore("missing-credential", |_, _| {})?;
+    case.unavailable_codex();
+    case.runtime.llm.missing_api_key = true;
+
+    let (_, ticket) = case.drain().await?;
+    let summary = stopped_attempt(&ticket, ReportStatus::Blocked);
+    assert!(summary.contains("ANTHROPIC_API_KEY"));
+    assert!(summary.contains("codex"));
+    assert_eq!(case.runtime.llm.models.lock().unwrap().len(), 1);
+
+    case.restart()?;
+    let (_, restored) = case.drain().await?;
+    assert_eq!(ticket, restored);
+    assert_eq!(case.runtime.llm.models.lock().unwrap().len(), 1);
+    Ok(())
+}
+
+#[tokio::test]
+async fn unavailable_explicit_cli_ends_and_can_be_redispatched() -> anyhow::Result<()> {
+    let mut case = WorkerFixture::restore("missing-cli", |engine, id| {
+        let mut target = engine.state.tickets[id].current_target();
+        target.harness = HarnessKind::Codex;
+        engine
+            .switch_execution_target(id, target, "Use CLI", "", WORKER_NOW)
+            .unwrap();
+    })?;
+    case.unavailable_codex();
+    let (_, ticket) = case.drain().await?;
+    assert!(stopped_attempt(&ticket, ReportStatus::Blocked).contains("codex"));
+    assert!(case.runtime.llm.models.lock().unwrap().is_empty());
+    assert_eq!(
+        std::fs::read_to_string(case.dir.join("lark.log"))?
+            .matches("/reactions")
+            .count(),
+        1
+    );
+
+    write_executable_script(
+        &case.dir.join("worker-bin/codex"),
+        "#!/bin/sh\necho Recovered\n",
+    );
+    case.runtime
+        .engine
+        .lock()
+        .unwrap()
+        .switch_execution_target(
+            &case.ticket_id,
+            ticket.current_target(),
+            "CLI fixed",
+            "",
+            WORKER_NOW,
+        )
+        .unwrap();
+    let (_, resumed) = case.drain().await?;
+    assert_eq!(
+        resumed
+            .latest_assignment()
+            .unwrap()
+            .latest_report
+            .as_ref()
+            .unwrap()
+            .status,
+        ReportStatus::Ready,
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn temporary_errors_back_off_across_restart_and_end_at_the_retry_limit() -> anyhow::Result<()>
+{
+    let mut case = WorkerFixture::restore("worker-retry-limit", |_, _| {})?;
+    case.runtime.llm.fail = true;
+    case.unavailable_codex();
+    let mut now = WORKER_NOW.to_owned();
+    for attempts in 1..MAX_EFFECT_ATTEMPTS {
+        case.drain_at(&now).await?;
+        let saved = case.runtime.store.load_engine_state()?.unwrap();
+        let [retry] = &saved.effects[..] else {
+            panic!("expected one worker retry")
+        };
+        assert_eq!(retry.attempts, attempts);
+        let ticket = &saved.tickets[&case.ticket_id];
+        assert_eq!(
+            ticket.latest_assignment().unwrap().status,
+            AssignmentStatus::Pending
+        );
+        assert!(ticket.brief_item().is_none());
+        assert_eq!(
+            case.runtime.llm.models.lock().unwrap().len(),
+            attempts as usize
+        );
+
+        let retry_ms = retry.retry_after_ms.unwrap();
+        if attempts == 1 {
+            case.restart()?;
+        }
+        let too_early = chrono::DateTime::from_timestamp_millis(retry_ms - 1)
+            .unwrap()
+            .to_rfc3339();
+        case.drain_at(&too_early).await?;
+        assert_eq!(
+            case.runtime.llm.models.lock().unwrap().len(),
+            attempts as usize
+        );
+        now = chrono::DateTime::from_timestamp_millis(retry_ms)
+            .unwrap()
+            .to_rfc3339();
+    }
+    case.drain_at(&now).await?;
+    let saved = case.runtime.store.load_engine_state()?.unwrap();
+    assert!(saved.effects.is_empty());
+    let ticket = &saved.tickets[&case.ticket_id];
+    assert!(
+        stopped_attempt(ticket, ReportStatus::Failed).contains(&MAX_EFFECT_ATTEMPTS.to_string())
+    );
+    assert_eq!(
+        case.runtime.llm.models.lock().unwrap().len(),
+        MAX_EFFECT_ATTEMPTS as usize
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn retry_recovers_and_handles_a_follow_up_without_an_extra_attempt() -> anyhow::Result<()> {
+    let mut case = WorkerFixture::restore("worker-retry-follow-up", |_, _| {})?;
+    case.runtime.llm.fail = true;
+    case.unavailable_codex();
+    case.drain_at(WORKER_NOW).await?;
+    let retry_ms = {
+        let mut engine = case.runtime.engine.lock().unwrap();
+        let retry_ms = engine.state.effects[0].retry_after_ms.unwrap();
+        let ticket = &engine.state.tickets[&case.ticket_id];
+        let mut follow_up = engine.state.triggers[&ticket.origin_trigger_id].clone();
+        follow_up.id = "follow-up".to_owned();
+        follow_up.external_id = "follow-up".to_owned();
+        follow_up.text = "Please also update the tooltip".to_owned();
+        engine.receive_trigger(follow_up, AdmissionStrength::Explicit);
+        assert_eq!(engine.state.effects.len(), 2);
+        case.runtime
+            .store
+            .save_engine_state(&engine.state, WORKER_NOW)?;
+        retry_ms
+    };
+    case.runtime.llm.fail = false;
+
+    let too_early = chrono::DateTime::from_timestamp_millis(retry_ms - 1)
+        .unwrap()
+        .to_rfc3339();
+    case.drain_at(&too_early).await?;
+    assert_eq!(case.runtime.llm.models.lock().unwrap().len(), 1);
+    let due = chrono::DateTime::from_timestamp_millis(retry_ms)
+        .unwrap()
+        .to_rfc3339();
+    case.drain_at(&due).await?;
+    assert_eq!(case.runtime.llm.models.lock().unwrap().len(), 2);
+    let saved = case.runtime.store.load_engine_state()?.unwrap();
+    assert!(saved.effects.is_empty());
+    let ticket = &saved.tickets[&case.ticket_id];
+    assert_eq!(ticket.assignments.len(), 1);
+    assert!(ticket.inputs.iter().all(|input| input.read_by_worker));
+    assert_eq!(ticket.ended.as_ref().unwrap().outcome, "completed");
+    Ok(())
+}
+
+#[tokio::test]
+async fn startup_recovers_legacy_pending_assignment_without_effects() -> anyhow::Result<()> {
+    let mut case = WorkerFixture::restore("legacy-missing-launch", |engine, _| {
+        engine.state.effects.clear();
+    })?;
+    let (_, ticket) = case.drain().await?;
+    assert!(stopped_attempt(&ticket, ReportStatus::Blocked).contains("待执行的派工"));
+    assert!(case.runtime.llm.models.lock().unwrap().is_empty());
     Ok(())
 }
 

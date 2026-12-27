@@ -4,7 +4,10 @@
 mod launch;
 mod review;
 
-use launch::{WorkerRun, clear_queued_launches, reserve_worker_launch};
+use launch::{
+    WorkerRun, clear_queued_launches, record_worker_attempt_failure,
+    recover_unscheduled_worker_assignments, reserve_worker_launch,
+};
 
 use crate::adapters::feishu::{FeishuAdapter, IMPLICIT_TASK_ELIGIBLE};
 use crate::adapters::github::GithubAdapter;
@@ -107,7 +110,9 @@ where
         {
             let mut engine = engine.lock().unwrap();
             let now = chrono::Utc::now().to_rfc3339();
-            if engine.recover_interrupted_issue_assignments(&now) {
+            let recovered_issues = engine.recover_interrupted_issue_assignments(&now);
+            let recovered_unscheduled = recover_unscheduled_worker_assignments(&mut engine, &now)?;
+            if recovered_issues || recovered_unscheduled {
                 store.save_engine_state(&engine.state, &now)?;
             }
         }
@@ -907,7 +912,8 @@ where
                     } else {
                         (exec_res, None)
                     };
-                    let done_at = chrono::Utc::now().to_rfc3339();
+                    let finished_at = chrono::Utc::now();
+                    let done_at = finished_at.to_rfc3339();
                     let mut eng = self.engine.lock().unwrap();
                     let still_current =
                         reporting_assignment(&eng, ticket_id, assignment_id).is_some();
@@ -962,9 +968,15 @@ where
                         }
                         Err(e) => {
                             if still_current {
-                                record_effect_failure(&mut eng, eff, e.to_string());
+                                record_worker_attempt_failure(
+                                    &mut eng,
+                                    eff,
+                                    e,
+                                    finished_at,
+                                    now_ms,
+                                )?;
                             }
-                            self.store.save_engine_state(&eng.state, now)?;
+                            self.store.save_engine_state(&eng.state, &done_at)?;
                         }
                     }
                 }
