@@ -87,6 +87,25 @@ export function createTaskStore() {
 }
 export type TaskStore = ReturnType<typeof createTaskStore>;
 
+// Keep draft and request state together, keyed by ticket, across workspace mounts.
+export function createTicketEditorStore<T extends object>(empty: T) {
+  const editors = new Map<string, T>();
+  const listeners = new Set<() => void>();
+  return {
+    getEditor: (ticketId: string | undefined) => ticketId ? editors.get(ticketId) ?? empty : empty,
+    subscribe(listener: () => void) {
+      listeners.add(listener);
+      return () => { listeners.delete(listener); };
+    },
+    update(ticketId: string, patch: Partial<T> | null) {
+      if (patch === null) editors.delete(ticketId);
+      else editors.set(ticketId, { ...(editors.get(ticketId) ?? empty), ...patch });
+      listeners.forEach(listener => listener());
+    },
+  };
+}
+export type TicketEditorStore<T extends object> = ReturnType<typeof createTicketEditorStore<T>>;
+
 export function pageRange(total: number, page: number, newestLast = false) {
   const size = 25;
   const count = Math.max(1, Math.ceil(total / size));

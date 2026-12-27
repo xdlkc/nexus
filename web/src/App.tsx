@@ -56,9 +56,11 @@ import { RepoLessons } from './components/RepoLessons';
 import { WorkspaceProfiles } from './components/WorkspaceProfiles';
 import { SearchableSelect } from './components/SearchableSelect';
 import { SignalInbox } from './components/SignalInbox';
+import { emptyChild } from './components/TicketDependencies';
 import { Workspace } from './components/Workspace';
+import { emptyReview } from './components/WorktreeReview';
 import { usePages } from './components/Pagination';
-import { createTaskStore } from './workspaceState';
+import { createTaskStore, createTicketEditorStore } from './workspaceState';
 import { Brand, Breadcrumb, Modal, NavItem, PageHeading } from './components/WorkspaceShell';
 import {
   DEFAULT_TICKET_FILTERS,
@@ -97,8 +99,10 @@ export default function App() {
   const [identityLoading, setIdentityLoading] = useState(false);
   const [identityError, setIdentityError] = useState<string | null>(null);
   const [autoRefresh, setAutoRefresh] = useState(true);
-  // Keep unsent tasks in this tab across workspace/admin unmounts.
+  // Keep workspace drafts in this tab across workspace/admin unmounts.
   const [tasks] = useState(createTaskStore);
+  const [reviewEditors] = useState(() => createTicketEditorStore(emptyReview));
+  const [childEditors] = useState(() => createTicketEditorStore(emptyChild));
   const [taskRepo, setTaskRepo] = useState<string>();
   const [toast, setToast] = useState<string | null>(null);
   const toastTimer = useRef<number | undefined>(undefined);
@@ -537,6 +541,7 @@ export default function App() {
         <Workspace
           overview={overview}
           tasks={tasks} taskRepo={taskRepo} setTaskRepo={setTaskRepo}
+          reviewEditors={reviewEditors} childEditors={childEditors}
           harnessCatalogs={harnessCatalogs}
           onRefresh={loadOverview}
           onOpenSwitchModal={openSwitchModal}

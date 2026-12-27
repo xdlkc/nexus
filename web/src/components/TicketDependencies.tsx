@@ -137,9 +137,15 @@ export function TicketDependencies({ editor, update, ticketId, tickets, autoRefr
               </div>
             )}
             {failure && <p role="alert" className="text-rose-300">{failure}</p>}
-            <button type="submit" disabled={!brief.trim() || pending} className="rounded-md bg-indigo-600 px-3 py-1.5 text-white hover:bg-indigo-500 disabled:opacity-50">
-              {pending ? '创建中…' : '创建子工单'}
-            </button>
+            <div className="flex flex-wrap items-center gap-2">
+              <button type="submit" disabled={!brief.trim() || pending} className="rounded-md bg-indigo-600 px-3 py-1.5 text-white hover:bg-indigo-500 disabled:opacity-50">
+                {pending ? '创建中…' : '创建子工单'}
+              </button>
+              {(brief || selected.length > 0) && (
+                <button type="button" onClick={() => update(null)}
+                  className="rounded-md px-3 py-1.5 text-slate-300 hover:bg-slate-800 hover:text-white">放弃草稿</button>
+              )}
+            </div>
           </fieldset>
         </form>
       )}
