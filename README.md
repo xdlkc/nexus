@@ -14,6 +14,8 @@ Start the daemon from the repository root and open the [workspace](http://127.0.
 
 Select a passage in a question or report and choose **只问一下**. On a phone, tap **换一句** to pick the passage. Check the original request or the last confirmed reply locally. **问模型** sends limited report excerpts and your question to the configured router model, including the last model exchange on follow-up. Closing the panel discards the discussion in Nexus. **带回这一句** opens an editable draft. Only confirmation resumes the ticket, including a completed one, and subsequent results may reach its original channel. An empty briefing offers **试试「只问一下」** without a model or repository.
 
+Choose **试写复测稿** to edit a retest note and preview how it changes with another PR. Save the format for one repository or opt in to automatic drafts for newly detected merges of PRs owned by its tickets. Open **复测草稿** to review, edit and copy each note. Drafts stay in the local console and are never posted automatically. Try both examples without a model or repository. [Retest drafts and API (Chinese)](docs/008-retest-drafts.md)
+
 Try **团队派发演练** on a fresh installation. Simulate merging or closing each developer's PR to see when integration can start. The rehearsal needs no repository or model. **带到仓库编辑** copies the three task descriptions into a configured repository's draft. Preview the targets and explicitly confirm before dispatch. [Workflow and API notes (Chinese)](docs/007-briefing.md)
 
 ## Core Design Principles

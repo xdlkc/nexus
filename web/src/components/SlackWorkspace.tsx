@@ -1205,7 +1205,7 @@ export const SlackWorkspace: React.FC<SlackWorkspaceProps> = ({
             <ApprovalInbox requests={approvals.data ?? []} onResolved={() => { void approvals.refresh(); void onRefresh(); }} />
           </>}
           {channel.kind === 'briefing' && overview ? (
-            <Briefing overview={overview} rows={rows} search={searchQuery} approvals={pendingApprovals}
+            <Briefing overview={overview} onRefresh={onRefresh} rows={rows} search={searchQuery} approvals={pendingApprovals}
               active={stats.activeCount} emptyWorkspace={!allThreads.length}
               onNavigate={kind => { setChannel({ kind }); setStatusFilter('all'); setSearchQuery(''); }}
               onOpen={(id, tab) => { setActiveThreadKey(id); setDrawerTab(tab); }}

@@ -1,11 +1,14 @@
-import { useEffect, useRef, useState } from 'react';
-import { ArrowRight, CheckCheck, CircleAlert, FileDiff, GitBranch, GitMerge, GitPullRequest, GitPullRequestClosed, Inbox, Mail, MessageCircleQuestion, MessageSquare, PackageCheck, Send, X } from 'lucide-react';
+import { lazy, Suspense, useEffect, useRef, useState } from 'react';
+import { ArrowRight, CheckCheck, CircleAlert, ClipboardCheck, FileDiff, GitBranch, GitMerge, GitPullRequest, GitPullRequestClosed, Inbox, Mail, MessageCircleQuestion, MessageSquare, PackageCheck, Send, X } from 'lucide-react';
 import { answerQuestion, followUp, fillOption, filterBrief, needsAction, questionOptions, unreadDeliveries, type BriefRow } from '../api/briefing';
 import { example, isCurrent, passages, type AsideTarget } from '../api/aside';
 import { AskButton } from './Aside';
 import type { TeamTask } from '../api/dependencies';
 import type { NexusOverview } from '../types/nexus';
+import type { Target } from '../api/retest';
 import { TeamRehearsal } from './TeamRehearsal';
+
+const RetestDialog = lazy(() => import('./RetestDrafts'));
 
 const labels = {
   question: { name: '等你回答', icon: MessageCircleQuestion, color: 'text-amber-300' },
@@ -32,10 +35,14 @@ interface Props {
   onRead: (rows: BriefRow[], read: boolean) => void;
   onAnswer: (row: BriefRow) => void;
   onAsk: (target: AsideTarget) => void;
+  onRefresh: () => Promise<void>;
   onUse: (repo: string, tasks: TeamTask[]) => void;
 }
 
-export function Briefing({ overview, rows, search, approvals, active, emptyWorkspace, onNavigate, onOpen, onRead, onAnswer, onAsk, onUse }: Props) {
+export function Briefing({ overview, rows, search, approvals, active, emptyWorkspace, onNavigate, onOpen, onRead, onAnswer, onAsk, onUse, onRefresh }: Props) {
+  const [retest, setRetest] = useState<{ target?: Target } | null>(null);
+  const formats = Object.values(overview.retest?.repos ?? {});
+  const pending = formats.reduce((sum, f) => sum + f.pending, 0);
   const [tab, setTab] = useState('未读');
   const [demoOpen, setDemoOpen] = useState<boolean | null>(null);
   const showDemo = demoOpen ?? (emptyWorkspace && !approvals);
@@ -69,7 +76,12 @@ export function Briefing({ overview, rows, search, approvals, active, emptyWorks
             </button>
           ))}
         </div>
-        <div className="flex flex-wrap gap-2">
+        <div className="flex flex-wrap gap-2 max-sm:gap-1.5 max-sm:[&>button]:px-2">
+          {overview.retest && <button type="button" onClick={() => setRetest({})}
+            className="inline-flex min-h-9 items-center gap-1.5 rounded-lg border border-teal-400/30 bg-teal-400/10 px-3 text-xs font-medium text-teal-100 hover:bg-teal-400/20">
+            <ClipboardCheck className="size-3.5" />{formats.some(f => f.version) ? '复测草稿' : '试写复测稿'}
+            {pending > 0 && <span className="rounded-full bg-teal-300 px-2 py-0.5 font-medium text-slate-950">{pending} 待核对</span>}
+          </button>}
           {!items.length && <button type="button" onClick={() => onAsk({ row: example, passage: passages(example)[0] })}
             className="inline-flex min-h-9 items-center gap-1.5 rounded-lg border border-teal-400/30 px-3 text-xs text-teal-200 hover:bg-teal-500/10">
             <MessageCircleQuestion className="size-3.5" /> 试试「只问一下」
@@ -97,6 +109,7 @@ export function Briefing({ overview, rows, search, approvals, active, emptyWorks
         </div>
       )}
       {items.map(row => {
+        const target = overview.retest?.targets[row.key];
         const { name, color, icon: Icon } = labels[row.kind];
         return (
           <article key={row.key} aria-label={row.title} className="rounded-xl border border-slate-800 bg-[#0e1421] p-4">
@@ -113,6 +126,10 @@ export function Briefing({ overview, rows, search, approvals, active, emptyWorks
             {row.summary && <Summary key={row.revision} text={row.summary} />}
             <div className="mt-3 flex flex-wrap items-center gap-1">
               <AskButton row={row} onAsk={onAsk} />
+              {target && row.kind === 'merged' && <button type="button" className={action + ' text-teal-200 hover:bg-teal-400/10'}
+                onClick={() => setRetest({ target })}>
+                <ClipboardCheck className="size-4" />复测稿 · #{target.number}
+              </button>}
               {row.can_answer && (
                 <button type="button" onClick={() => onAnswer(row)} className={primary}>
                   <MessageSquare className="size-3.5" /> 直接回答
@@ -144,6 +161,11 @@ export function Briefing({ overview, rows, search, approvals, active, emptyWorks
             {active ? `查看 ${active} 项执行中的任务` : '查看综合大厅'} <ArrowRight className="size-3.5" />
           </button>
         </div>
+      )}
+      {retest && overview.retest && (
+        <Suspense fallback={<p role="status">正在打开复测草稿…</p>}>
+          <RetestDialog index={overview.retest} target={retest.target} onRefresh={onRefresh} onClose={() => setRetest(null)} />
+        </Suspense>
       )}
       {emptyWorkspace && showDemo && <p className="text-center text-xs leading-relaxed text-slate-400">也可以直接在下方发送第一项任务。需要回答的问题、阻塞和交付会出现在这里。</p>}
     </div>
