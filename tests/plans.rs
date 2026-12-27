@@ -128,6 +128,122 @@ async fn local_edits_survive_restart_without_engine_work_or_overview_text() {
 }
 
 #[tokio::test]
+async fn rename_archive_and_restore_preserve_history_and_existing_tickets() {
+    let mut f = Fixture::new();
+    let first = f.create().await;
+    f.change(edit(), 200).await;
+    let mut send = dispatch();
+    send["revision"] = json!(2);
+    send["items"].as_array_mut().unwrap().pop();
+    let sent = f.change(send.clone(), 200).await;
+    let snapshot = f.app.store.load_engine_state().unwrap().unwrap();
+
+    let rename = json!({"action":"rename","revision":3,"title":"  周五交接  "});
+    for invalid in [String::new(), "字".repeat(81)] {
+        let mut bad = rename.clone();
+        bad["title"] = json!(invalid);
+        f.change(bad, 400).await;
+    }
+    let renamed = f.change(rename.clone(), 200).await;
+    assert_eq!(renamed["title"], "周五交接");
+    assert_eq!(renamed["created_at"], first["created_at"]);
+    assert_eq!(f.change(rename, 200).await, renamed);
+
+    let mut archive = json!({"action":"set_archived","revision":3,"archived":true});
+    f.change(archive.clone(), 409).await;
+    archive["revision"] = json!(4);
+    let archived = f.change(archive.clone(), 200).await;
+    assert_eq!(archived["archived"], true);
+    assert_eq!(archived["items"], sent["items"]);
+    assert_eq!(archived["source"], first["source"]);
+    assert_eq!(f.change(archive, 200).await, archived);
+    f.app.store = Arc::new(SqliteStore::open(&f.dir.join("state.db")).unwrap());
+    assert_eq!(f.read().await, archived);
+    let index = f.call(ROOT, None, 200).await;
+    assert_eq!(index["plans"][0]["title"], "周五交接");
+    assert_eq!(index["plans"][0]["archived"], true);
+    assert_eq!(index["plans"][0]["remaining"], 2);
+    let overview = f.call("/api/overview?toolchain=false", None, 200).await;
+    assert_eq!(
+        overview["plans"],
+        json!({"revision":5,"remaining":0,"next_on":null})
+    );
+
+    send["revision"] = json!(5);
+    send["items"] = json!([{"index":2,"brief":"丙项"}]);
+    f.change(send, 400).await;
+    let restored = f
+        .change(
+            json!({"action":"set_archived","revision":5,"archived":false}),
+            200,
+        )
+        .await;
+    assert_eq!(restored["archived"], false);
+    assert_eq!(restored["items"], sent["items"]);
+    let overview = f.call("/api/overview?toolchain=false", None, 200).await;
+    assert_eq!(
+        overview["plans"],
+        json!({"revision":6,"remaining":2,"next_on":"2027-01-04"})
+    );
+    assert_eq!(f.app.store.load_engine_state().unwrap().unwrap(), snapshot);
+    assert_eq!(f.app.engine.lock().unwrap().state, snapshot);
+}
+
+#[tokio::test]
+async fn legacy_and_new_examples_are_distinguished_and_flagged_in_their_own_list() {
+    let mut f = Fixture::new();
+    let mut example = request();
+    example["source"] =
+        json!("修好导出重试时的重复下载，准备一分钟的演示讲稿，整理上周的试用反馈。");
+    example["title"] = json!("周五产品演示");
+    f.call(ROOT, Some(example.clone()), 200).await;
+
+    let db_path = f.dir.join("state.db");
+    rusqlite::Connection::open(&db_path)
+        .unwrap()
+        .execute_batch(
+            "ALTER TABLE work_plans DROP COLUMN archived;
+                        UPDATE work_plans SET body=json_remove(body,'$.archived','$.created_at');",
+        )
+        .unwrap();
+    f.app.store = Arc::new(SqliteStore::open(&db_path).unwrap());
+    let legacy = f.read().await;
+    assert_eq!(legacy["archived"], false);
+    assert!(legacy["created_at"].is_null());
+    let second_id = "00000000000000000000000000654321";
+    example["id"] = json!(second_id);
+    f.call(ROOT, Some(example), 200).await;
+    let mut same_name = request();
+    same_name["id"] = json!("00000000000000000000000000987654");
+    same_name["title"] = json!("周五产品演示");
+    f.call(ROOT, Some(same_name), 200).await;
+
+    let index = f.call(ROOT, None, 200).await;
+    let plans = index["plans"].as_array().unwrap();
+    assert_eq!(plans.len(), 3);
+    for plan in plans {
+        let example = plan["id"] == ID || plan["id"] == second_id;
+        assert_eq!(plan["is_example"], example);
+        assert_eq!(plan["same_source"], example);
+        assert_eq!(plan["created_at"].is_null(), plan["id"] == ID);
+    }
+    f.change(
+        json!({"action":"set_archived","revision":1,"archived":true}),
+        200,
+    )
+    .await;
+    let index = f.call(ROOT, None, 200).await;
+    assert_eq!(index["plans"][2]["id"], ID);
+    assert!(
+        index["plans"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|p| p["same_source"] == false)
+    );
+}
+
+#[tokio::test]
 async fn rejected_creates_and_edits_do_not_leave_partial_plans() {
     let f = Fixture::new();
     for (key, value) in [

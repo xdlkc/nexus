@@ -1,17 +1,31 @@
 //! A compact return-visit index. Original text, notes and history load only on demand.
 use super::SqliteStore;
-use crate::core::{engine::EngineState, plans::Plan};
-use rusqlite::{Connection, OptionalExtension, params};
+use crate::core::{
+    engine::EngineState,
+    plans::{Plan, SAMPLE_SOURCE},
+};
+use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 use serde::Serialize;
 
 pub(super) fn initialize(conn: &Connection) -> anyhow::Result<()> {
-    conn.execute_batch(
+    let tx = Transaction::new_unchecked(conn, TransactionBehavior::Immediate)?;
+    tx.execute_batch(
         "CREATE TABLE IF NOT EXISTS work_plans (
             id TEXT PRIMARY KEY, title TEXT NOT NULL, revision INTEGER NOT NULL,
             remaining INTEGER NOT NULL, total INTEGER NOT NULL, next_on TEXT,
-            updated_at TEXT NOT NULL, last_change TEXT NOT NULL, body TEXT NOT NULL
+            updated_at TEXT NOT NULL, last_change TEXT NOT NULL, body TEXT NOT NULL,
+            archived INTEGER NOT NULL DEFAULT 0
         );",
     )?;
+    let has_archive = tx.query_row(
+        "SELECT EXISTS(SELECT 1 FROM pragma_table_info('work_plans') WHERE name='archived')",
+        [],
+        |row| row.get::<_, bool>(0),
+    )?;
+    if !has_archive {
+        tx.execute_batch("ALTER TABLE work_plans ADD COLUMN archived INTEGER NOT NULL DEFAULT 0;")?;
+    }
+    tx.commit()?;
     Ok(())
 }
 
@@ -30,25 +44,49 @@ pub(crate) struct Summary {
     remaining: u32,
     total: u32,
     next_on: Option<String>,
+    created_at: Option<String>,
     updated_at: String,
+    archived: bool,
+    is_example: bool,
+    same_source: bool,
 }
 
 impl SqliteStore {
     pub(crate) fn plan_digest(&self) -> anyhow::Result<Digest> {
         let conn = self.conn.lock().map_err(|e| anyhow::anyhow!("{e}"))?;
         Ok(conn.query_row(
-            "SELECT COALESCE(sum(revision),0), COALESCE(sum(remaining),0), min(next_on) FROM work_plans",
-            [], |row| Ok(Digest { revision: row.get(0)?, remaining: row.get(1)?, next_on: row.get(2)? })
+            "SELECT COALESCE(sum(revision),0),
+                    COALESCE(sum(remaining) FILTER (WHERE archived=0),0),
+                    min(next_on) FILTER (WHERE archived=0)
+             FROM work_plans",
+            [],
+            |row| {
+                Ok(Digest {
+                    revision: row.get(0)?,
+                    remaining: row.get(1)?,
+                    next_on: row.get(2)?,
+                })
+            },
         )?)
     }
 
     pub(crate) fn plan_summaries(&self) -> anyhow::Result<Vec<Summary>> {
         let conn = self.conn.lock().map_err(|e| anyhow::anyhow!("{e}"))?;
         let mut stmt = conn.prepare(
-            "SELECT id,title,revision,remaining,total,next_on,updated_at FROM work_plans
-             ORDER BY remaining=0, next_on IS NULL, next_on, updated_at DESC, id",
+            "WITH summaries AS (
+                SELECT id,title,revision,remaining,total,next_on,updated_at,archived,
+                       json_extract(body,'$.created_at') AS created_at,
+                       json_extract(body,'$.source') AS source
+                FROM work_plans
+             )
+             SELECT id,title,revision,remaining,total,next_on,updated_at,created_at,archived,
+                    source=?1, count(*) OVER (PARTITION BY archived,source)>1
+             FROM summaries
+             ORDER BY archived, CASE WHEN archived=0 THEN remaining=0 END,
+                      CASE WHEN archived=0 THEN next_on IS NULL END,
+                      CASE WHEN archived=0 THEN next_on END, updated_at DESC, id",
         )?;
-        let rows = stmt.query_map([], |row| {
+        let rows = stmt.query_map([SAMPLE_SOURCE], |row| {
             Ok(Summary {
                 id: row.get(0)?,
                 title: row.get(1)?,
@@ -57,6 +95,10 @@ impl SqliteStore {
                 total: row.get(4)?,
                 next_on: row.get(5)?,
                 updated_at: row.get(6)?,
+                created_at: row.get(7)?,
+                archived: row.get(8)?,
+                is_example: row.get(9)?,
+                same_source: row.get(10)?,
             })
         })?;
         Ok(rows.collect::<Result<_, _>>()?)
@@ -91,10 +133,11 @@ impl SqliteStore {
         let mut conn = self.conn.lock().map_err(|e| anyhow::anyhow!("{e}"))?;
         let tx = conn.transaction()?;
         let sql = if plan.revision == 1 {
-            "INSERT INTO work_plans(id,title,revision,remaining,total,next_on,updated_at,last_change,body)
-             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9) ON CONFLICT(id) DO NOTHING"
+            "INSERT INTO work_plans(id,title,revision,remaining,total,next_on,updated_at,last_change,body,archived)
+             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10) ON CONFLICT(id) DO NOTHING"
         } else {
-            "UPDATE work_plans SET revision=?3, remaining=?4, next_on=?6, updated_at=?7, last_change=?8, body=?9
+            "UPDATE work_plans SET title=?2, revision=?3, remaining=?4, next_on=?6,
+                                   updated_at=?7, last_change=?8, body=?9, archived=?10
              WHERE id=?1 AND revision=?3-1"
         };
         if tx.execute(
@@ -108,7 +151,8 @@ impl SqliteStore {
                 next_on,
                 plan.updated_at,
                 change,
-                body
+                body,
+                plan.archived,
             ],
         )? != 1
         {

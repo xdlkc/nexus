@@ -12,7 +12,11 @@ export interface PlanSummary extends PlanDigest {
   id: string;
   title: string;
   total: number;
+  created_at: string | null;
   updated_at: string;
+  archived: boolean;
+  is_example: boolean;
+  same_source: boolean;
 }
 export interface Draft {
   brief: string;
@@ -32,7 +36,9 @@ export interface Plan {
   title: string;
   source: string;
   revision: number;
+  created_at: string | null;
   updated_at: string;
+  archived: boolean;
   items: PlanItem[];
 }
 
@@ -89,12 +95,18 @@ function checkItem(item: Draft) {
 
 export function preparePlan(id: string, title: string, source: string, items: Draft[]) {
   if (!source.trim() || [...source].length > 4000) throw new Error('原话请填写 1 到 4000 字');
-  if (!title.trim() || [...title.trim()].length > 80) throw new Error('名称请填写 1 到 80 字');
   if (items.length < 2 || items.length > 8) throw new Error('每份托付可跟进 2 到 8 件事');
-  return { id, title: title.trim(), source, items: items.map(checkItem) };
+  return { id, title: checkTitle(title), source, items: items.map(checkItem) };
+}
+
+function checkTitle(value: string) {
+  const title = value.trim();
+  if (!title || [...title].length > 80 || title.includes('\0')) throw new Error('名称请填写 1 到 80 字');
+  return title;
 }
 
 export function previewDispatch(plan: Plan, selected: number[], repo: string, preset: { id: string; target: ExecutionTarget }) {
+  if (plan.archived) throw new Error('请先恢复托付再派发事项');
   if (!repo || !preset?.target || !selected.length || new Set(selected).size !== selected.length) {
     throw new Error('请核对仓库、执行预设和选中的事项');
   }
@@ -148,6 +160,21 @@ export async function savePlan(request: ReturnType<typeof preparePlan>) {
   const result = checkedPlan((await postAction(root, request)).plan, request.id, 1);
   if (result.title !== request.title || result.source !== request.source || result.items.length !== request.items.length ||
       result.items.some((item, i) => item.ticket_id || !sameDraft(item.current, request.items[i]))) throw new Error(unconfirmed);
+  return result;
+}
+
+export async function renamePlan(plan: Plan, value: string) {
+  const title = checkTitle(value);
+  const response = await postAction(url(plan.id), { action: 'rename', revision: plan.revision, title });
+  const result = checkedPlan(response.plan, plan.id, plan.revision + 1);
+  if (result.title !== title) throw new Error(unconfirmed);
+  return result;
+}
+
+export async function setPlanArchived(plan: Plan, archived: boolean) {
+  const response = await postAction(url(plan.id), { action: 'set_archived', revision: plan.revision, archived });
+  const result = checkedPlan(response.plan, plan.id, plan.revision + 1);
+  if (result.archived !== archived) throw new Error(unconfirmed);
   return result;
 }
 

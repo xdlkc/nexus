@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { ArrowUpToLine, CalendarDays, Plus, RotateCcw, Trash2 } from 'lucide-react';
-import { editItem, localDay, mergePrevious, planId, preparePlan, sameEntry, sampleSource, savePlan, splitItems, type Draft, type Entry, type Plan } from '../api/plans';
+import { editItem, localDay, mergePrevious, planId, preparePlan, renamePlan, sameEntry, sampleSource, savePlan, splitItems, type Draft, type Entry, type Plan } from '../api/plans';
 
 export const primary = 'inline-flex min-h-10 items-center justify-center gap-2 rounded-lg bg-indigo-200 px-4 text-sm font-semibold text-slate-950 hover:bg-indigo-100';
 export const action = 'inline-flex min-h-10 items-center justify-center gap-1.5 rounded-lg px-2.5 text-[13px] font-medium text-slate-200 hover:bg-slate-800 hover:text-white';
@@ -29,7 +29,7 @@ function Calendar({ value, onChange, label }: { value: string | null; onChange: 
 
 export function CreatePlan({ initial, onDirty, onSave }: FormProps & { initial: string }) {
   const [id] = useState(planId);
-  const [source, setSource] = useState(initial || sampleSource);
+  const [source, setSource] = useState(initial);
   const [title, setTitle] = useState<string | null>(null);
   const [custom, setCustom] = useState<Draft[] | null>(null);
   const items = custom ?? splitItems(source);
@@ -102,6 +102,22 @@ export function CreatePlan({ initial, onDirty, onSave }: FormProps & { initial: 
       <p className={small}>保存到当前 Nexus 实例，所有控制台使用者可见。不会派工。</p>
       <button type="submit" className={primary} disabled={items.length < 2}>保存这 {items.length} 件</button>
     </div>
+  </form>;
+}
+
+export function RenamePlan({ plan, onDirty, onSave, stale }: FormProps & { plan: Plan }) {
+  const [title, setTitle] = useState(plan.title);
+  return <form className="space-y-4" onSubmit={e => {
+    e.preventDefault();
+    onSave(() => renamePlan(plan, title), '名称已保存。');
+  }}>
+    <label className="block text-sm font-semibold">托付名称
+      <input className={input + ' mt-2'} value={title} autoFocus onChange={e => {
+        setTitle(e.target.value);
+        onDirty(e.target.value.trim() !== plan.title);
+      }} />
+    </label>
+    <button type="submit" className={primary} disabled={stale || !title.trim() || title.trim() === plan.title}>保存名称</button>
   </form>;
 }
 

@@ -98,6 +98,31 @@ test('editing one item sends only its entry and revision; stale edits do not dis
   assert.equal(calls,2);
 });
 
+test('plan management checks rename, archive and restore receipts', async t => {
+  const plan = { ...saved(), archived: false };
+  const renamed = { ...plan, revision: 2, title: '周五交接' };
+  const archived = { ...renamed, revision: 3, archived: true };
+  const restored = { ...archived, revision: 4, archived: false };
+  const exchanges = [
+    [{ action: 'rename', revision: 1, title: renamed.title }, renamed],
+    [{ action: 'set_archived', revision: 2, archived: true }, archived],
+    [{ action: 'set_archived', revision: 3, archived: false }, archived],
+    [{ action: 'set_archived', revision: 3, archived: false }, restored],
+  ];
+  t.mock.method(globalThis, 'fetch', async (url, opts) => {
+    const [request, result] = exchanges.shift();
+    assert.equal(url, '/api/plans/' + plan.id);
+    assert.deepEqual(JSON.parse(opts.body), request);
+    return Response.json({ ok: true, plan: result });
+  });
+  await assert.rejects(api.renamePlan(plan, ' '), /1 到 80/);
+  assert.deepEqual(await api.renamePlan(plan, ' 周五交接 '), renamed);
+  assert.deepEqual(await api.setPlanArchived(renamed, true), archived);
+  assert.throws(() => api.previewDispatch(archived, [0], repo, preset), /请先恢复/);
+  await assert.rejects(api.setPlanArchived(archived, false), /回执/);
+  assert.deepEqual(await api.setPlanArchived(archived, false), restored);
+});
+
 test('dispatch preview excludes other items, notes, dates, history and the unsplit message', t => {
   const spy=t.mock.method(globalThis,'fetch',()=>assert.fail('unexpected request'));
   const plan=saved();
