@@ -830,6 +830,32 @@ class Desktop(Workbench, BrowserCase):
             expect(toggle).to_have_attribute("aria-pressed", str(enabled).lower())
             button(p, control).click()
 
+    def test_82_crosshair_stays_visible_when_only_height_shrinks(self):
+        p = self.page
+        p.set_viewport_size(dict(width=1366, height=820))
+        self.start()
+        self.tool("看图提改")
+        self.load_screenshot()
+        board = p.get_by_role("button", name=re.compile("截图画布"))
+        canvas = board.locator("canvas")
+        crosshair = p.locator('button[aria-label^="截图画布"] + svg.lucide')
+        p.get_by_label("页面名称").press("Shift+Tab")
+        expect(board).to_be_focused()
+        p.keyboard.press("ArrowRight")
+        expect(crosshair).to_be_in_viewport(ratio=.95)
+        dimensions = canvas.evaluate("el => [el.clientWidth, el.clientHeight]")
+        position = crosshair.get_attribute("style")
+
+        p.set_viewport_size(dict(width=1366, height=465))
+        expect(board).to_be_focused()
+        expect(crosshair).to_be_in_viewport(ratio=.95)
+        self.assertEqual(canvas.evaluate("el => [el.clientWidth, el.clientHeight]"), dimensions)
+        expect(crosshair).to_have_attribute("style", position)
+        expect(p.get_by_text("0 / 8 处", exact=True)).to_be_visible()
+        p.keyboard.press("Enter")
+        expect(p.get_by_text("1 / 8 处", exact=True)).to_be_visible()
+        expect(p.get_by_text("205, 422", exact=True)).to_be_visible()
+
 
 class Phone(Workbench, BrowserCase):
     size = (390, 844)
