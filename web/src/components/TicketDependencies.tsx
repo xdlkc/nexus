@@ -13,6 +13,7 @@ import type { Ticket } from '../types/nexus';
 interface Props {
   ticketId: string;
   tickets: Record<string, Ticket>;
+  active: boolean;
   autoRefresh: boolean;
   onRefresh: () => Promise<void>;
   onOpen: (id: string) => void;
@@ -25,8 +26,8 @@ const statusColor = {
   failed: 'text-rose-300',
 };
 
-export function TicketDependencies({ ticketId, tickets, autoRefresh, onRefresh, onOpen, onNotify }: Props) {
-  const { data, error, refresh } = usePolling(ticketId, getTicketDependencies, autoRefresh);
+export function TicketDependencies({ ticketId, tickets, active, autoRefresh, onRefresh, onOpen, onNotify }: Props) {
+  const { data, error, refresh } = usePolling(ticketId, getTicketDependencies, autoRefresh, active);
   const [editing, setEditing] = useState(false);
   const [brief, setBrief] = useState('');
   const [selected, setSelected] = useState<string[]>([]);
@@ -75,6 +76,8 @@ export function TicketDependencies({ ticketId, tickets, autoRefresh, onRefresh, 
       </button>
     );
   }
+
+  if (!active) return null;
 
   return (
     <section aria-label="工单依赖" className="max-h-[40dvh] shrink-0 overflow-y-auto border-b border-slate-800 bg-rail px-4 py-2 text-[11px]">
