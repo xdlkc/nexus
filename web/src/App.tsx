@@ -30,7 +30,7 @@ import {
 import {
   dispatchSimulatedChat,
   getIdentityStatus,
-  getOverview,
+  getOverview, type OverviewCache,
   getWorkerModels,
   saveMemoryContent,
   setAcceptMode,
@@ -102,8 +102,9 @@ export default function App() {
   const [toast, setToast] = useState<string | null>(null);
   const toastTimer = useRef<number | undefined>(undefined);
   const [pending, setPending] = useState<Set<string>>(new Set());
+  const overviewCache = useRef<OverviewCache>({});
   const readOverview = useCallback(
-    (_key: string, signal: AbortSignal) => getOverview(false, signal), [],
+    (_key: string, signal: AbortSignal) => getOverview(false, signal, overviewCache.current), [],
   );
   const { data: overview, error: overviewError, refresh: loadOverview } = usePolling(
     'overview', readOverview, autoRefresh,

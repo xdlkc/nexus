@@ -22,7 +22,9 @@ export function usePolling<T>(
     try {
       const value = await read(key, controller.signal);
       if (controller.signal.aborted) return;
-      setResult({ key, value });
+      // A conditional read can return the existing snapshot. Recover from
+      // transient errors without invalidating every consumer of that snapshot.
+      setResult(current => current?.key === key && Object.is(current.value, value) ? current : { key, value });
       setFailure(null);
     } catch (error) {
       if (!controller.signal.aborted) {

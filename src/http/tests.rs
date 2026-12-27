@@ -21,12 +21,12 @@ async fn polling_does_not_rewrite_memory_or_run_probes() {
     let memory = dir.join("MEMORY.md");
     std::fs::write(&memory, "my notes").unwrap();
 
-    let Json(overview) = handle_get_overview(
-        Extension(ProbeCache::default()),
-        State(test_app(dir.clone())),
-        Query(OverviewQuery {
+    let overview = overview_snapshot(
+        &ProbeCache::default(),
+        &test_app(dir.clone()),
+        OverviewQuery {
             toolchain: Some(false),
-        }),
+        },
     )
     .await;
     assert_eq!(overview.memory, "my notes");

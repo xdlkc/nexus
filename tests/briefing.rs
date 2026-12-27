@@ -748,3 +748,56 @@ fn first_delivery_creates_neutral_memory_and_preserves_custom_notes() {
     }
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+#[tokio::test]
+async fn overview_revalidates_the_full_snapshot_and_delivers_new_reports() {
+    async fn get(app: &SharedAppState, condition: Option<&str>) -> axum::response::Response {
+        let mut request = Request::get("/api/overview?toolchain=false");
+        if let Some(tag) = condition {
+            request = request.header("If-None-Match", tag);
+        }
+        build_http_router(app.clone())
+            .oneshot(request.body(Body::empty()).unwrap())
+            .await
+            .unwrap()
+    }
+
+    let (engine, id) = setup();
+    let app = app(engine);
+    let initial = get(&app, None).await;
+    assert_eq!(initial.status(), StatusCode::OK);
+    let tag = initial.headers()["etag"].to_str().unwrap();
+    assert!(tag.starts_with('"') && tag.ends_with('"'));
+    for condition in [tag, &format!(r#""old", W/{tag}"#), "*"] {
+        let cached = get(&app, Some(condition)).await;
+        assert_eq!(cached.status(), StatusCode::NOT_MODIFIED);
+        assert_eq!(cached.headers()["etag"], tag);
+        assert_eq!(cached.headers()["cache-control"], "no-store");
+        assert!(to_bytes(cached.into_body(), 0).await.unwrap().is_empty());
+    }
+    for unmatched in ["invalid", r#""part,*,two""#] {
+        assert_eq!(get(&app, Some(unmatched)).await.status(), StatusCode::OK);
+    }
+    app.engine
+        .lock()
+        .unwrap()
+        .record_worker_report(
+            &id,
+            ReportStatus::Waiting,
+            "pending",
+            Some(QUESTION.into()),
+            None,
+            None,
+            NOW,
+        )
+        .unwrap();
+    let changed = get(&app, Some(tag)).await;
+    assert_eq!(changed.status(), StatusCode::OK);
+    assert_ne!(changed.headers()["etag"], tag);
+    let next = changed.headers()["etag"].to_str().unwrap().to_owned();
+    let data: Value =
+        serde_json::from_slice(&to_bytes(changed.into_body(), 128 * 1024).await.unwrap()).unwrap();
+    assert_eq!(data["briefing"][&id]["kind"], "question");
+    app.config.lock().unwrap().default_repo = Some("demo/other".to_owned());
+    assert_eq!(get(&app, Some(&next)).await.status(), StatusCode::OK);
+}

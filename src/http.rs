@@ -32,11 +32,12 @@ use crate::workers::preflight::WorkspaceProfile;
 use axum::{
     Extension, Json, Router,
     extract::{Path as AxumPath, Query, State},
-    http::{StatusCode, header},
+    http::{HeaderMap, StatusCode, header},
     response::{Html, IntoResponse, Response},
     routing::{get, post},
 };
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 
@@ -310,7 +311,49 @@ async fn handle_get_overview(
     Extension(probes): Extension<ProbeCache>,
     State(app): State<SharedAppState>,
     Query(query): Query<OverviewQuery>,
-) -> Json<Overview> {
+    headers: HeaderMap,
+) -> Result<Response, StatusCode> {
+    let overview = overview_snapshot(&probes, &app, query).await;
+    // Cover *all* inputs (including memory on disk, plans and retest state),
+    // and serialize just once. A ticket timestamp alone misses these changes.
+    let bytes = serde_json::to_vec(&overview).map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    let hash: String = Sha256::digest(&bytes)
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    let tag = format!(r#""{hash}""#);
+    let unchanged = headers
+        .get_all(header::IF_NONE_MATCH)
+        .iter()
+        .filter_map(|v| v.to_str().ok())
+        .any(|value| {
+            value.trim() == "*"
+                || value
+                    .split(',')
+                    .map(str::trim)
+                    .any(|v| v.strip_prefix("W/").unwrap_or(v) == tag)
+        });
+    let cache_headers = [
+        (header::ETAG, tag.as_str()),
+        (header::CACHE_CONTROL, "no-store"),
+    ];
+    Ok(if unchanged {
+        (StatusCode::NOT_MODIFIED, cache_headers).into_response()
+    } else {
+        (
+            cache_headers,
+            [(header::CONTENT_TYPE, "application/json")],
+            bytes,
+        )
+            .into_response()
+    })
+}
+
+async fn overview_snapshot(
+    probes: &ProbeCache,
+    app: &SharedAppState,
+    query: OverviewQuery,
+) -> Overview {
     let config = app.config.lock().unwrap().clone();
     // Infer presentation fields on a snapshot, never mutate live tickets on a GET.
     let mut state = app.engine.lock().unwrap().state.clone();
@@ -355,7 +398,7 @@ async fn handle_get_overview(
     } else {
         Vec::new()
     };
-    Json(Overview {
+    Overview {
         state,
         briefing,
         retest,
@@ -364,7 +407,7 @@ async fn handle_get_overview(
         config,
         memory,
         toolchain,
-    })
+    }
 }
 
 async fn handle_get_state(State(app): State<SharedAppState>) -> Json<serde_json::Value> {
