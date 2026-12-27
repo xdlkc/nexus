@@ -158,6 +158,10 @@ pub fn build_http_router(state: SharedAppState) -> Router {
         .route("/api/tickets/{id}/answer", post(briefing::answer))
         .route("/api/tickets/{id}/aside", post(aside::ask))
         .route("/api/tickets/{id}/follow-up", post(briefing::follow_up))
+        .route(
+            "/api/tickets/{id}/visual-review",
+            post(briefing::visual::submit),
+        )
         .route("/api/tickets/{id}/diff", get(changes::diff))
         .route("/api/tickets/{id}/rework", post(changes::rework))
         .route(
@@ -293,6 +297,7 @@ async fn handle_get_overview(
         .filter_map(|ticket| {
             let mut item = ticket.brief_item()?;
             item.can_follow_up &= ticket.mandate.policy_version == state.policy_version;
+            item.can_annotate &= item.can_follow_up;
             Some((ticket.id.clone(), item))
         })
         .collect();

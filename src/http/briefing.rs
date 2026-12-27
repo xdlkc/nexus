@@ -1,3 +1,5 @@
+pub(super) mod visual;
+
 use super::{AxumPath, Engine, Json, SharedAppState, State, StatusCode, write_failure};
 use crate::core::briefing::{AnswerError, ReplyKind};
 use serde::Deserialize;
