@@ -134,3 +134,18 @@ export function when(day: string | null, today = localDay()) {
   if (day === today) return '今天跟进';
   return day < today ? day + ' · 已到期' : day + ' 跟进';
 }
+
+// Reading a question is not a decision. The default queue includes read items
+// above deliveries. A new result is still visible when other tickets await a decision.
+export function briefQueue(rows: BriefRow[], query: string, selected: string | null) {
+  const matches = filterBrief(rows, query);
+  const tabs = [
+    { label: '全部', items: matches },
+    { label: '待处理', items: matches.filter(needsAction) },
+    { label: '未读', items: matches.filter(row => !row.read) },
+    { label: '交付', items: matches.filter(row => !needsAction(row)) },
+    { label: '已读', items: matches.filter(row => row.read) },
+  ];
+  const current = tabs.find(tab => tab.label === selected) ?? tabs[0];
+  return { tabs, current, pendingRead: tabs[1].items.filter(row => row.read).length };
+}

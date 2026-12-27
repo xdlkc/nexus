@@ -5,6 +5,7 @@ import {
   submitTeamDispatch, targetsChanged, teamPresets, teamRoles, teamTicketLinks, type TeamPreview, type TeamTask,
 } from '../api/dependencies';
 import { usePolling } from '../api/usePolling';
+import { Modal } from './WorkspaceShell';
 import type { NexusOverview, TeamTickets } from '../types/nexus';
 
 interface Props {
@@ -68,15 +69,14 @@ export function TeamDispatch({ repo, initialTasks, overview, autoRefresh, onRefr
   }
 
   return (
-    <section aria-label="团队派发" className="@container max-h-[55dvh] shrink-0 overflow-y-auto border-b border-slate-800 bg-[#0c101b] px-4 py-2 text-xs sm:px-6">
+    <section aria-label="团队派发" className="max-h-[28dvh] shrink-0 overflow-y-auto border-b border-slate-800 bg-rail px-4 py-2 text-xs sm:px-6">
       <div className="flex flex-wrap items-center gap-2">
         <button
-          type="button" aria-expanded={expanded} disabled={pending || (!available && !expanded)}
-          onClick={() => setExpanded(!expanded)}
+          type="button" aria-haspopup="dialog" disabled={pending || !available}
+          onClick={() => setExpanded(true)}
           className="inline-flex items-center gap-1.5 rounded-lg border border-indigo-500/30 bg-indigo-500/15 px-2.5 py-1.5 font-medium text-indigo-200 hover:bg-indigo-500/25 disabled:opacity-50"
         >
-          {expanded ? <X className="size-3.5" /> : <GitFork className="size-3.5" />}
-          {expanded ? '收起派发' : '团队派发'}
+          <GitFork className="size-3.5" />团队派发
         </button>
         {expanded || !receipt ? (
           <span className="text-slate-400">
@@ -92,7 +92,7 @@ export function TeamDispatch({ repo, initialTasks, overview, autoRefresh, onRefr
                   className="inline-flex items-center gap-1 rounded-md bg-slate-800/80 px-2 py-1.5 text-slate-200 hover:bg-slate-700"
                 >
                   {link.role} <span className="font-mono text-indigo-300">{link.id}</span>
-                  {parent && <span className="text-[11px] text-slate-400">{prerequisiteLabel(parent)}</span>}
+                  {parent && <span className="text-xs text-slate-400">{prerequisiteLabel(parent)}</span>}
                   <ArrowUpRight className="size-3 text-slate-400" />
                 </button>
               );
@@ -105,61 +105,66 @@ export function TeamDispatch({ repo, initialTasks, overview, autoRefresh, onRefr
       </div>
 
       {expanded && (
-        <form onSubmit={submit} className="mt-3 space-y-3">
-          <h3 className="break-all font-semibold text-slate-200">{preview ? '确认派发计划' : '新建团队任务'} · {repo}</h3>
-          <div className="grid gap-2 @2xl:grid-cols-3">
-            {teamRoles.map((role, i) => {
-              const item = preview?.tasks[i];
-              return (
-                <div key={role} className="min-w-0 space-y-2 rounded-lg border border-slate-700 bg-slate-900/60 p-2.5">
-                  <div className="flex items-center gap-1.5 font-medium text-indigo-200">
-                    {i === 2 ? <GitMerge className="size-3.5" /> : <GitFork className="size-3.5" />}
-                    {role}
-                    <span className="ml-auto text-[11px] text-slate-400">{i === 2 ? '等待 A + B 合并' : '确认后入队'}</span>
+        <Modal label="团队派发" className="@container team-sheet" onClose={() => { if (!pending) setExpanded(false); }}>
+          <div className="modal-head">
+            <h2>{preview ? '确认派发计划' : '新建团队任务'} · {repo}</h2>
+            <button type="button" className="icon-btn" aria-label="收起派发" disabled={pending} onClick={() => setExpanded(false)}><X /></button>
+          </div>
+          <form onSubmit={submit} className="space-y-4 p-3 text-sm sm:p-5">
+            <div className="grid gap-2 @2xl:grid-cols-3">
+              {teamRoles.map((role, i) => {
+                const item = preview?.tasks[i];
+                return (
+                  <div key={role} className="min-w-0 space-y-2 rounded-lg border border-slate-700 bg-slate-900/60 p-2.5">
+                    <div className="flex items-center gap-1.5 font-medium text-indigo-200">
+                      {i === 2 ? <GitMerge className="size-3.5" /> : <GitFork className="size-3.5" />}
+                      {role}
+                      <span className="ml-auto text-xs text-slate-400">{i === 2 ? '等待 A + B 合并' : '确认后入队'}</span>
+                    </div>
+                    {item ? (
+                      <>
+                        <p className="whitespace-pre-wrap break-words text-slate-100">{item.task.brief}</p>
+                        <p className="font-mono text-xs text-indigo-300">
+                          {item.target.harness} · {item.target.provider}/{item.target.model} · {item.target.think_effort}
+                        </p>
+                      </>
+                    ) : (
+                      <>
+                        <textarea
+                          required autoFocus={i === 0 && matchMedia('(pointer: fine)').matches} rows={2} aria-label={role + '任务'}
+                          placeholder={hints[i]} value={draft[i].brief} onChange={e => update(i, { brief: e.target.value })}
+                          className="block w-full resize-y rounded-md border border-slate-700 bg-field p-2 text-slate-100 focus:border-indigo-500 focus:outline-none"
+                        />
+                        <select
+                          aria-label={role + '执行预设'} value={draft[i].preset_id}
+                          onChange={e => update(i, { preset_id: e.target.value })}
+                          className="w-full rounded-md border border-slate-700 bg-field p-1.5 text-slate-200"
+                        >
+                          {!presets.some(p => p.id === draft[i].preset_id) && (
+                            <option disabled value={draft[i].preset_id}>预设不可用，请重新选择</option>
+                          )}
+                          {presets.map(({ id, label, target }) => <option key={id} value={id}>{label} · {target.model}</option>)}
+                        </select>
+                      </>
+                    )}
                   </div>
-                  {item ? (
-                    <>
-                      <p className="whitespace-pre-wrap break-words text-slate-100">{item.task.brief}</p>
-                      <p className="break-all font-mono text-[11px] text-indigo-300">
-                        {item.target.harness} · {item.target.provider}/{item.target.model} · {item.target.think_effort}
-                      </p>
-                    </>
-                  ) : (
-                    <>
-                      <textarea
-                        required autoFocus={i === 0} rows={2} aria-label={role + '任务'}
-                        placeholder={hints[i]} value={draft[i].brief} onChange={e => update(i, { brief: e.target.value })}
-                        className="block w-full resize-y rounded-md border border-slate-700 bg-[#070a10] p-2 text-slate-100 focus:border-indigo-500 focus:outline-none"
-                      />
-                      <select
-                        aria-label={role + '执行预设'} value={draft[i].preset_id}
-                        onChange={e => update(i, { preset_id: e.target.value })}
-                        className="w-full rounded-md border border-slate-700 bg-[#070a10] p-1.5 text-slate-200"
-                      >
-                        {!presets.some(p => p.id === draft[i].preset_id) && (
-                          <option disabled value={draft[i].preset_id}>预设不可用，请重新选择</option>
-                        )}
-                        {presets.map(({ id, label, target }) => <option key={id} value={id}>{label} · {target.model}</option>)}
-                      </select>
-                    </>
-                  )}
-                </div>
-              );
-            })}
-          </div>
-          {failure && <p role="alert" className="text-rose-300">{failure}</p>}
-          {stale && !failure && !pending && <p role="alert" className="text-amber-300">执行预设已更新，请重新预览后确认。</p>}
-          <div className="flex items-center justify-end gap-3">
-            {preview && (
-              <button type="button" disabled={pending} className="text-slate-300 hover:text-white"
-                onClick={() => { setPreview(null); setFailure(''); }}>返回编辑</button>
-            )}
-            <button type="submit" disabled={pending || !available || draft.some(task => !task.brief.trim())}
-              className="rounded-lg bg-indigo-600 px-3 py-1.5 font-medium text-white hover:bg-indigo-500 disabled:opacity-50">
-              {pending ? '派发中…' : !preview ? '预览派发计划' : stale ? '重新预览' : failure ? '重试派发' : '确认派发三张工单'}
-            </button>
-          </div>
-        </form>
+                );
+              })}
+            </div>
+            {failure && <p role="alert" className="text-rose-300">{failure}</p>}
+            {stale && !failure && !pending && <p role="alert" className="text-amber-300">执行预设已更新，请重新预览后确认。</p>}
+            <div className="flex items-center justify-end gap-3">
+              {preview && (
+                <button type="button" disabled={pending} className="text-slate-300 hover:text-white"
+                  onClick={() => { setPreview(null); setFailure(''); }}>返回编辑</button>
+              )}
+              <button type="submit" disabled={pending || !available || draft.some(task => !task.brief.trim())}
+                className="primary">
+                {pending ? '派发中…' : !preview ? '预览派发计划' : stale ? '重新预览' : failure ? '重试派发' : '确认派发三张工单'}
+              </button>
+            </div>
+          </form>
+        </Modal>
       )}
     </section>
   );

@@ -85,3 +85,27 @@ test('only the exact version and answer go to the intended ticket, and receipts 
   await api.answerQuestion(target,' A ');
   for(const call of calls) assert.deepEqual(call,['/api/tickets/tkt-1/answer','POST',{revision:first,answer:'A'}]);
 });
+
+test('the default queue keeps read decisions ahead of new deliveries and shows blocked work', () => {
+  const rows = api.briefRows(['review','ask','done','blocked'].map(thread), {
+    review:item('review',3), ask:item('question'), done:item('merged',5), blocked:item('blocked',2),
+  }, new Map([['ask',first]]));
+  const queue = api.briefQueue(rows, '', null);
+  assert.deepEqual(queue.current.items.map(row => row.key), ['ask','blocked','review','done']);
+  assert.equal(queue.pendingRead, 1);
+  assert.deepEqual(api.briefQueue(rows, '', '待处理').current.items.map(row => row.key), ['ask','blocked','review']);
+  assert.deepEqual(api.briefQueue(rows, '', '未读').current.items.map(row => row.key), ['blocked','review','done']);
+  assert.deepEqual(api.briefQueue(rows, '', '已读').current.items.map(row => row.key), ['ask']);
+});
+
+test('briefing filters respect a deliberate empty selection and update all counts together', () => {
+  const rows = api.briefRows(['todo','done'].map(thread), {
+    todo:item('question'), done:item('completed'),
+  }, new Map());
+  const queue = api.briefQueue(rows, 'DONE', '待处理');
+  assert.deepEqual(queue.current.items, []);
+  assert.deepEqual(queue.tabs.map(tab => [tab.label,tab.items.length]), [
+    ['全部',1],['待处理',0],['未读',1],['交付',1],['已读',0],
+  ]);
+  assert.equal(api.briefQueue(rows, 'DONE', null).current.items[0].key, 'done');
+});

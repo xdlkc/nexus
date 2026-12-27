@@ -7,7 +7,7 @@ import {
 import { usePolling } from '../api/usePolling';
 
 const sources: Record<string, string> = { feishu: '飞书', dingtalk: '钉钉', github: 'GitHub' };
-const field = 'mt-1 w-full rounded-lg border border-slate-700/80 bg-[#070a10] px-3 py-2 text-slate-100 focus:outline-indigo-400';
+const field = 'mt-1 w-full rounded-lg border border-slate-700/80 bg-field px-3 py-2 text-slate-100 focus:outline-indigo-400';
 const time = (at: string) => new Date(at).toLocaleString('zh-CN', { dateStyle: 'short', timeStyle: 'short' });
 
 export function SignalInbox({ autoRefresh, onResolved }: {
@@ -19,7 +19,7 @@ export function SignalInbox({ autoRefresh, onResolved }: {
   const resolved = data?.signals.filter(signal => signal.status !== 'pending') ?? [];
 
   return (
-    <section aria-label="信号收件箱" className="rounded-2xl border border-slate-800/90 bg-[#0b0f17] text-xs text-slate-300">
+    <section aria-label="信号收件箱" className="rounded-2xl border border-slate-800/90 bg-panel text-xs text-slate-300">
       <div className="flex items-start justify-between gap-3 p-4 sm:p-5">
         <div>
           <h2 className="flex flex-wrap items-center gap-2 text-base font-semibold text-white">
@@ -111,7 +111,7 @@ function SignalReview({ signal, list, startOpen, onResolved }: {
         <div className="grid min-w-0 gap-5 px-4 pb-5 sm:px-5 xl:grid-cols-2">
           <div className="min-w-0 space-y-3">
             <div className="break-all font-mono text-[11px] text-slate-400">{signal.source_id} · {signal.thread_key}</div>
-            <ol aria-label="来源会话" className="max-h-64 space-y-3 overflow-y-auto rounded-xl border border-slate-800 bg-[#080b12] p-3.5">
+            <ol aria-label="来源会话" className="max-h-64 space-y-3 overflow-y-auto rounded-xl border border-slate-800 bg-field p-3.5">
               {signal.conversation.map(message => (
                 <li key={message.id}>
                   <div className="mb-1 flex flex-wrap justify-between gap-1 text-[11px]">

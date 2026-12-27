@@ -104,12 +104,12 @@ export default function WorkPlans({ initial, overview, rows, onClose, onSaved, o
   const hasBack = page !== 'list' && (page !== 'new' || !!digest?.revision);
 
   return <dialog ref={dialog} aria-labelledby="plans-title" onCancel={e => { e.preventDefault(); close(); }}
-    className="fixed inset-0 m-auto max-h-[94dvh] w-[min(96vw,860px)] max-w-[96vw] overflow-hidden rounded-2xl border border-slate-700 bg-[#0c1321] text-slate-100 shadow-xl backdrop:bg-black/75">
+    className="fixed inset-0 m-auto max-h-[94dvh] w-[min(96vw,860px)] max-w-[96vw] overflow-hidden rounded-2xl border border-slate-700 bg-overlay text-slate-100 backdrop:bg-black/65">
     <div className="flex max-h-[93dvh] flex-col [overflow-wrap:anywhere]">
       <header className="flex shrink-0 items-center gap-2 border-b border-slate-800 px-2 py-2 sm:px-4">
         {hasBack ? <button type="button" className={action} disabled={busy} onClick={() => go(back)}>
           <ArrowLeft className="size-4" />{back === 'list' ? '全部托付' : '返回'}
-        </button> : <ListChecks className="ml-2 size-5 text-cyan-200" />}
+        </button> : <ListChecks className="ml-2 size-5 text-indigo-200" />}
         <h2 id="plans-title" className="text-sm font-semibold text-white sm:text-base">{title}</h2>
         {busy && <span role="status" className={small}>同步中…</span>}
         <button type="button" aria-label="关闭多件托付" disabled={busy} className={action + ' ml-auto'} onClick={close}><X className="size-5" /></button>
@@ -151,7 +151,7 @@ function PlanList({ plans, onRead, onNew }: { plans: PlanSummary[] | null; onRea
       const group = filtered?.filter(p => (p.remaining === 0) === finished);
       return group?.length ? <section key={String(finished)} className="space-y-2">
         <h3 className={small}>{finished ? '已完成' : '跟进中 · 按最近跟进日排序'}</h3>
-        {group.map(p => <button key={p.id} type="button" className={panel + ' flex w-full items-center gap-3 text-left hover:border-cyan-400/70'}
+        {group.map(p => <button key={p.id} type="button" className={panel + ' flex w-full items-center gap-3 text-left hover:border-indigo-400/70'}
           onClick={() => onRead(p.id)}>
           <span className="min-w-0 flex-1">
             <span className="block text-sm font-semibold text-white">{p.title}</span>
@@ -159,7 +159,7 @@ function PlanList({ plans, onRead, onNew }: { plans: PlanSummary[] | null; onRea
               {finished ? '更新于 ' + new Date(p.updated_at).toLocaleDateString('zh-CN') : when(p.next_on)}
             </span>
           </span>
-          <span className="text-xs text-cyan-200">{p.total - p.remaining}/{p.total} 完成</span>
+          <span className="text-xs text-indigo-200">{p.total - p.remaining}/{p.total} 完成</span>
           <ChevronRight className="size-4 text-slate-400" />
         </button>)}
       </section> : null;
@@ -175,7 +175,7 @@ function Progress({ plan, overview, rows, stale }: Pick<Props, 'overview' | 'row
   return <div className="space-y-3">
     <p className={small}>默认汇总当前事项、日期、进展和工单号。分享前请检查内容。</p>
     {plan.items.some(item => item.ticket_id) && <label className="flex min-h-10 items-center gap-2 text-sm">
-      <input type="checkbox" className="size-4 accent-cyan-200" checked={withReports !== null} onChange={e => {
+      <input type="checkbox" className="size-4 accent-indigo-200" checked={withReports !== null} onChange={e => {
         setStatus('');
         setWithReports(e.target.checked ? progressText(plan, { tickets: overview.state.tickets, rows }) : null);
       }} />附上勾选时的工单简报和上次答复
@@ -186,7 +186,7 @@ function Progress({ plan, overview, rows, stale }: Pick<Props, 'overview' | 'row
         try { await navigator.clipboard.writeText(text); setStatus('已复制进展清单'); }
         catch { setStatus('无法读写剪贴板，请在上方手动复制。'); }
       }}><Copy className="size-4" />复制清单</button>
-      <span role="status" className="text-sm text-cyan-200">{status}</span>
+      <span role="status" className="text-sm text-indigo-200">{status}</span>
     </div>
   </div>;
 }
@@ -207,21 +207,21 @@ function PlanView({ plan, rows, overview, onOpen, onAnswer, go, save, notice, st
   return <div className="space-y-3">
     <div className="flex flex-wrap items-center gap-2">
       <h3 className="mr-auto text-lg font-semibold text-white">{plan.title}</h3>
-      <span className="text-sm font-medium text-cyan-200">{done === plan.items.length ? '全部完成' : '已完成'} {done}/{plan.items.length}</span>
+      <span className="text-sm font-medium text-indigo-200">{done === plan.items.length ? '全部完成' : '已完成'} {done}/{plan.items.length}</span>
     </div>
     <div className="flex gap-1.5" aria-hidden>{plan.items.map((item, i) => <span key={i}
-      className={'h-1 flex-1 rounded-full ' + (item.current.done ? 'bg-cyan-300' : 'bg-slate-700')} />)}</div>
+      className={'h-1 flex-1 rounded-full ' + (item.current.done ? 'bg-indigo-300' : 'bg-slate-700')} />)}</div>
     <div className="flex flex-wrap items-center gap-1">
       <details className="mr-auto text-sm text-slate-300 open:w-full">
-        <summary className="cursor-pointer py-2 text-cyan-200">查看原话</summary>
-        <p className="whitespace-pre-wrap border-l-2 border-cyan-600 pl-3 leading-6">{plan.source}</p>
+        <summary className="cursor-pointer py-2 text-indigo-200">查看原话</summary>
+        <p className="whitespace-pre-wrap border-l-2 border-indigo-600 pl-3 leading-6">{plan.source}</p>
       </details>
       <button type="button" className={action} disabled={stale} onClick={() => go('summary')}><Copy className="size-4" />汇总进展</button>
       {available && canSend && <button type="button" className={primary} disabled={stale} onClick={() => go('dispatch')}>
         <Send className="size-4" />选择派发
       </button>}
     </div>
-    {notice && <p role="status" className="text-[13px] text-cyan-200">{notice}</p>}
+    {notice && <p role="status" className="text-[13px] text-indigo-200">{notice}</p>}
     {plan.items.map(({ current: entry, ticket_id: id }, i) => {
       const ticket = id ? overview.state.tickets[id] : undefined;
       const row = id ? rows.get(id) : undefined;
@@ -231,7 +231,7 @@ function PlanView({ plan, rows, overview, onOpen, onAnswer, go, save, notice, st
       return <article key={i} aria-label={label} className={panel + (entry.done ? ' !border-emerald-400/30' : '')}>
         <div className="flex items-start gap-2.5">
           <span className={'mt-0.5 inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-lg font-mono text-xs ' +
-            (entry.done ? 'bg-emerald-300/10 text-emerald-300' : 'bg-cyan-300/10 text-cyan-200')}>
+            (entry.done ? 'bg-emerald-300/10 text-emerald-300' : 'bg-indigo-300/10 text-indigo-200')}>
             {entry.done ? <Check className="size-4" /> : '0' + (i + 1)}
           </span>
           <div className="min-w-0 flex-1">
@@ -239,13 +239,13 @@ function PlanView({ plan, rows, overview, onOpen, onAnswer, go, save, notice, st
             {entry.note && <p className="mt-1.5 whitespace-pre-wrap text-sm leading-6 text-slate-300">{entry.note}</p>}
           </div>
         </div>
-        {id && <div className="mt-2 space-y-2 rounded-lg border border-slate-700/70 bg-[#0b1120] p-2.5">
+        {id && <div className="mt-2 space-y-2 rounded-lg border border-slate-700/70 bg-panel p-2.5">
           <div className="flex flex-wrap items-center gap-2 text-xs">
             <span className="font-mono text-indigo-200">{ticket?.repo} · {id}</span>
             <span className={'mr-auto ' + (row?.kind === 'completed' || row?.kind === 'merged' ? 'text-emerald-200' : 'text-amber-200')}>{status}</span>
             <button type="button" className={action} disabled={!ticket} onClick={() => onOpen(id)}>工单话题 <ArrowRight className="size-3.5" /></button>
           </div>
-          {instruction && <p className="line-clamp-3 whitespace-pre-wrap text-xs leading-5 text-cyan-100">上次确认 · {instruction}</p>}
+          {instruction && <p className="line-clamp-3 whitespace-pre-wrap text-xs leading-5 text-indigo-100">上次确认 · {instruction}</p>}
           {row?.summary && <p className="line-clamp-4 whitespace-pre-wrap text-sm leading-6 text-slate-200">{row.summary}</p>}
           {row?.question && <p className="whitespace-pre-wrap text-sm text-amber-100">{row.question}</p>}
           {row && (row.can_answer || row.can_follow_up) && <button type="button" className={action + ' bg-indigo-500/20 text-indigo-100'}
@@ -258,7 +258,7 @@ function PlanView({ plan, rows, overview, onOpen, onAnswer, go, save, notice, st
           <button type="button" className={action} disabled={stale} onClick={() => go(i)}>
             <PencilLine className="size-3.5" />改期与进展
           </button>
-          <button type="button" className={action + ' bg-slate-800/80 text-cyan-100'} disabled={stale}
+          <button type="button" className={action + ' bg-slate-800/80 text-indigo-100'} disabled={stale}
             onClick={() => save(() => editItem(plan, i, { ...entry, done: !entry.done }),
               label + (entry.done ? '已重新跟进。' : '已标完成。') + (id ? '工单状态保持不变。' : ''))}>
             {entry.done ? <Undo2 className="size-4" /> : <Check className="size-4" />}{entry.done ? '重新跟进' : '标完成'}
@@ -286,7 +286,7 @@ function DispatchPlan({ plan, overview, stale, onSend }: {
   return <div className="space-y-4">
     <h3 className="font-semibold">{plan.title} · {preview ? '确认这次派发' : '勾选要交给执行者的事项'}</h3>
     {preview ? <>
-      <p className="text-sm text-cyan-100">{preview.repo} · {preview.target.harness} · {preview.target.provider}/{preview.target.model} · {preview.target.think_effort}</p>
+      <p className="text-sm text-indigo-100">{preview.repo} · {preview.target.harness} · {preview.target.provider}/{preview.target.model} · {preview.target.think_effort}</p>
       {preview.items.map(item => <div className={panel} key={item.index}>
         <p className={small}>第 {item.index + 1} 件 · 独立工单</p>
         <p className="mt-1 whitespace-pre-wrap text-sm">{item.brief}</p>
@@ -307,8 +307,8 @@ function DispatchPlan({ plan, overview, stale, onSend }: {
         </label>
       </div>
       {plan.items.map((item, index) => item.ticket_id || item.current.done ? null : (
-        <label key={index} className={panel + ' flex cursor-pointer items-start gap-3 has-checked:border-cyan-300/60'}>
-          <input type="checkbox" checked={selection.includes(index)} className="mt-0.5 size-4 shrink-0 accent-cyan-200"
+        <label key={index} className={panel + ' flex cursor-pointer items-start gap-3 has-checked:border-indigo-300/60'}>
+          <input type="checkbox" checked={selection.includes(index)} className="mt-0.5 size-4 shrink-0 accent-indigo-200"
             onChange={e => setSelection(e.target.checked ? [...selection, index].sort() : selection.filter(i => i !== index))} />
           <span className="whitespace-pre-wrap text-sm">{item.current.brief}</span>
         </label>

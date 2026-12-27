@@ -32,7 +32,7 @@ export function ApprovalInbox({ requests, onResolved }: {
     <ApprovalCard key={request.id} request={request} onResolved={onResolved} />
   );
   return (
-    <section aria-label="发布审批" className="rounded-2xl border border-amber-500/30 bg-[#12131c] text-xs text-slate-300">
+    <section aria-label="发布审批" className="rounded-2xl border border-amber-500/30 bg-panel text-xs text-slate-300">
       <div className="flex flex-wrap items-center gap-2 px-4 py-3">
         <ShieldCheck size={16} className="text-amber-300" />
         <h2 className="text-sm font-semibold text-white">发布审批</h2>
@@ -110,7 +110,7 @@ function ApprovalCard({ request, onResolved }: {
       {status === 'pending' && item.web_enabled && (
         <fieldset disabled={!!busy} className="flex flex-wrap items-center gap-2 pt-1">
           <input type="password" autoComplete="off" aria-label="发布审批凭据" placeholder="输入本次审批的操作员凭据"
-            className="min-w-0 flex-1 basis-52 rounded-lg border border-slate-700 bg-[#070a10] px-3 py-2 focus:outline-amber-400"
+            className="min-w-0 flex-1 basis-52 rounded-lg border border-slate-700 bg-field px-3 py-2 focus:outline-amber-400"
             value={credential} onChange={e => { setCredential(e.target.value); setError(''); }} />
           <button type="button" disabled={!credential} onClick={() => void decide('reject')}
             className="rounded-lg border border-slate-700 px-3 py-2 text-rose-300 enabled:hover:bg-slate-800 disabled:opacity-50">

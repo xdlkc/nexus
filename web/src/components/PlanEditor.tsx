@@ -2,10 +2,10 @@ import { useState } from 'react';
 import { ArrowUpToLine, CalendarDays, Plus, RotateCcw, Trash2 } from 'lucide-react';
 import { editItem, localDay, mergePrevious, planId, preparePlan, sameEntry, sampleSource, savePlan, splitItems, type Draft, type Entry, type Plan } from '../api/plans';
 
-export const primary = 'inline-flex min-h-10 items-center justify-center gap-2 rounded-lg bg-cyan-200 px-4 text-sm font-semibold text-slate-950 hover:bg-cyan-100';
+export const primary = 'inline-flex min-h-10 items-center justify-center gap-2 rounded-lg bg-indigo-200 px-4 text-sm font-semibold text-slate-950 hover:bg-indigo-100';
 export const action = 'inline-flex min-h-10 items-center justify-center gap-1.5 rounded-lg px-2.5 text-[13px] font-medium text-slate-200 hover:bg-slate-800 hover:text-white';
-export const input = 'block w-full min-w-0 rounded-lg border border-slate-700 bg-[#090e19] px-3 py-2 text-sm font-normal leading-6 text-white focus:border-cyan-300 focus:outline-none';
-export const panel = 'min-w-0 rounded-xl border border-slate-700/80 bg-[#111a2b] p-3 sm:p-4';
+export const input = 'block w-full min-w-0 rounded-lg border border-slate-700 bg-field px-3 py-2 text-sm font-normal leading-6 text-white focus:border-indigo-300 focus:outline-none';
+export const panel = 'min-w-0 rounded-xl border border-slate-700/80 bg-hover p-3 sm:p-4';
 export const small = 'text-xs leading-5 text-slate-400';
 
 interface FormProps {
@@ -16,13 +16,13 @@ interface FormProps {
 
 function Calendar({ value, onChange, label }: { value: string | null; onChange: (day: string | null) => void; label: string }) {
   return <div className="flex flex-wrap items-center gap-1">
-    <label className="inline-flex min-h-10 max-w-full items-center gap-1.5 rounded-lg border border-slate-700 bg-[#090e19] px-2 text-xs text-slate-200">
+    <label className="inline-flex min-h-10 max-w-full items-center gap-1.5 rounded-lg border border-slate-700 bg-field px-2 text-xs text-slate-200">
       <CalendarDays className="size-3.5 text-slate-400" />
       <input type="date" aria-label={label + '跟进日'} value={value || ''} min="0001-01-01" max="9999-12-31"
         className="w-[120px] bg-transparent [color-scheme:dark]" onChange={e => onChange(e.target.value || null)} />
     </label>
-    <button type="button" className={action + ' px-1.5 text-cyan-200'} onClick={() => onChange(localDay())}>今天</button>
-    <button type="button" className={action + ' px-1.5 text-cyan-200'} onClick={() => onChange(localDay(new Date(), true))}>下周一</button>
+    <button type="button" className={action + ' px-1.5 text-indigo-200'} onClick={() => onChange(localDay())}>今天</button>
+    <button type="button" className={action + ' px-1.5 text-indigo-200'} onClick={() => onChange(localDay(new Date(), true))}>下周一</button>
     {value && <button type="button" className={action + ' px-1.5'} onClick={() => onChange(null)}>清除</button>}
   </div>;
 }
@@ -58,8 +58,8 @@ export function CreatePlan({ initial, onDirty, onSave }: FormProps & { initial: 
       <div className="space-y-3 md:sticky md:top-0">
         <div className="flex items-center justify-between">
           <label htmlFor="plan-source" className="text-base font-semibold text-white">把几件事一起说</label>
-          {custom ? <button type="button" className={action + ' text-cyan-200'} onClick={() => reset(source)}>重写原话</button>
-            : <button type="button" className={action + ' text-cyan-200'} onClick={() => reset(source === sampleSource ? '' : sampleSource)}>
+          {custom ? <button type="button" className={action + ' text-indigo-200'} onClick={() => reset(source)}>重写原话</button>
+            : <button type="button" className={action + ' text-indigo-200'} onClick={() => reset(source === sampleSource ? '' : sampleSource)}>
               {source === sampleSource ? '清空示例' : '填入示例'}
             </button>}
         </div>
@@ -73,7 +73,7 @@ export function CreatePlan({ initial, onDirty, onSave }: FormProps & { initial: 
       </div>
       <div className="min-w-0 space-y-2.5">
         <div className="flex items-center justify-between">
-          <h3 className="font-semibold text-cyan-100">分开跟进 · {items.length} 件</h3>
+          <h3 className="font-semibold text-indigo-100">分开跟进 · {items.length} 件</h3>
           <button type="button" className={action} disabled={items.length >= 8 || !source.trim()} onClick={() => change([...items, { brief: '', revisit_on: null }])}>
             <Plus className="size-4" />添一件
           </button>
@@ -84,7 +84,7 @@ export function CreatePlan({ initial, onDirty, onSave }: FormProps & { initial: 
           const label = '第 ' + (i + 1) + ' 件';
           return <div key={i} className={panel + ' !py-2'}>
             <div className="flex items-center gap-1">
-              <span className="font-mono text-xs font-semibold text-cyan-300">0{i + 1}</span>
+              <span className="font-mono text-xs font-semibold text-indigo-300">0{i + 1}</span>
               <span className="mr-auto" />
               {i > 0 && <button type="button" className={action + ' text-xs'} title="日期优先保留上一件的设置" aria-label={label + '并入上一件'}
                 onClick={() => change(mergePrevious(items, i))}><ArrowUpToLine className="size-3.5" />并入上一件</button>}
@@ -129,10 +129,10 @@ export function EditPlanItem({ plan, index, onDirty, onSave, stale }: FormProps 
         onChange={e => update({ note: e.target.value })} />
     </label>
     <label className="inline-flex min-h-10 items-center gap-2 text-sm">
-      <input type="checkbox" checked={entry.done} className="size-4 accent-cyan-200" onChange={e => update({ done: e.target.checked })} />已完成，移出待跟进
+      <input type="checkbox" checked={entry.done} className="size-4 accent-indigo-200" onChange={e => update({ done: e.target.checked })} />已完成，移出待跟进
     </label>
     {item.history.length > 0 && <details className={panel}>
-      <summary className="cursor-pointer text-sm text-cyan-200">之前的记录 · {item.history.length} 版</summary>
+      <summary className="cursor-pointer text-sm text-indigo-200">之前的记录 · {item.history.length} 版</summary>
       {item.history.map((old, i) => <div key={i} className="mt-3 border-t border-slate-700 pt-3 text-sm">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <span className={small}>{i === 0 ? '上一版' : '再往前 ' + i + ' 版'} · {old.done ? '已完成' : '跟进中'} · {old.revisit_on || '未定日期'}</span>

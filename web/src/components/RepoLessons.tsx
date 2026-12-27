@@ -31,7 +31,7 @@ export function RepoLessons({ config, tickets, autoRefresh, onEvidence }: Props)
         </h3>
         {repo && (
           <select aria-label="选择经验仓库" value={repo} onChange={event => setSelection(event.target.value)}
-            className="max-w-full rounded-lg border border-slate-700 bg-[#080b11] px-3 py-2 text-slate-200">
+            className="max-w-full rounded-lg border border-slate-700 bg-field px-3 py-2 text-slate-200">
             {repos.map(name => <option key={name} value={name}>{name}</option>)}
           </select>
         )}
@@ -100,7 +100,7 @@ export function LessonList({ lessons, repo, tickets, saving, onToggle, onEvidenc
   return (
     <ol className="space-y-3">
       {lessons.map(lesson => (
-        <li key={lesson.fingerprint} className="rounded-xl border border-slate-800 bg-[#070a10] p-4">
+        <li key={lesson.fingerprint} className="rounded-xl border border-slate-800 bg-field p-4">
           <div className="flex flex-wrap items-center gap-2">
             <span className="font-medium text-indigo-300">{categoryLabels[lesson.category]}</span>
             <span className="text-slate-400">恢复 {lesson.successes} 次 · 失败 {lesson.failures} 次</span>

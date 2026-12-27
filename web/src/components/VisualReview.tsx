@@ -6,8 +6,8 @@ import { downloadPicture, localPicture, sampleLabel, samplePicture, type Picture
 
 const button = 'inline-flex min-h-10 items-center justify-center gap-1.5 rounded-lg px-3 text-sm font-medium';
 const action = button + ' border border-slate-700 text-slate-200 hover:bg-slate-800';
-const primary = button + ' bg-indigo-600 text-white hover:bg-indigo-500';
-const field = 'min-h-10 w-full min-w-0 rounded-lg border border-slate-700 bg-[#090e1a] px-3 py-2 text-sm text-white focus:border-indigo-400 focus:outline-none';
+const primary = 'primary min-h-10';
+const field = 'min-h-10 w-full min-w-0 rounded-lg border border-slate-700 bg-field px-3 py-2 text-sm text-white focus:border-indigo-400 focus:outline-none';
 
 interface Props {
   initial?: BriefRow;
@@ -152,8 +152,8 @@ export default function VisualReview({ initial, rows, onClose, onRefresh, onThre
       const file = e.clipboardData.files[0];
       if (file && !preview) { e.preventDefault(); load(file); }
     }}
-    className="fixed inset-0 m-auto max-h-[95dvh] w-[min(96vw,980px)] overflow-y-auto rounded-2xl border border-slate-700 bg-[#101625] text-slate-100 shadow-2xl backdrop:bg-black/75">
-    <header className="sticky top-0 z-20 flex items-center gap-2 border-b border-slate-800 bg-[#101625] px-3 py-2 sm:px-5 sm:py-3">
+    className="fixed inset-0 m-auto max-h-[95dvh] w-[min(96vw,980px)] overflow-y-auto rounded-2xl border border-slate-700 bg-overlay text-slate-100 backdrop:bg-black/65">
+    <header className="sticky top-0 z-20 flex items-center gap-2 border-b border-slate-800 bg-overlay px-3 py-2 sm:px-5 sm:py-3">
       <Crosshair className="size-5 shrink-0 text-rose-300" />
       <h2 id="visual-title" className="shrink-0 font-semibold">{preview ? '批注清单' : '看图提改'}</h2>
       {preview && target && <span className="min-w-0 flex-1 truncate text-xs text-indigo-200">
@@ -192,7 +192,7 @@ export default function VisualReview({ initial, rows, onClose, onRefresh, onThre
 
           {preview ? <div className="min-w-0 space-y-3">
             <h3 className="text-sm font-medium text-rose-200">{target ? '仅交回以下文字' : sample ? '示例工单将收到以下文字' : '可复制的修改意见'}</h3>
-            <div aria-label="批注文字预览" className="whitespace-pre-wrap break-words rounded-xl border border-slate-700 bg-[#090e1a] p-3 text-sm leading-6 text-slate-100">{preview}</div>
+            <div aria-label="批注文字预览" className="whitespace-pre-wrap break-words rounded-xl border border-slate-700 bg-field p-3 text-sm leading-6 text-slate-100">{preview}</div>
             <div className="flex flex-wrap gap-2">
               <button type="button" className={action} disabled={busy} onClick={() => void run(async () => {
                 try { await navigator.clipboard.writeText(preview); } catch { throw new Error('无法访问剪贴板，请在预览里手动复制'); }
@@ -216,7 +216,7 @@ export default function VisualReview({ initial, rows, onClose, onRefresh, onThre
                 : '给每处标记写上控件名称和改法。执行者只会看到文字。'}</p>
               {sample && <button type="button" disabled={busy} className={action + ' mt-3'} onClick={() => point(646, 174)}>
                 <MapPin className="size-4 text-rose-300" />标记「重试」</button>}
-            </div> : <div ref={editor} className="space-y-2 rounded-xl border border-slate-700 bg-[#0c1120] p-3">
+            </div> : <div ref={editor} className="space-y-2 rounded-xl border border-slate-700 bg-panel p-3">
               <div className="flex flex-wrap items-center gap-1" aria-label="选择批注">
                 {pins.map((p, i) => <button key={i} type="button" disabled={busy} aria-pressed={selected === i} aria-label={`编辑第 ${i + 1} 处`}
                   onClick={() => select(i)} className="size-9 rounded-lg bg-slate-800 text-sm aria-pressed:bg-rose-600 aria-pressed:text-white">
@@ -300,7 +300,7 @@ function Board({ picture: { canvas }, pins, active, moving, readOnly, onPoint, o
   const style = ({ x, y }: { x: number; y: number }) => ({
     left: `${100 * (x + .5) / canvas.width}%`, top: `${100 * (y + .5) / canvas.height}%`,
   });
-  return <div className="rounded-xl border border-slate-700 bg-[#090e1a]">
+  return <div className="rounded-xl border border-slate-700 bg-field">
     <div className="flex items-center gap-2 px-3 pt-1 text-xs text-slate-300">
       <span className="font-mono">{canvas.width} × {canvas.height}</span>
       <span className="text-rose-200">{pins.length} / {maxPins} 处</span>
@@ -341,8 +341,8 @@ function Board({ picture: { canvas }, pins, active, moving, readOnly, onPoint, o
         </svg>
         {positions.map(({ badge }, i) => <button key={i} type="button" style={{ left: badge.x, top: badge.y }}
           aria-label={`标记 ${i + 1} ${pins[i].target}`} aria-pressed={!readOnly && i === active} onClick={() => onSelect(i)}
-          className={`absolute grid size-7 -translate-x-1/2 -translate-y-1/2 place-items-center rounded-full border-2 border-white bg-rose-700 text-sm font-bold text-white shadow-lg aria-pressed:z-10 aria-pressed:ring-4 aria-pressed:ring-rose-500/50 ${moving || readOnly ? 'pointer-events-none' : ''}`}
-          tabIndex={moving || readOnly ? -1 : 0}>{i + 1}</button>)}
+          className={`absolute grid size-7 -translate-x-1/2 -translate-y-1/2 place-items-center rounded-full border-2 border-white bg-rose-700 text-sm font-bold text-white shadow-lg aria-pressed:z-10 aria-pressed:ring-4 aria-pressed:ring-rose-500/50 ${moving || readOnly ? 'pointer-events-none disabled:opacity-100' : ''}`}
+          disabled={moving || readOnly}>{i + 1}</button>)}
       </div>
     </div>
   </div>;

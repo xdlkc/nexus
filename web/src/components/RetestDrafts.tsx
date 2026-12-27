@@ -4,10 +4,10 @@ import { examples, fields, initialPattern, insertField, preview, readBook, repos
   type Draft, type RetestBook, type RetestIndex, type Target } from '../api/retest';
 import { usePolling } from '../api/usePolling';
 
-const primary = 'inline-flex min-h-10 items-center justify-center gap-1.5 rounded-lg bg-indigo-600 px-3 text-sm font-medium text-white hover:bg-indigo-500';
+const primary = 'primary min-h-10';
 const action = 'inline-flex min-h-10 items-center justify-center gap-1.5 rounded-lg border border-slate-700 px-3 text-sm text-slate-200 hover:bg-slate-800';
-const select = 'min-h-10 min-w-0 max-w-full truncate rounded-lg border border-slate-700 bg-[#0a0f1c] px-2 text-sm text-slate-100';
-const input = 'block w-full resize-y rounded-xl border border-slate-700 bg-[#090e1a] p-3 text-sm leading-6 text-slate-100 focus:border-indigo-400 focus:outline-none';
+const select = 'min-h-10 min-w-0 max-w-full truncate rounded-lg border border-slate-700 bg-field px-2 text-sm text-slate-100';
+const input = 'block w-full resize-y rounded-xl border border-slate-700 bg-field p-3 text-sm leading-6 text-slate-100 focus:border-indigo-400 focus:outline-none';
 const demo: RetestBook = { repo: '', format: null, drafts: [], sources: [] };
 
 interface Props {
@@ -34,8 +34,8 @@ export default function RetestDialog({ index, target, onClose, onRefresh }: Prop
 
   return (
     <dialog ref={dialog} aria-labelledby="retest-title" onCancel={e => { e.preventDefault(); if (mayLeave()) onClose(); }}
-      className="fixed inset-0 m-auto max-h-[94dvh] w-[min(95vw,880px)] overflow-y-auto rounded-2xl border border-slate-700 bg-[#101625] text-slate-100 shadow-2xl backdrop:bg-black/75">
-      <div className="sticky top-0 z-10 flex items-center gap-3 border-b border-slate-800 bg-[#101625] px-4 py-3 sm:px-6">
+      className="fixed inset-0 m-auto max-h-[94dvh] w-[min(95vw,880px)] overflow-y-auto rounded-2xl border border-slate-700 bg-overlay text-slate-100 backdrop:bg-black/65">
+      <div className="sticky top-0 z-10 flex items-center gap-3 border-b border-slate-800 bg-overlay px-4 py-3 sm:px-6">
         <div className="rounded-xl bg-teal-400/10 p-2 text-teal-300"><ClipboardCheck className="size-5" /></div>
         <div className="min-w-0 flex-1">
           <h2 id="retest-title" className="font-semibold">复测草稿</h2>
@@ -200,7 +200,7 @@ function Book({ data, target, busy, setBusy, onDirty, onRefresh, status, onReloa
       <div className="space-y-2">
         <div className="flex flex-wrap items-center gap-2 text-xs text-slate-300">
           <GitMerge className="size-4 text-teal-300" />
-          {repo ? <a className="text-teal-200 hover:underline" href={`https://github.com/${repo}/pull/${draft.number}`} target="_blank" rel="noreferrer">PR #{draft.number} ↗</a>
+          {repo ? <a className="inline-flex items-center text-teal-200 hover:underline" href={`https://github.com/${repo}/pull/${draft.number}`} target="_blank" rel="noreferrer">PR #{draft.number} ↗</a>
             : <span>模拟合并 #{draft.number}</span>}
           <span>{draft.ticket_id}</span>
           {repo && <><span>沿用格式 v{draft.format_version}</span><time dateTime={draft.merged_at} className="ml-auto">{new Date(draft.merged_at).toLocaleString('zh-CN')}</time></>}

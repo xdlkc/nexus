@@ -3,6 +3,7 @@ import { usePolling, useWorkerTrace } from './api/usePolling';
 import { matchesTraceKind, traceStepKey } from './api/traceStream';
 import {
   Activity,
+  ArrowLeft,
   Bot,
   BookOpen,
   CheckCircle2,
@@ -13,7 +14,6 @@ import {
   GitPullRequest,
   Layers,
   MessageSquare,
-  Play,
   RefreshCw,
   Search,
   Send,
@@ -25,7 +25,6 @@ import {
   Trash2,
   Wrench,
   X,
-  Zap,
 } from 'lucide-react';
 import {
   dispatchSimulatedChat,
@@ -55,7 +54,8 @@ import { RepoLessons } from './components/RepoLessons';
 import { WorkspaceProfiles } from './components/WorkspaceProfiles';
 import { SearchableSelect } from './components/SearchableSelect';
 import { SignalInbox } from './components/SignalInbox';
-import { SlackWorkspace } from './components/SlackWorkspace';
+import { Workspace } from './components/Workspace';
+import { Brand, Breadcrumb, Modal, NavItem, PageHeading } from './components/WorkspaceShell';
 import {
   DEFAULT_TICKET_FILTERS,
   TICKET_HARNESSES,
@@ -67,14 +67,27 @@ import {
   type TicketFilters,
 } from './ticketViews';
 
-type ViewMode = 'workspace' | 'admin';
-type ActiveTab = 'tickets' | 'trajectory' | 'conversation' | 'decisions' | 'memory' | 'settings' | 'toolchain';
+const adminTabs = [
+  { id: 'tickets', label: '工单管理', icon: Layers },
+  { id: 'trajectory', label: '执行轨迹', icon: Terminal },
+  { id: 'conversation', label: '消息记录', icon: MessageSquare },
+  { id: 'decisions', label: '信号与路由', icon: Activity },
+  { id: 'settings', label: '设置与治理', icon: Settings },
+  { id: 'memory', label: '记忆与仓库经验', icon: BookOpen },
+  { id: 'toolchain', label: '工具链与隔离', icon: Wrench },
+] as const;
+const settingsSections = [
+  { id: 'budget', label: '执行预算' }, { id: 'identity', label: '身份' },
+  { id: 'repos', label: '仓库与群聊' }, { id: 'models', label: '模型与路由' },
+] as const;
 
 export default function App() {
-  const [viewMode, setViewMode] = useState<ViewMode>(() =>
-    typeof window !== 'undefined' && window.location.hash === '#admin' ? 'admin' : 'workspace'
-  );
-  const [activeTab, setActiveTab] = useState<ActiveTab>('tickets');
+  const [hash, setHash] = useState(location.hash);
+  const [scope, page, section] = hash.split('/');
+  const viewMode = scope === '#admin' ? 'admin' : 'workspace';
+  const currentTab = adminTabs.find(tab => tab.id === page) ?? adminTabs[0];
+  const activeTab = currentTab.id;
+  const settingsSection = settingsSections.find(item => item.id === section)?.id ?? 'budget';
   const [identityStatus, setIdentityStatus] = useState<IdentityStatusResponse | null>(null);
   const [identityLoading, setIdentityLoading] = useState(false);
   const [identityError, setIdentityError] = useState<string | null>(null);
@@ -120,6 +133,7 @@ export default function App() {
 
   // Mid-Flight Switch Modal
   const [switchModalTicket, setSwitchModalTicket] = useState<Ticket | null>(null);
+  const [switchError, setSwitchError] = useState('');
   const [switchHarness, setSwitchHarness] = useState<HarnessKind>('codex');
   const [switchProvider, setSwitchProvider] = useState('openai');
   const [switchModel, setSwitchModel] = useState('gpt-6-astra');
@@ -167,13 +181,13 @@ export default function App() {
   };
   useEffect(() => () => window.clearTimeout(toastTimer.current), []);
 
-  async function runAction(name: string, action: () => Promise<void>) {
+  async function runAction(name: string, action: () => Promise<void>, onError = notify) {
     if (pending.has(name)) return;
     setPending((current) => new Set(current).add(name));
     try {
       await action();
     } catch (error) {
-      notify(`${name}失败。${error instanceof Error ? error.message : '请检查服务状态'}`);
+      onError(`${name}失败。${error instanceof Error ? error.message : '请检查服务状态'}`);
     } finally {
       setPending((current) => {
         const next = new Set(current);
@@ -246,23 +260,21 @@ export default function App() {
 
   useEffect(() => {
     const syncHash = () => {
-      setViewMode(window.location.hash === '#admin' ? 'admin' : 'workspace');
+      setHash(location.hash);
+      setToast(null);
+      setDrawerTicketId(null);
+      setSwitchModalTicket(null);
     };
     window.addEventListener('hashchange', syncHash);
     return () => window.removeEventListener('hashchange', syncHash);
   }, []);
 
-  const switchViewMode = (mode: ViewMode, adminTab?: ActiveTab) => {
-    setViewMode(mode);
-    if (mode === 'workspace') setDrawerTicketId(null);
-    if (adminTab) setActiveTab(adminTab);
-    if (typeof window !== 'undefined') {
-      const targetHash = mode === 'admin' ? '#admin' : '#workspace';
-      if (window.location.hash !== targetHash) {
-        window.history.replaceState(null, '', targetHash);
-      }
-    }
-  };
+  useEffect(() => {
+    if (!cfgDirty && !memoryDirty) return;
+    const guard = (event: BeforeUnloadEvent) => { event.preventDefault(); event.returnValue = true; };
+    window.addEventListener('beforeunload', guard);
+    return () => window.removeEventListener('beforeunload', guard);
+  }, [cfgDirty, memoryDirty]);
 
   useEffect(() => {
     getWorkerModels()
@@ -409,6 +421,7 @@ export default function App() {
       model: 'gpt-6-astra',
       think_effort: 'medium' as ThinkEffort,
     };
+    setSwitchError('');
     setSwitchModalTicket(t);
     setSwitchHarness(target.harness as HarnessKind);
     setSwitchProvider(target.provider);
@@ -417,6 +430,7 @@ export default function App() {
   };
 
   const handleStopTicket = (ticketId: string) => runAction(`终止工单 ${ticketId}`, async () => {
+    if (!window.confirm('确定终止工单 ' + ticketId + ' 的执行吗？')) return;
     await stopTicket(ticketId);
     notify(`已终止工单 ${ticketId}`);
     await loadOverview();
@@ -464,74 +478,12 @@ export default function App() {
     return items.sort((a, b) => (b.at || '').localeCompare(a.at || ''));
   }, [overview]);
 
-  const adminTabs: Array<{
-    id: ActiveTab;
-    label: string;
-    icon: typeof Activity;
-    badge?: string;
-  }> = [
-    { id: 'tickets', label: '活跃工单与热切换', icon: Layers, badge: String(tickets.length) },
-    { id: 'trajectory', label: 'Worker 内部轨迹', icon: Terminal, badge: autoRefresh ? 'LIVE' : undefined },
-    { id: 'conversation', label: '群聊上下文与回复流', icon: MessageSquare, badge: String(chatStream.length) },
-    { id: 'decisions', label: '信号与 Jev 路由', icon: Activity, badge: String(decisionList.length) },
-    { id: 'memory', label: '长期记忆 (MEMORY.md)', icon: BookOpen },
-    { id: 'settings', label: '独立身份与系统配置', icon: Settings },
-    { id: 'toolchain', label: '工具链与隔离探针', icon: Wrench },
-  ];
-
   return (
-    <div className="min-h-screen flex flex-col bg-[#07090e] text-slate-100">
-      {/* GLOBAL TOP MODE SWITCHER BAR */}
-      <div className="sticky top-0 z-50 h-11 shrink-0 border-b border-slate-800/90 bg-[#06080d]/95 backdrop-blur-md px-4 flex items-center justify-between gap-3">
-        <div className="flex items-center gap-3 min-w-0">
-          <div className="flex items-center gap-2">
-            <div className="w-6 h-6 rounded-lg bg-gradient-to-br from-indigo-500 via-violet-500 to-cyan-400 flex items-center justify-center shadow-sm shadow-indigo-500/20">
-              <Zap className="w-3.5 h-3.5 text-white" />
-            </div>
-            <span className="font-bold tracking-tight text-xs text-white hidden sm:inline">
-              NEXUS
-            </span>
-          </div>
-
-          <div className="inline-flex items-center rounded-lg bg-[#0d111b] p-0.5 border border-slate-800 text-xs">
-            <button
-              type="button"
-              onClick={() => switchViewMode('workspace')}
-              className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-md font-medium transition cursor-pointer ${
-                viewMode === 'workspace'
-                  ? 'bg-indigo-600 text-white shadow-sm'
-                  : 'text-slate-400 hover:text-slate-200'
-              }`}
-            >
-              <MessageSquare className="w-3.5 h-3.5" />
-              <span>协同工作台</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => switchViewMode('admin')}
-              className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-md font-medium transition cursor-pointer ${
-                viewMode === 'admin'
-                  ? 'bg-indigo-600 text-white shadow-sm'
-                  : 'text-slate-400 hover:text-slate-200'
-              }`}
-            >
-              <Settings className="w-3.5 h-3.5" />
-              <span>控制面后台</span>
-            </button>
-          </div>
-        </div>
-
-        <div className="flex items-center gap-3 text-[11px] text-slate-400">
-          <span className="hidden md:inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-slate-900 border border-slate-800">
-            <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse" />
-            活跃工单 <strong className="text-slate-200 font-mono">{openTicketCount}</strong> / {tickets.length}
-          </span>
-          <span className="hidden sm:inline-flex items-center gap-1 font-mono text-[11px] text-indigo-300">
-            @{overview?.config?.github?.bot_login || '未配置'}
-          </span>
-        </div>
-      </div>
-
+    <div className="flex h-dvh min-h-0 flex-col">
+      <a href="#main" className="skip-link" onClick={e => {
+        e.preventDefault();
+        document.getElementById('main')?.focus();
+      }}>跳至主要内容</a>
       {overviewError && (
         <div role="alert" className="bg-amber-950 text-amber-100 text-sm px-4 py-2 flex items-center justify-center gap-4">
           <span>同步失败。{overviewError}{overview ? '，仍显示上次数据。' : ''}</span>
@@ -542,114 +494,60 @@ export default function App() {
       {!overview ? (
         !overviewError && <p role="status" className="m-auto text-slate-400 text-sm">正在同步工作台…</p>
       ) : viewMode === 'workspace' ? (
-        <SlackWorkspace
+        <Workspace
           overview={overview}
           harnessCatalogs={harnessCatalogs}
           onRefresh={loadOverview}
           onOpenSwitchModal={openSwitchModal}
           onStopTicket={handleStopTicket}
-          onSwitchToAdmin={(tab) => switchViewMode('admin', (tab as ActiveTab) || 'tickets')}
+          onOpenTrajectory={ticketId => {
+            setSelectedTraceTicketId(ticketId);
+            setTraceKindFilter('all');
+            setTraceAssignmentId('');
+            location.hash = '#admin/trajectory';
+          }}
           onNotify={notify}
           autoRefresh={autoRefresh}
           onToggleAutoRefresh={setAutoRefresh}
         />
       ) : (
-        <div className="flex-1 flex min-w-0">
-          {/* LEFT SIDEBAR */}
-          <aside className="w-64 shrink-0 border-r border-slate-800/80 bg-[#0a0d14]/95 backdrop-blur-xl hidden lg:flex flex-col justify-between p-4 sticky top-11 h-[calc(100vh-44px)] overflow-y-auto">
-            <div>
-              {/* Brand Header */}
-              <div className="flex items-center gap-3 px-2 py-2.5 mb-5">
-                <div className="w-9 h-9 rounded-xl bg-gradient-to-br from-indigo-500 via-violet-500 to-cyan-400 flex items-center justify-center shadow-lg shadow-indigo-500/20">
-                  <Zap className="w-5 h-5 text-white" />
-                </div>
-                <div>
-                  <div className="flex items-center gap-2">
-                    <span className="font-bold tracking-tight text-sm text-white">NEXUS</span>
-                    <span className="text-[10px] font-mono uppercase px-1.5 py-0.5 rounded bg-indigo-500/15 text-indigo-300 border border-indigo-500/30">
-                      TS v0.2
-                    </span>
-                  </div>
-                  <p className="text-[11px] text-slate-400">Super-Agent Control Plane</p>
-                </div>
-              </div>
-
-          {/* Navigation */}
-          <nav className="space-y-1">
-            {adminTabs.map(({ id, label, icon: Icon, badge }) => (
-              <SidebarButton
-                key={id}
-                active={activeTab === id}
-                onClick={() => setActiveTab(id)}
-                icon={<Icon className="w-4 h-4" />}
-                label={label}
-                badge={badge}
-                badgeColor={id === 'trajectory' ? 'emerald' : 'indigo'}
-              />
-            ))}
-          </nav>
-        </div>
-
-        {/* Bottom Identity & Daemon Card */}
-        <div className="space-y-3 pt-4 border-t border-slate-800/80">
-          <div className="rounded-xl bg-[#0e131f] border border-slate-800/90 p-3 text-xs space-y-1.5">
-            <div className="flex items-center justify-between">
-              <span className="text-slate-400 flex items-center gap-1.5">
-                <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse" />
-                飞书 Bot
-              </span>
-              <span className="font-semibold text-slate-200">
-                {overview?.config?.feishu?.bot_name || '奈克斯'}
-              </span>
+        <div className="workspace admin">
+          <aside className="rail">
+            <div className="rail-heading"><Brand /></div>
+            <nav className="rail-list" aria-label="管理导航">
+              <NavItem href="#workspace" label="返回工作台" icon={ArrowLeft} />
+              <h2>运行管理</h2>
+              {adminTabs.map(({ id, label, icon }) => <React.Fragment key={id}>
+                {id === 'settings' && <h2>系统</h2>}
+                <NavItem href={'#admin/' + id} label={label} active={activeTab === id} icon={icon}
+                  count={id === 'tickets' ? tickets.length : id === 'conversation' ? chatStream.length : undefined} />
+              </React.Fragment>)}
+            </nav>
+            <div className="rail-foot px-3 text-xs text-muted">
+              <p>飞书机器人　{overview.config.feishu.bot_name || '奈克斯'}</p>
+              <p className="my-2 break-all">GitHub　@{identityStatus?.github.agent_login || overview.config.github.bot_login || '未配置'}</p>
+              <p className="break-all">默认仓库　{overview.config.default_repo || '未配置'}</p>
             </div>
-            <div className="flex items-center justify-between">
-              <span className="text-slate-400 flex items-center gap-1.5">
-                <GitBranch className="w-3.5 h-3.5 text-indigo-400" />
-                独立 GitHub
-              </span>
-              <code className="text-emerald-300 font-mono text-[11px]">
-                @{identityStatus?.github?.agent_login || overview?.config?.github?.bot_login || '未配置'}
-              </code>
-            </div>
-            <div className="flex items-center justify-between">
-              <span className="text-slate-400">默认迭代仓库</span>
-              <code className="text-indigo-300 font-mono text-[11px]">
-                {overview?.config?.default_repo || 'xdlkc/nexus'}
-              </code>
-            </div>
-          </div>
-
-          <label className="flex items-center justify-between px-2 text-xs text-slate-400 cursor-pointer">
-            <span>自动刷新 · 实时轨迹</span>
-            <input
-              type="checkbox"
-              checked={autoRefresh}
-              onChange={(e) => setAutoRefresh(e.target.checked)}
-              className="accent-indigo-500 rounded"
-            />
-          </label>
-        </div>
-      </aside>
-
-      {/* MAIN WORKSPACE */}
-      <div className="flex-1 flex flex-col min-w-0">
-        <nav className="lg:hidden flex items-center gap-3 px-3 py-2 border-b border-slate-800">
-          <select
-            aria-label="后台页面"
-            value={activeTab}
-            onChange={(event) => setActiveTab(event.target.value as ActiveTab)}
-            className="min-w-0 flex-1 rounded-lg px-2 py-2 text-sm bg-slate-900 border border-slate-700"
-          >
-            {adminTabs.map(({ id, label }) => <option key={id} value={id}>{label}</option>)}
-          </select>
-          <label className="flex items-center gap-1.5 text-xs text-slate-300">
-            <input type="checkbox" checked={autoRefresh} onChange={(e) => setAutoRefresh(e.target.checked)} />
-            自动刷新
-          </label>
-        </nav>
-
-        {/* TOP COMMAND HEADER */}
-        <header className={`${activeTab === 'tickets' ? 'flex' : 'hidden md:flex'} lg:sticky top-11 z-20 border-b border-slate-800/80 bg-[#07090e]/85 backdrop-blur-xl px-3 sm:px-6 py-3.5 flex-wrap items-center justify-between gap-4`}>
+          </aside>
+          <div className="workspace-main">
+            <header className="toolbar">
+              <a className="icon-btn lg:hidden" href="#workspace" aria-label="返回工作台"><ArrowLeft /></a>
+              <Breadcrumb group="管理" name={currentTab.label} />
+              <select aria-label="后台页面" value={activeTab} className="min-w-0 flex-1 rounded-lg border border-line p-2 lg:hidden"
+                onChange={event => { location.hash = '#admin/' + event.target.value; }}>
+                {adminTabs.map(({ id, label }) => <option key={id} value={id}>{label}</option>)}
+              </select>
+              <button type="button" className="toggle-sync ml-auto" aria-pressed={autoRefresh}
+                onClick={() => setAutoRefresh(!autoRefresh)}>{autoRefresh ? '自动同步' : '暂停同步'}</button>
+              <button className="icon-btn" type="button" aria-label="立即同步" onClick={loadOverview}><RefreshCw /></button>
+            </header>
+            <main className="feed admin-body" id="main" tabIndex={-1} key={activeTab}>
+              <PageHeading title={currentTab.label} />
+              {activeTab === 'settings' && <nav className="settings-tabs" aria-label="设置分类">
+                {settingsSections.map(item => <a key={item.id} href={'#admin/settings/' + item.id}
+                  aria-current={settingsSection === item.id ? 'page' : undefined}>{item.label}</a>)}
+              </nav>}
+              {activeTab === 'tickets' && <div className="mb-5 flex flex-wrap items-center justify-between gap-4">
           <form onSubmit={handleQuickDispatch} className="flex-1 min-w-0 basis-80 max-w-2xl flex items-center gap-2">
             <div className="relative flex-1">
               <Sparkles className="w-4 h-4 text-indigo-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
@@ -657,14 +555,14 @@ export default function App() {
                 type="text"
                 value={quickPrompt}
                 onChange={(e) => setQuickPrompt(e.target.value)}
-                placeholder="直接向奈克斯下达任务 (支持 [codex:xhigh] / [claude-code:high] 内联指令)..."
-                className="w-full pl-10 pr-4 py-2 rounded-xl bg-[#0d121d] border border-slate-800 focus:border-indigo-500/70 focus:outline-none text-xs text-slate-100 placeholder:text-slate-500 transition"
+                aria-label="派发任务内容" placeholder="输入任务，支持内联引擎指令…"
+                className="w-full pl-10 pr-4 py-2 rounded-xl bg-panel border border-slate-800 focus:border-indigo-500/70 focus:outline-none text-xs text-slate-100 placeholder:text-slate-500 transition"
               />
             </div>
             <button
               type="submit"
               disabled={dispatching}
-              className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-500 disabled:opacity-50 text-xs font-semibold text-white shadow-lg shadow-indigo-600/20 transition cursor-pointer"
+              className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-500 disabled:opacity-50 text-xs font-semibold text-white  transition cursor-pointer"
             >
               <Send className="w-3.5 h-3.5" />
               派发任务
@@ -674,7 +572,7 @@ export default function App() {
           {/* Accept Mode Segmented Control */}
           <div className="flex items-center gap-3">
             <span className="text-xs text-slate-400">准入模式:</span>
-            <div className="inline-flex rounded-xl bg-[#0d121d] p-1 border border-slate-800">
+            <div className="inline-flex rounded-xl bg-panel p-1 border border-slate-800">
               {(['off', 'observe', 'auto'] as AcceptMode[]).map((m) => (
                 <button
                   key={m}
@@ -694,46 +592,40 @@ export default function App() {
               ))}
             </div>
           </div>
-        </header>
+        </div>}
 
-        {/* CONTENT BODY */}
-        <main className="p-3 sm:p-6 space-y-6 max-w-[1600px] w-full mx-auto">
-          <div className={`${activeTab === 'tickets' ? 'grid' : 'hidden md:grid'} grid-cols-2 xl:grid-cols-4 gap-2 sm:gap-4`}>
+          {activeTab === 'tickets' && <div className="mb-5 grid grid-cols-2 xl:grid-cols-4 gap-3">
             <KpiCard
-              title="活跃工单 / 历史总工单"
+              title="活跃 / 总工单"
               value={`${openTicketCount} / ${tickets.length}`}
-              subtitle="多态 Worker 并发池 (保留 1 个人类唤醒槽)"
+              subtitle="并发池预留 1 个唤醒位"
               icon={<Layers className="w-4 h-4 text-indigo-400" />}
-              accent="indigo"
             />
             <KpiCard
               title="GitHub 身份"
               value={`@${identityStatus?.github?.agent_login || overview?.config?.github?.bot_login || '未配置'}`}
               subtitle={identityStatus ? `宿主机 @${identityStatus.github.host_login || '未知'} · ${identityStatus.github.isolated ? '已隔离' : '共享登录'}` : '可在身份设置中探测'}
               icon={<Shield className="w-4 h-4 text-emerald-400" />}
-              accent="emerald"
             />
             <KpiCard
-              title="Tier-1 Jev 分诊引擎"
-              value={overview?.config?.jev ? 'TypeSafe 远端模型' : '本地启发式规则'}
-              subtitle={`Model: ${overview?.config?.jev?.model || 'heuristic-jev-v1'}`}
+              title="Jev 分诊"
+              value={overview?.config?.jev ? '远程模型' : '本地启发式规则'}
+              subtitle={`${overview?.config?.jev?.model || 'heuristic-jev-v1'}`}
               icon={<Cpu className="w-4 h-4 text-amber-400" />}
-              accent="amber"
             />
             <KpiCard
-              title="监听仓库 · 飞书群 · 钉钉群"
-              value={`${overview?.config?.github?.repos?.length || 0} Repos · ${overview?.config?.feishu?.chat_ids?.length || 0} 飞书 · ${overview?.config?.dingtalk?.chat_ids?.length || 0} 钉钉`}
+              title="仓库 / 飞书 / 钉钉"
+              value={`${overview?.config?.github?.repos?.length || 0} / ${overview?.config?.feishu?.chat_ids?.length || 0} / ${overview?.config?.dingtalk?.chat_ids?.length || 0}`}
               subtitle={(overview?.config?.github?.repos || []).join(' · ')}
               icon={<GitPullRequest className="w-4 h-4 text-cyan-400" />}
-              accent="cyan"
             />
-          </div>
+          </div>}
 
           {/* TAB 1: TICKETS & POLYMORPHIC WORKER ASSIGNMENTS */}
           {activeTab === 'tickets' && (
             <div className="space-y-4">
               {/* Filter Bar */}
-              <div className="space-y-3 bg-[#0c1018] border border-slate-800/80 rounded-2xl p-4 text-xs">
+              <div className="space-y-3 bg-panel border border-slate-800/80 rounded-2xl p-4 text-xs">
                 <div className="grid grid-cols-2 sm:flex sm:flex-wrap items-center gap-2">
                   <div className="relative col-span-2 flex-1 min-w-0 basis-64">
                     <Search className="w-4 h-4 text-slate-500 absolute left-3 top-1/2 -translate-y-1/2" />
@@ -742,15 +634,15 @@ export default function App() {
                       aria-label="搜索工单"
                       value={ticketFilters.search}
                       onChange={(e) => changeTicketFilters({ search: e.target.value })}
-                      placeholder="搜索工单 ID、标题、GitHub Issue # 或 PR..."
-                      className="w-full pl-9 pr-3 py-1.5 rounded-xl bg-[#070a10] border border-slate-800 text-xs text-slate-200 focus:border-indigo-500/60 focus:outline-none"
+                      placeholder="搜索工单 ID、标题、GitHub Issue # 或 PR…"
+                      className="w-full pl-9 pr-3 py-1.5 rounded-xl bg-field border border-slate-800 text-xs text-slate-200 focus:border-indigo-500/60 focus:outline-none"
                     />
                   </div>
                   <select
                     aria-label="工单状态"
                     value={ticketFilters.status}
                     onChange={(e) => changeTicketFilters({ status: e.target.value as TicketFilters['status'] })}
-                    className="px-2 py-1.5 rounded-xl bg-[#070a10] border border-slate-800 text-slate-200"
+                    className="px-2 py-1.5 rounded-xl bg-field border border-slate-800 text-slate-200"
                   >
                     <option value="all">全部状态</option>
                     <option value="open">未关闭</option>
@@ -760,7 +652,7 @@ export default function App() {
                     aria-label="最新分配的执行引擎"
                     value={ticketFilters.harness}
                     onChange={(e) => changeTicketFilters({ harness: e.target.value as TicketFilters['harness'] })}
-                    className="px-2 py-1.5 rounded-xl bg-[#070a10] border border-slate-800 text-slate-200"
+                    className="px-2 py-1.5 rounded-xl bg-field border border-slate-800 text-slate-200"
                   >
                     <option value="all">全部引擎</option>
                     {TICKET_HARNESSES.map((h) => <option key={h} value={h}>{h}</option>)}
@@ -781,7 +673,7 @@ export default function App() {
                   </button>
                 </div>
                 <div className="flex flex-wrap items-center justify-between gap-3">
-                  <div className="flex items-center gap-1.5 bg-[#070a10] p-1 rounded-xl border border-slate-800 flex-wrap min-w-0 max-sm:w-full">
+                  <div className="flex items-center gap-1.5 bg-field p-1 rounded-xl border border-slate-800 flex-wrap min-w-0 max-sm:w-full">
                     <Filter className="w-3.5 h-3.5 text-slate-500 ml-2" />
                     {repoFilterOptions.map((r) => (
                       <button
@@ -811,7 +703,7 @@ export default function App() {
                       value={viewName}
                       onChange={(e) => setViewName(e.target.value)}
                       placeholder="视图名称"
-                      className="flex-1 min-w-0 px-3 py-1.5 rounded-xl bg-[#070a10] border border-slate-800 text-slate-200 focus:border-indigo-500/60 focus:outline-none"
+                      className="flex-1 min-w-0 px-3 py-1.5 rounded-xl bg-field border border-slate-800 text-slate-200 focus:border-indigo-500/60 focus:outline-none"
                     />
                     <button
                       type="submit"
@@ -851,11 +743,11 @@ export default function App() {
               </div>
 
               {/* Tickets Table */}
-              <div className="rounded-2xl border border-slate-800/90 bg-[#0b0f17] overflow-hidden shadow-xl">
+              <div className="rounded-2xl border border-slate-800/90 bg-panel overflow-hidden shadow-xl">
                 <div className="overflow-x-auto">
                   <table className="w-full text-left border-collapse">
                     <thead>
-                      <tr className="border-b border-slate-800/90 bg-[#0e131f]/70 text-[11px] font-semibold uppercase tracking-wider text-slate-400">
+                      <tr className="border-b border-slate-800/90 bg-panel/70 text-xs font-semibold uppercase tracking-wider text-slate-400">
                         <th className="py-3.5 px-4">工单 ID / 时间</th>
                         <th className="py-3.5 px-4">任务标题 &amp; 绑定仓库 / PR</th>
                         <th className="py-3.5 px-4">执行状态</th>
@@ -890,10 +782,10 @@ export default function App() {
                           >
                             <td className="py-3.5 px-4 align-top whitespace-nowrap">
                               <div className="font-mono font-semibold text-indigo-300">{t.id}</div>
-                              <div className="text-[11px] text-slate-500 font-mono mt-0.5">
+                              <div className="text-xs text-slate-500 font-mono mt-0.5">
                                 {t.short_name}
                               </div>
-                              <div className="text-[10px] text-slate-500 mt-0.5">
+                              <div className="text-xs text-slate-500 mt-0.5">
                                 {formatShortTime(t.created_at)}
                               </div>
                             </td>
@@ -903,7 +795,7 @@ export default function App() {
                                 {t.title}
                               </div>
                               <div className="flex flex-wrap items-center gap-1.5 mt-2">
-                                <span className="inline-flex items-center gap-1 text-[11px] font-mono px-2 py-0.5 rounded-md bg-indigo-500/10 text-indigo-300 border border-indigo-500/25">
+                                <span className="inline-flex items-center gap-1 text-xs font-mono px-2 py-0.5 rounded-md bg-indigo-500/10 text-indigo-300 border border-indigo-500/25">
                                   <GitBranch className="w-3 h-3" />
                                   {t.repo || 'xdlkc/nexus'}
                                 </span>
@@ -913,7 +805,7 @@ export default function App() {
                                     href={prUrl}
                                     target="_blank"
                                     rel="noreferrer"
-                                    className="inline-flex items-center gap-1 text-[11px] font-mono px-2 py-0.5 rounded-md bg-emerald-500/15 text-emerald-300 border border-emerald-500/30 hover:bg-emerald-500/25 transition"
+                                    className="inline-flex items-center gap-1 text-xs font-mono px-2 py-0.5 rounded-md bg-emerald-500/15 text-emerald-300 border border-emerald-500/30 hover:bg-emerald-500/25 transition"
                                   >
                                     <GitPullRequest className="w-3 h-3" />
                                     {prFollow
@@ -927,19 +819,19 @@ export default function App() {
 
                             <td className="py-3.5 px-4 align-top whitespace-nowrap">
                               {!isTicketOpen(t) ? (
-                                <span className="inline-flex items-center gap-1 text-[11px] px-2.5 py-0.5 rounded-full bg-slate-800 text-slate-300 border border-slate-700">
+                                <span className="inline-flex items-center gap-1 text-xs px-2.5 py-0.5 rounded-full bg-slate-800 text-slate-300 border border-slate-700">
                                   已关闭 ({t.ended?.outcome || t.resolution || 'completed'})
                                 </span>
                               ) : report?.status === 'ready' ? (
-                                <span className="inline-flex items-center gap-1 text-[11px] px-2.5 py-0.5 rounded-full bg-emerald-500/15 text-emerald-300 border border-emerald-500/30">
+                                <span className="inline-flex items-center gap-1 text-xs px-2.5 py-0.5 rounded-full bg-emerald-500/15 text-emerald-300 border border-emerald-500/30">
                                   <CheckCircle2 className="w-3 h-3" /> 已就绪 (Ready)
                                 </span>
                               ) : report?.question ? (
-                                <span className="inline-flex items-center gap-1 text-[11px] px-2.5 py-0.5 rounded-full bg-amber-500/15 text-amber-300 border border-amber-500/35">
+                                <span className="inline-flex items-center gap-1 text-xs px-2.5 py-0.5 rounded-full bg-amber-500/15 text-amber-300 border border-amber-500/35">
                                   等待拍板
                                 </span>
                               ) : (
-                                <span className="inline-flex items-center gap-1.5 text-[11px] px-2.5 py-0.5 rounded-full bg-amber-500/15 text-amber-300 border border-amber-500/30">
+                                <span className="inline-flex items-center gap-1.5 text-xs px-2.5 py-0.5 rounded-full bg-amber-500/15 text-amber-300 border border-amber-500/30">
                                   <span className="w-1.5 h-1.5 rounded-full bg-amber-400 animate-ping" />
                                   {t.phase || '执行中 (Working)'}
                                 </span>
@@ -948,12 +840,12 @@ export default function App() {
 
                             <td className="py-3.5 px-4 align-top whitespace-nowrap">
                               {target ? (
-                                <div className="inline-flex items-center gap-1.5 font-mono text-[11px] px-2.5 py-1 rounded-lg bg-[#070a10] border border-slate-800 text-slate-200">
+                                <div className="inline-flex items-center gap-1.5 font-mono text-xs px-2.5 py-1 rounded-lg bg-field border border-slate-800 text-slate-200">
                                   <Bot className="w-3.5 h-3.5 text-indigo-400" />
                                   <span>{target.harness}</span>
                                   <span className="text-slate-600">/</span>
                                   <span className="text-cyan-300">{target.model}</span>
-                                  <span className="px-1.5 py-0.2 rounded bg-indigo-500/20 text-indigo-300 text-[10px]">
+                                  <span className="px-1.5 py-0.2 rounded bg-indigo-500/20 text-indigo-300 text-xs">
                                     {target.think_effort}
                                   </span>
                                 </div>
@@ -964,7 +856,7 @@ export default function App() {
 
                             <td className="py-3.5 px-4 align-top max-w-md">
                               <p className="text-xs text-slate-300 leading-relaxed line-clamp-3 whitespace-pre-wrap">
-                                {report?.summary || '正在启动 Worker 执行任务...'}
+                                {report?.summary || '正在启动任务…'}
                               </p>
                             </td>
 
@@ -1012,19 +904,19 @@ export default function App() {
           {/* TAB 2: FULL-SCREEN WORKER TRAJECTORY STUDIO */}
           {activeTab === 'trajectory' && (
             <div className="space-y-4">
-              <div className="rounded-2xl border border-slate-800/90 bg-[#0b0f17] p-5">
+              <div className="rounded-2xl border border-slate-800/90 bg-panel p-5">
                 <div className="flex flex-wrap items-center justify-between gap-4 mb-4">
                   <div>
                     <h2 className="text-base font-semibold text-white flex items-center gap-2">
                       <Terminal className="w-4 h-4 text-emerald-400" />
-                      Worker 内部执行轨迹分析器 (Step-by-Step Internal Trajectory)
+                      工单执行记录
                     </h2>
                     <p className="text-xs text-slate-400 mt-0.5">
-                      实时查看工具调用、文件变更和验证进度。刷新轨迹可查看完整执行记录。
+                      查看工具调用、文件变更和验证进度。
                     </p>
                   </div>
 
-                  <div className="flex flex-wrap items-center gap-2">
+                  <div className="flex min-w-0 max-w-full flex-wrap items-center gap-2">
                     <SearchableSelect
                       value={selectedTraceTicketId}
                       onChange={(val) => {
@@ -1036,9 +928,9 @@ export default function App() {
                         label: `${t.id} · [${t.repo || 'nexus'}] ${t.title.slice(0, 48)}`,
                         badge: isTicketOpen(t) ? 'open' : 'closed',
                       }))}
-                      searchPlaceholder="搜索工单号、仓库或标题..."
+                      searchPlaceholder="搜索工单号、仓库或标题…"
                       allowCustom={false}
-                      className="w-full sm:min-w-[340px]"
+                      className="min-w-0 w-full sm:w-[min(460px,100%)]"
                     />
 
                     <button
@@ -1065,13 +957,13 @@ export default function App() {
                     {[
                       { id: 'all', label: '全部步骤' },
                       { id: 'preflight', label: '启动检查' },
-                      { id: 'thinking', label: '💭 思考推理 (Thinking)' },
-                      { id: 'tool_call', label: '🔧 命令/工具调用 (Exec)' },
+                      { id: 'thinking', label: '思考推理' },
+                      { id: 'tool_call', label: '工具调用' },
                       { id: 'file_change', label: '文件变更' },
                       { id: 'verification', label: '测试与验证' },
-                      { id: 'tool_result', label: '📤 命令输出 (Stdout)' },
-                      { id: 'usage', label: '📊 Token 统计' },
-                      { id: 'finish', label: '✅ 完成汇报' },
+                      { id: 'tool_result', label: '命令输出' },
+                      { id: 'usage', label: 'Token 统计' },
+                      { id: 'finish', label: '完成汇报' },
                     ].map((f) => (
                       <button
                         key={f.id}
@@ -1080,7 +972,7 @@ export default function App() {
                         className={`px-3 py-1 rounded-lg text-xs font-medium transition cursor-pointer ${
                           traceKindFilter === f.id
                             ? 'bg-indigo-500/20 text-indigo-300 border border-indigo-500/40'
-                            : 'bg-[#070a10] text-slate-400 hover:text-slate-200 border border-slate-800'
+                            : 'bg-field text-slate-400 hover:text-slate-200 border border-slate-800'
                         }`}
                       >
                         {f.label}
@@ -1106,7 +998,7 @@ export default function App() {
 
           {/* TAB 3: CONVERSATION & OUTBOX STREAM */}
           {activeTab === 'conversation' && (
-            <div className="rounded-2xl border border-slate-800/90 bg-[#0b0f17] p-5 space-y-3">
+            <div className="rounded-2xl border border-slate-800/90 bg-panel p-5 space-y-3">
               <h2 className="text-base font-semibold text-white mb-2">
                 群聊上下文与机器人实时回复流 (Chronological Stream)
               </h2>
@@ -1116,7 +1008,7 @@ export default function App() {
                     key={item.id}
                     className={`rounded-xl border p-3.5 ${
                       item.role === 'user'
-                        ? 'border-slate-800 bg-[#080b12]'
+                        ? 'border-slate-800 bg-field'
                         : item.role === 'thinking'
                         ? 'border-amber-500/25 bg-amber-500/5'
                         : 'border-indigo-500/30 bg-indigo-500/5'
@@ -1124,7 +1016,7 @@ export default function App() {
                   >
                     <div className="flex items-center justify-between text-xs text-slate-400 mb-1.5">
                       <span className="font-semibold text-slate-200">{item.title}</span>
-                      <span className="font-mono text-[11px]">{formatShortTime(item.at)}</span>
+                      <span className="font-mono text-xs">{formatShortTime(item.at)}</span>
                     </div>
                     <p className="text-xs text-slate-200 whitespace-pre-wrap leading-relaxed">
                       {item.text}
@@ -1142,16 +1034,16 @@ export default function App() {
                 notify(ticketId ? `已批准信号，工单 ${ticketId}` : '已忽略信号');
                 void loadOverview();
               }} />
-              <div className="rounded-2xl border border-slate-800/90 bg-[#0b0f17] p-5">
+              <div className="rounded-2xl border border-slate-800/90 bg-panel p-5">
                 <h3 className="text-sm font-semibold text-white mb-3">
                   在线测试 Tier-1 Jev 分诊器 (测试唤醒、防注入、任务分类与复杂度评估)
                 </h3>
                 <div className="flex gap-2">
                   <input
                     type="text"
-                    value={jevTestInput}
+                    aria-label="Jev 分诊测试内容" value={jevTestInput}
                     onChange={(e) => setJevTestInput(e.target.value)}
-                    className="flex-1 px-3.5 py-2 rounded-xl bg-[#070a10] border border-slate-800 text-xs text-slate-100"
+                    className="flex-1 px-3.5 py-2 rounded-xl bg-field border border-slate-800 text-xs text-slate-100"
                   />
                   <button
                     type="button"
@@ -1167,16 +1059,16 @@ export default function App() {
                   </button>
                 </div>
                 {jevTestOutput && (
-                  <pre className="mt-3 p-3.5 rounded-xl bg-[#070a10] border border-slate-800 text-[11px] font-mono text-emerald-300 overflow-x-auto">
+                  <pre className="mt-3 p-3.5 rounded-xl bg-field border border-slate-800 text-xs font-mono text-emerald-300 overflow-x-auto">
                     {jevTestOutput}
                   </pre>
                 )}
               </div>
 
-              <div className="rounded-2xl border border-slate-800/90 bg-[#0b0f17] overflow-x-auto">
+              <div className="rounded-2xl border border-slate-800/90 bg-panel overflow-x-auto">
                 <table className="w-full text-left border-collapse text-xs">
                   <thead>
-                    <tr className="border-b border-slate-800 bg-[#0e131f]/70 text-[11px] text-slate-400 uppercase">
+                    <tr className="border-b border-slate-800 bg-panel/70 text-xs text-slate-400 uppercase">
                       <th className="py-3 px-4">决策 ID</th>
                       <th className="py-3 px-4">时间</th>
                       <th className="py-3 px-4">动作 (Outcome)</th>
@@ -1191,7 +1083,7 @@ export default function App() {
                         <td className="py-3 px-4 font-mono text-indigo-300">{d.id}</td>
                         <td className="py-3 px-4 font-mono text-slate-400">{formatShortTime(d.at)}</td>
                         <td className="py-3 px-4">
-                          <span className="px-2 py-0.5 rounded-full bg-indigo-500/15 text-indigo-300 border border-indigo-500/30 text-[11px]">
+                          <span className="px-2 py-0.5 rounded-full bg-indigo-500/15 text-indigo-300 border border-indigo-500/30 text-xs">
                             {d.outcome}
                           </span>
                         </td>
@@ -1212,7 +1104,7 @@ export default function App() {
 
           {/* TAB 5: PERSISTENT MEMORY */}
           {activeTab === 'memory' && (
-            <div className="rounded-2xl border border-slate-800/90 bg-[#0b0f17] p-5 space-y-4">
+            <div className="rounded-2xl border border-slate-800/90 bg-panel p-5 space-y-4">
               <div className="flex flex-wrap items-center justify-between gap-3">
                 <div>
                   <h2 className="text-base font-semibold text-white">
@@ -1245,7 +1137,7 @@ export default function App() {
                   setMemoryDraft(e.target.value);
                   setMemoryDirty(true);
                 }}
-                className="w-full p-4 rounded-xl bg-[#070a10] border border-slate-800 font-mono text-xs text-slate-200 focus:border-indigo-500/60 focus:outline-none leading-relaxed"
+                className="w-full p-4 rounded-xl bg-field border border-slate-800 font-mono text-xs text-slate-200 focus:border-indigo-500/60 focus:outline-none leading-relaxed"
               />
               {overview && (
                 <RepoLessons config={overview.config} tickets={tickets} autoRefresh={autoRefresh}
@@ -1253,7 +1145,7 @@ export default function App() {
                     setSelectedTraceTicketId(ticketId);
                     setTraceAssignmentId(assignmentId);
                     setTraceKindFilter('all');
-                    setActiveTab('trajectory');
+                    location.hash = '#admin/trajectory';
                   }} />
               )}
             </div>
@@ -1262,43 +1154,45 @@ export default function App() {
           {/* TAB 6: SETTINGS & AGENT IDENTITY */}
           {activeTab === 'settings' && (
             <div className="space-y-6">
-              <BudgetGovernor autoRefresh={autoRefresh} tickets={overview?.state.tickets} />
-              <IdentityMatrix
+              <div hidden={settingsSection !== 'budget'}>
+                <BudgetGovernor autoRefresh={autoRefresh} tickets={overview.state.tickets} />
+              </div>
+              {settingsSection === 'identity' && <IdentityMatrix
                 status={identityStatus}
                 loading={identityLoading}
                 error={identityError}
                 onRefresh={loadIdentity}
-              />
+              />}
 
-              <fieldset disabled={pending.has('保存配置')} className="min-w-0 rounded-2xl border border-slate-800/90 bg-[#0b0f17] p-6 space-y-6">
+              <fieldset hidden={settingsSection === 'budget'} disabled={pending.has('保存配置')} className="min-w-0 rounded-2xl border border-slate-800/90 bg-panel p-6 space-y-6">
                 <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-800 pb-4">
                   <div>
                     <h2 className="text-base font-semibold text-white">
-                      奈克斯独立身份、仓库绑定与双引擎路由配置
+                      {settingsSections.find(item => item.id === settingsSection)?.label}设置
                     </h2>
                     <p className="text-xs text-slate-400 mt-0.5">
-                      修改后点击右侧按钮即刻热更新 `.nexus/config.json` 与 `.nexus/worker-bin/*` 隔离垫片。
+                      一并保存身份、仓库、群聊与模型的修改。
                     </p>
                   </div>
                   <button
                     type="button"
                     disabled={!cfgDirty || pending.has('保存配置')}
                     onClick={() => runAction('保存配置', handleSaveConfig)}
-                    className="px-5 py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-xs font-semibold text-white shadow-lg shadow-indigo-600/25 cursor-pointer"
+                    className="primary"
                   >
-                    保存并热更新配置
+                    保存配置
                   </button>
                 </div>
 
                 {/* Section 1: Isolated Agent Identity */}
-                <div>
-                  <h3 className="text-xs font-semibold uppercase tracking-wider text-indigo-400 mb-3">
-                    1. 奈克斯独立身份与 CLI 工作空间隔离 (`agent_identity`)
+                <div hidden={settingsSection !== 'identity'}>
+                  <h3 className="text-sm font-semibold text-body mb-3">
+                    提交身份与 CLI 工作空间隔离
                   </h3>
                   <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4">
-                    <FormField label="Git 提交用户名 (`git_user_name`)">
+                    <FormField label="Git 提交用户名">
                       <input
-                        type="text"
+                        type="text" name="gitUserName" autoComplete="off" spellCheck={false}
                         value={gitUserName}
                         onChange={(e) => {
                           setGitUserName(e.target.value);
@@ -1307,9 +1201,9 @@ export default function App() {
                         className="form-input"
                       />
                     </FormField>
-                    <FormField label="Git 提交邮箱 (`git_user_email`)">
+                    <FormField label="Git 提交邮箱">
                       <input
-                        type="text"
+                        type="email" name="gitUserEmail" autoComplete="off" spellCheck={false}
                         value={gitUserEmail}
                         onChange={(e) => {
                           setGitUserEmail(e.target.value);
@@ -1318,9 +1212,9 @@ export default function App() {
                         className="form-input"
                       />
                     </FormField>
-                    <FormField label="奈克斯独立 GitHub 账号 (`github.bot_login`)">
+                    <FormField label="独立 GitHub 账号">
                       <input
-                        type="text"
+                        type="text" name="githubBotLogin" autoComplete="off" spellCheck={false}
                         value={githubBotLogin}
                         onChange={(e) => {
                           setGithubBotLogin(e.target.value);
@@ -1329,9 +1223,9 @@ export default function App() {
                         className="form-input"
                       />
                     </FormField>
-                    <FormField label="飞书独立 CLI Profile (`feishu.profile`)">
+                    <FormField label="飞书 CLI 配置名称">
                       <input
-                        type="text"
+                        type="text" name="feishuProfile" autoComplete="off" spellCheck={false}
                         value={feishuProfile}
                         onChange={(e) => {
                           setFeishuProfile(e.target.value);
@@ -1344,14 +1238,14 @@ export default function App() {
                 </div>
 
                 {/* Section 2: Repositories, Feishu & DingTalk Wake */}
-                <div>
-                  <h3 className="text-xs font-semibold uppercase tracking-wider text-cyan-400 mb-3">
-                    2. 仓库绑定、飞书群与钉钉群唤醒配置
+                <div hidden={settingsSection !== 'repos'}>
+                  <h3 className="text-sm font-semibold text-body mb-3">
+                    GitHub 仓库、飞书与钉钉唤醒
                   </h3>
                   <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-                    <FormField label="绑定 GitHub 仓库 (`github.repos`，逗号分隔)">
+                    <FormField label="GitHub 仓库（逗号分隔）">
                       <input
-                        type="text"
+                        type="text" name="githubRepos" autoComplete="off" spellCheck={false}
                         value={githubRepos}
                         onChange={(e) => {
                           setGithubRepos(e.target.value);
@@ -1360,9 +1254,9 @@ export default function App() {
                         className="form-input"
                       />
                     </FormField>
-                    <FormField label="默认迭代仓库 (`default_repo`)">
+                    <FormField label="默认仓库">
                       <input
-                        type="text"
+                        type="text" name="defaultRepo" autoComplete="off" spellCheck={false}
                         value={defaultRepo}
                         onChange={(e) => {
                           setDefaultRepo(e.target.value);
@@ -1371,9 +1265,9 @@ export default function App() {
                         className="form-input"
                       />
                     </FormField>
-                    <FormField label="免 @ 唤醒词 (`wake_keywords`)">
+                    <FormField label="免 @ 唤醒词（逗号分隔）">
                       <input
-                        type="text"
+                        type="text" name="wakeKeywords" autoComplete="off" spellCheck={false}
                         value={wakeKeywords}
                         onChange={(e) => {
                           setWakeKeywords(e.target.value);
@@ -1382,9 +1276,9 @@ export default function App() {
                         className="form-input"
                       />
                     </FormField>
-                    <FormField label="飞书监听群 ID (`feishu.chat_ids`)">
+                    <FormField label="飞书群 ID（逗号分隔）">
                       <input
-                        type="text"
+                        type="text" name="chatIds" autoComplete="off" spellCheck={false}
                         value={chatIds}
                         onChange={(e) => {
                           setChatIds(e.target.value);
@@ -1393,9 +1287,9 @@ export default function App() {
                         className="form-input"
                       />
                     </FormField>
-                    <FormField label="钉钉监听群 ID (`dingtalk.chat_ids`)">
+                    <FormField label="钉钉群 ID（逗号分隔）">
                       <input
-                        type="text"
+                        type="text" name="dingtalkChatIds" autoComplete="off" spellCheck={false}
                         value={dingtalkChatIds}
                         onChange={(e) => {
                           setDingtalkChatIds(e.target.value);
@@ -1404,9 +1298,9 @@ export default function App() {
                         className="form-input"
                       />
                     </FormField>
-                    <FormField label="钉钉机器人 Code (`dingtalk.robot_code`)">
+                    <FormField label="钉钉机器人 Code">
                       <input
-                        type="text"
+                        type="text" name="dingtalkRobotCode" autoComplete="off" spellCheck={false}
                         value={dingtalkRobotCode}
                         onChange={(e) => {
                           setDingtalkRobotCode(e.target.value);
@@ -1419,9 +1313,9 @@ export default function App() {
                 </div>
 
                 {/* Section 3: Default Execution Engine & Jev */}
-                <div>
-                  <h3 className="text-xs font-semibold uppercase tracking-wider text-amber-400 mb-3">
-                    3. 默认 Worker 引擎与 Tier-1 Jev / Tier-2 Router 分诊配置
+                <div hidden={settingsSection !== 'models'}>
+                  <h3 className="text-sm font-semibold text-body mb-3">
+                    默认执行引擎
                   </h3>
                   {(() => {
                     const { providers, models, thinkEfforts } = getEngineCatalogOptions(
@@ -1441,7 +1335,7 @@ export default function App() {
                     return (
                       <>
                         <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4 mb-4">
-                          <FormField label="默认 Harness 驱动器">
+                          <FormField label="执行引擎">
                             <SearchableSelect
                               value={defHarness}
                               onChange={(val) => {
@@ -1469,12 +1363,12 @@ export default function App() {
                                 { value: 'opencode', label: 'opencode (OpenCode CLI)' },
                                 { value: 'agy', label: 'agy (Google Antigravity CLI)' },
                               ]}
-                              searchPlaceholder="筛选 Harness..."
+                              searchPlaceholder="筛选 Harness…"
                               allowCustom={false}
                             />
                           </FormField>
 
-                          <FormField label={`默认 Provider (跟随 ${defHarness} · 支持筛选)`}>
+                          <FormField label="服务商">
                             <SearchableSelect
                               value={defProvider}
                               onChange={(nextP) => {
@@ -1497,11 +1391,11 @@ export default function App() {
                                 label: p,
                                 badge: `${(harnessCatalogs[defHarness]?.providers?.[p] || []).length || ''} 模型`,
                               }))}
-                              searchPlaceholder={`在 ${defHarness} 的 Provider 中筛选...`}
+                              searchPlaceholder={`在 ${defHarness} 的 Provider 中筛选…`}
                             />
                           </FormField>
 
-                          <FormField label={`默认 Model (跟随 ${defHarness}/${defProvider} · 支持筛选)`}>
+                          <FormField label="执行模型">
                             <SearchableSelect
                               value={defModel}
                               onChange={(nextM) => {
@@ -1510,11 +1404,11 @@ export default function App() {
                                 setCfgDirty(true);
                               }}
                               options={models}
-                              searchPlaceholder={`输入关键字筛选 ${defProvider} 下的模型...`}
+                              searchPlaceholder={`输入关键字筛选 ${defProvider} 下的模型…`}
                             />
                           </FormField>
 
-                          <FormField label={`默认思考程度 (跟随 ${defHarness})`}>
+                          <FormField label="推理深度">
                             <SearchableSelect
                               value={defThink}
                               onChange={(nextT) => {
@@ -1526,14 +1420,15 @@ export default function App() {
                                 value: te,
                                 label: formatThinkLabel(defHarness, te),
                               }))}
-                              searchPlaceholder="筛选思考程度..."
+                              searchPlaceholder="筛选思考程度…"
                               allowCustom={false}
                             />
                           </FormField>
                         </div>
 
-                        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-6 gap-4 mb-4">
-                          <FormField label="Jev 运行协议 (`jev.protocol`)">
+                        <h3 className="mb-3 mt-7 text-sm font-semibold text-body">一级分诊 · Jev</h3>
+                        <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+                          <FormField label="分诊方式">
                             <SearchableSelect
                               value={jevMode}
                               onChange={(val) => {
@@ -1541,7 +1436,7 @@ export default function App() {
                                 setCfgDirty(true);
                               }}
                               options={[
-                                { value: 'heuristic', label: '本地启发式规则分诊 (零延迟)' },
+                                { value: 'heuristic', label: '本地规则' },
                                 { value: 'typesafe-system-one', label: '远端 TypeSafe System-One' },
                                 { value: 'openrouter-system-one', label: '远端 OpenRouter System-One' },
                                 { value: 'openai-decisions', label: '远端 OpenAI Decisions' },
@@ -1550,9 +1445,9 @@ export default function App() {
                             />
                           </FormField>
 
-                          <FormField label="Jev 接口地址 (`jev.base_url`)">
+                          <FormField label="接口地址">
                             <input
-                              type="text"
+                              type="url" name="jevBaseUrl" autoComplete="off" spellCheck={false}
                               value={jevBaseUrl}
                               onChange={(e) => {
                                 setJevBaseUrl(e.target.value);
@@ -1563,7 +1458,7 @@ export default function App() {
                             />
                           </FormField>
 
-                          <FormField label="Jev 模型 (`jev.model`)">
+                          <FormField label="分诊模型">
                             <SearchableSelect
                               value={jevModel}
                               onChange={(val) => {
@@ -1578,8 +1473,10 @@ export default function App() {
                               ]}
                             />
                           </FormField>
-
-                          <FormField label="Tier-2 Router Provider">
+                        </div>
+                        <h3 className="mb-3 mt-7 text-sm font-semibold text-body">二级路由</h3>
+                        <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+                          <FormField label="服务商">
                             <SearchableSelect
                               value={routerProvider}
                               onChange={(nextP) => {
@@ -1597,11 +1494,11 @@ export default function App() {
                                 setCfgDirty(true);
                               }}
                               options={routerOpts.providers}
-                              searchPlaceholder="筛选 Router Provider (如 hub)..."
+                              searchPlaceholder="筛选 Router Provider (如 hub)…"
                             />
                           </FormField>
 
-                          <FormField label={`Tier-2 Router Model (${routerProvider})`}>
+                          <FormField label="路由模型">
                             <SearchableSelect
                               value={routerModel}
                               onChange={(nextM) => {
@@ -1609,11 +1506,11 @@ export default function App() {
                                 setCfgDirty(true);
                               }}
                               options={routerOpts.models}
-                              searchPlaceholder={`筛选 ${routerProvider} 下的模型...`}
+                              searchPlaceholder={`筛选 ${routerProvider} 下的模型…`}
                             />
                           </FormField>
 
-                          <FormField label="Tier-2 Router 思考程度">
+                          <FormField label="推理深度">
                             <SearchableSelect
                               value={routerThink}
                               onChange={(val) => {
@@ -1648,13 +1545,13 @@ export default function App() {
                 onRefresh={loadIdentity}
               />
 
-              <div className="rounded-2xl border border-slate-800/90 bg-[#0b0f17] overflow-x-auto">
+              <div className="rounded-2xl border border-slate-800/90 bg-panel overflow-x-auto">
                 <div className="p-4 border-b border-slate-800 font-semibold text-sm text-white">
                   宿主机 CLI 工具链安装探针
                 </div>
                 <table className="w-full text-left border-collapse text-xs">
                   <thead>
-                    <tr className="border-b border-slate-800 bg-[#0e131f]/70 text-[11px] text-slate-400 uppercase">
+                    <tr className="border-b border-slate-800 bg-panel/70 text-xs text-slate-400 uppercase">
                       <th className="py-3 px-4">CLI 二进制</th>
                       <th className="py-3 px-4">状态</th>
                       <th className="py-3 px-4">探测版本详情</th>
@@ -1666,11 +1563,11 @@ export default function App() {
                         <td className="py-3 px-4 font-mono text-indigo-300">{tl.binary}</td>
                         <td className="py-3 px-4">
                           {tl.installed ? (
-                            <span className="px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-300 border border-emerald-500/30 text-[11px]">
+                            <span className="px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-300 border border-emerald-500/30 text-xs">
                               已就绪
                             </span>
                           ) : (
-                            <span className="px-2 py-0.5 rounded-full bg-amber-500/15 text-amber-300 border border-amber-500/30 text-[11px]">
+                            <span className="px-2 py-0.5 rounded-full bg-amber-500/15 text-amber-300 border border-amber-500/30 text-xs">
                               未安装
                             </span>
                           )}
@@ -1690,8 +1587,8 @@ export default function App() {
 
       {/* SLIDE-OVER TRAJECTORY DRAWER */}
       {viewMode === 'admin' && drawerTicketId && (
-        <div className="fixed inset-0 z-[55] flex justify-end bg-black/60 backdrop-blur-sm">
-          <div className="w-full max-w-3xl bg-[#090d15] border-l border-slate-800 h-full flex flex-col shadow-2xl">
+        <Modal className="trace-sheet" label="执行轨迹" onClose={() => setDrawerTicketId(null)}>
+          <div className="w-full max-w-3xl bg-rail border-l border-slate-800 h-full flex flex-col shadow-2xl">
             <div className="p-4 border-b border-slate-800 flex items-center justify-between">
               <div>
                 <div className="flex items-center gap-2">
@@ -1702,7 +1599,7 @@ export default function App() {
                     {drawerTrace?.title || 'Worker 内部执行轨迹'}
                   </h3>
                 </div>
-                <p className="text-[11px] text-slate-400 mt-0.5">
+                <p className="text-xs text-slate-400 mt-0.5">
                   共 {drawerTrace?.steps?.length || 0} 个执行步骤 · {autoRefresh ? '自动刷新中' : '已暂停刷新'}
                 </p>
               </div>
@@ -1717,7 +1614,7 @@ export default function App() {
                     setSelectedTraceTicketId(drawerTicketId);
                     setTraceAssignmentId('');
                     setDrawerTicketId(null);
-                    setActiveTab('trajectory');
+                    location.hash = '#admin/trajectory';
                   }}
                   className="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-xs text-slate-200 cursor-pointer"
                 >
@@ -1737,7 +1634,7 @@ export default function App() {
             <div className="flex-1 overflow-y-auto p-5">
               {drawerError && <p role="alert" className="text-xs text-amber-300">无法更新轨迹。{drawerError}</p>}
               {drawerLoading ? (
-                <div className="text-xs text-slate-400 py-8 text-center">正在加载内部轨迹...</div>
+                <div className="text-xs text-slate-400 py-8 text-center">正在加载执行轨迹…</div>
               ) : (drawerTrace?.steps || []).length === 0 ? (
                 <div className="text-xs text-slate-400 py-8 text-center">暂无轨迹步骤</div>
               ) : (
@@ -1747,20 +1644,20 @@ export default function App() {
               )}
             </div>
           </div>
-        </div>
+        </Modal>
       )}
 
       {/* MID-FLIGHT SWITCH TARGET MODAL */}
       {switchModalTicket && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/65 backdrop-blur-sm p-4">
-          <div className="w-full max-w-md rounded-2xl border border-slate-800 bg-[#0c111d] p-5 space-y-4 shadow-2xl">
+        <Modal label="热切换执行引擎" className="engine-sheet" onClose={() => { if (!pending.has('热切换')) setSwitchModalTicket(null); }}>
+          <fieldset className="min-w-0 p-5 space-y-4" disabled={pending.has('热切换')}>
             <div className="flex items-center justify-between">
               <h3 className="text-sm font-semibold text-white">
                 热切换工单执行引擎 ({switchModalTicket.id})
               </h3>
               <button
-                onClick={() => setSwitchModalTicket(null)}
-                className="text-slate-400 hover:text-white"
+                aria-label="关闭热切换" onClick={() => setSwitchModalTicket(null)}
+                className="icon-btn text-slate-400 hover:text-white"
               >
                 <X className="w-4 h-4" />
               </button>
@@ -1822,7 +1719,7 @@ export default function App() {
                         setSwitchModel(nextOpts.recommendedModel);
                       }}
                       options={providers}
-                      searchPlaceholder={`筛选 ${switchHarness} 的 Provider...`}
+                      searchPlaceholder={`筛选 ${switchHarness} 的 Provider…`}
                     />
                   </FormField>
                   <FormField label={`Model (跟随 ${switchHarness}/${switchProvider} · 支持筛选)`}>
@@ -1830,7 +1727,7 @@ export default function App() {
                       value={switchModel}
                       onChange={(nextM) => setSwitchModel(nextM)}
                       options={models}
-                      searchPlaceholder={`输入关键字筛选 ${switchProvider} 模型...`}
+                      searchPlaceholder={`输入关键字筛选 ${switchProvider} 模型…`}
                     />
                   </FormField>
                   <FormField label={`思考程度 (跟随 ${switchHarness})`}>
@@ -1856,6 +1753,7 @@ export default function App() {
               );
             })()}
 
+            {switchError && <p className="text-sm text-blocked" role="alert">{switchError}</p>}
             <div className="flex justify-end gap-2 pt-2">
               <button
                 type="button"
@@ -1868,6 +1766,7 @@ export default function App() {
                 type="button"
                 disabled={pending.has('热切换')}
                 onClick={() => runAction('热切换', async () => {
+                  setSwitchError('');
                   await switchWorkerTarget({
                     ticket_id: switchModalTicket.id,
                     harness: switchHarness,
@@ -1877,21 +1776,21 @@ export default function App() {
                     reason: switchReason,
                   });
                   setSwitchModalTicket(null);
-                  notify(`已热切换 ${switchModalTicket.id} 执行引擎！`);
+                  notify(`已切换 ${switchModalTicket.id} 的执行引擎`);
                   await loadOverview();
-                })}
-                className="px-4 py-1.5 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-xs font-semibold text-white"
+                }, setSwitchError)}
+                className="primary"
               >
-                确认热切换
+                {pending.has('热切换') ? '正在切换…' : '确认热切换'}
               </button>
             </div>
-          </div>
-        </div>
+          </fieldset>
+        </Modal>
       )}
 
       {/* TOAST */}
       {toast && (
-        <div role="status" className="pointer-events-none fixed max-w-[calc(100vw-2.5rem)] top-14 right-5 z-[60] px-4 py-2.5 rounded-xl bg-indigo-600 text-white text-xs font-medium shadow-xl border border-indigo-400/30">
+        <div role="status" className="pointer-events-none fixed max-w-[calc(100vw-2.5rem)] top-[var(--toolbar)] right-5 z-[60] px-4 py-2.5 rounded-xl bg-selected text-ink text-sm shadow-md border border-accent/30">
           {toast}
         </div>
       )}
@@ -1899,70 +1798,31 @@ export default function App() {
   );
 }
 
-const SidebarButton: React.FC<{
-  active: boolean;
-  onClick: () => void;
-  icon: React.ReactNode;
-  label: string;
-  badge?: string;
-  badgeColor?: 'indigo' | 'emerald';
-}> = ({ active, onClick, icon, label, badge, badgeColor = 'indigo' }) => (
-  <button
-    type="button"
-    onClick={onClick}
-    aria-current={active ? 'page' : undefined}
-    className={`w-full flex items-center justify-between px-3 py-2.5 rounded-xl text-xs font-medium transition cursor-pointer ${
-      active
-        ? 'bg-indigo-600/15 text-indigo-300 border border-indigo-500/30 shadow-sm'
-        : 'text-slate-400 hover:text-slate-200 hover:bg-slate-800/40 border border-transparent'
-    }`}
-  >
-    <span className="flex items-center gap-2.5">
-      {icon}
-      <span>{label}</span>
-    </span>
-    {badge && (
-      <span
-        className={`text-[10px] font-mono px-1.5 py-0.5 rounded-md ${
-          badgeColor === 'emerald'
-            ? 'bg-emerald-500/15 text-emerald-300 border border-emerald-500/30'
-            : 'bg-slate-800 text-slate-300'
-        }`}
-      >
-        {badge}
-      </span>
-    )}
-  </button>
-);
-
 const KpiCard: React.FC<{
   title: string;
   value: string;
   subtitle: string;
   icon: React.ReactNode;
-  accent: 'indigo' | 'emerald' | 'amber' | 'cyan';
 }> = ({ title, value, subtitle, icon }) => (
-  <div className="rounded-2xl border border-slate-800/80 bg-gradient-to-b from-[#0d121d] to-[#090d15] p-4 shadow-md">
-    <div className="flex items-center justify-between text-xs text-slate-400 mb-1.5">
+  <div className="rounded-panel min-w-0 border border-line bg-panel p-3 sm:p-4">
+    <div className="flex items-center justify-between text-xs text-muted mb-1.5">
       <span>{title}</span>
       <div className="p-1.5 rounded-lg bg-slate-800/80 border border-slate-700/60">{icon}</div>
     </div>
-    <div className="text-lg font-bold text-white tracking-tight truncate">{value}</div>
-    <div className="text-[11px] text-slate-500 mt-1 truncate">{subtitle}</div>
+    <div className="text-base sm:text-lg font-semibold text-white tracking-tight">{value}</div>
+    <div className="text-xs text-slate-400 mt-1 line-clamp-2" title={subtitle}>{subtitle}</div>
   </div>
 );
 
-const FormField: React.FC<{ label: string; children: React.ReactNode }> = ({
-  label,
-  children,
-}) => (
-  <div className="space-y-1">
-    <label className="block text-[11px] font-medium text-slate-400">{label}</label>
-    <div className="[&_.form-input]:w-full [&_.form-input]:px-3 [&_.form-input]:py-2 [&_.form-input]:rounded-xl [&_.form-input]:bg-[#070a10] [&_.form-input]:border [&_.form-input]:border-slate-800 [&_.form-input]:text-xs [&_.form-input]:text-slate-100 [&_.form-input:focus]:border-indigo-500/60 [&_.form-input:focus]:outline-none">
-      {children}
+const FormField: React.FC<{ label: string; children: React.ReactNode }> = ({ label, children }) => {
+  const id = React.useId();
+  return <div className="min-w-0 space-y-1.5">
+    <label htmlFor={id} className="block text-xs font-medium text-slate-300">{label}</label>
+    <div className="[&_.form-input]:w-full [&_.form-input]:px-3 [&_.form-input]:py-2 [&_.form-input]:rounded-xl [&_.form-input]:bg-field [&_.form-input]:border [&_.form-input]:border-slate-800 [&_.form-input]:text-xs [&_.form-input]:text-slate-100 [&_.form-input:focus]:border-indigo-500/60 [&_.form-input:focus]:outline-none">
+      {React.isValidElement<{ id?: string }>(children) ? React.cloneElement(children, { id }) : children}
     </div>
-  </div>
-);
+  </div>;
+};
 
 const HUB_DEFAULT_MODELS = [
   'glm/glm-5.3',

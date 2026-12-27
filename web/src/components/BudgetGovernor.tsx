@@ -8,7 +8,7 @@ import { usePolling } from '../api/usePolling';
 import { TICKET_HARNESSES } from '../ticketViews';
 import type { Ticket } from '../types/nexus';
 
-const input = 'min-w-0 rounded-lg border border-slate-700 bg-[#070a10] px-3 py-2 text-slate-100 focus:outline-indigo-400';
+const input = 'min-w-0 rounded-lg border border-slate-700 bg-field px-3 py-2 text-slate-100 focus:outline-indigo-400';
 const button = 'rounded-lg border border-slate-700 px-3 py-2 hover:bg-slate-800';
 
 export function BudgetGovernor({ autoRefresh, tickets }: {
@@ -21,7 +21,7 @@ export function BudgetGovernor({ autoRefresh, tickets }: {
   const [saved, setSaved] = useState(false);
   const policy = data?.usage.policy;
   return (
-    <section aria-label="执行预算" className="space-y-4 rounded-2xl border border-slate-800/90 bg-[#0b0f17] p-5 text-xs text-slate-300">
+    <section aria-label="执行预算" className="space-y-4 rounded-2xl border border-slate-800/90 bg-panel p-5 text-xs text-slate-300">
       <div className="flex flex-wrap items-center gap-2">
         <h2 className="flex items-center gap-2 text-base font-semibold text-white">
           <Gauge className="h-4 w-4 text-indigo-300" /> 执行预算
@@ -101,7 +101,7 @@ function Usage({ snapshot: { usage, breakers }, tickets }: {
         </div>
       )}
       {(policy || top_tickets.length > 0) && (
-        <div className="space-y-4 rounded-xl border border-slate-800 bg-[#080b12] p-4">
+        <div className="space-y-4 rounded-xl border border-slate-800 bg-field p-4">
           <Meter name={`全局 · ${new Date(usage.day_start_ms).toISOString().slice(0, 10)} UTC`} credits={global} />
           <div className="grid gap-5 border-t border-slate-800 pt-4 lg:grid-cols-2">
             <div className="min-w-0">

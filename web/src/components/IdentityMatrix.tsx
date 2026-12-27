@@ -19,7 +19,7 @@ export const IdentityMatrix: React.FC<{
 }> = ({ status, loading, error, onRefresh }) => {
   if (!status || error) {
     return (
-      <div className="rounded-2xl border border-slate-800/80 bg-[#0c1018] p-5 text-sm text-slate-400 flex items-center justify-between">
+      <div className="rounded-2xl border border-slate-800/80 bg-panel p-5 text-sm text-slate-400 flex items-center justify-between">
         <span>{error && !loading ? `身份探测失败。${error}` : '正在探测身份与工作空间…'}</span>
         <button
           disabled={loading}
@@ -34,7 +34,7 @@ export const IdentityMatrix: React.FC<{
   }
 
   return (
-    <div className="rounded-2xl border border-slate-800/90 bg-gradient-to-b from-[#0e131f] to-[#0a0d15] p-5 shadow-lg">
+    <div className="rounded-2xl border border-slate-800/90 bg-panel p-5">
       <div className="flex flex-wrap items-center justify-between gap-3 mb-4">
         <div className="flex items-center gap-2.5">
           <div className="w-9 h-9 rounded-xl bg-emerald-500/10 border border-emerald-500/30 flex items-center justify-center">
@@ -43,7 +43,7 @@ export const IdentityMatrix: React.FC<{
           <div>
             <h3 className="text-sm font-semibold text-slate-100 flex items-center gap-2">
               宿主机本地 CLI vs 奈克斯独立工作空间 (`agent-home` + `worker-bin`)
-              <span className="text-[11px] font-medium px-2 py-0.5 rounded-full bg-emerald-500/10 text-emerald-300 border border-emerald-500/30">
+              <span className="text-xs font-medium px-2 py-0.5 rounded-full bg-emerald-500/10 text-emerald-300 border border-emerald-500/30">
                 0700 沙箱已激活
               </span>
             </h3>
@@ -66,18 +66,18 @@ export const IdentityMatrix: React.FC<{
 
       <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-4 gap-3.5">
         {/* GitHub Card */}
-        <div className="rounded-xl border border-slate-800/90 bg-[#080b11]/90 p-3.5 flex flex-col justify-between">
+        <div className="rounded-xl border border-slate-800/90 bg-field/90 p-3.5 flex flex-col justify-between">
           <div>
             <div className="flex items-center justify-between mb-2">
               <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-slate-200">
                 <GitFork className="w-4 h-4 text-indigo-400" /> GitHub CLI (`gh-agent`)
               </span>
               {status.github.isolated ? (
-                <span className="inline-flex items-center gap-1 text-[11px] px-2 py-0.5 rounded-full bg-emerald-500/10 text-emerald-300 border border-emerald-500/30">
+                <span className="inline-flex items-center gap-1 text-xs px-2 py-0.5 rounded-full bg-emerald-500/10 text-emerald-300 border border-emerald-500/30">
                   <CheckCircle2 className="w-3 h-3" /> 已隔离
                 </span>
               ) : (
-                <span className="inline-flex items-center gap-1 text-[11px] px-2 py-0.5 rounded-full bg-amber-500/10 text-amber-300 border border-amber-500/30">
+                <span className="inline-flex items-center gap-1 text-xs px-2 py-0.5 rounded-full bg-amber-500/10 text-amber-300 border border-amber-500/30">
                   <AlertCircle className="w-3 h-3" /> 共享本机
                 </span>
               )}
@@ -95,19 +95,19 @@ export const IdentityMatrix: React.FC<{
               </div>
             </div>
           </div>
-          <div className="mt-3 pt-2.5 border-t border-slate-800/80 text-[11px] text-slate-500 font-mono truncate" title={status.github.login_cmd}>
+          <div className="mt-3 pt-2.5 border-t border-slate-800/80 text-xs text-slate-500 font-mono truncate" title={status.github.login_cmd}>
             {status.github.login_cmd}
           </div>
         </div>
 
         {/* Git Commit Identity Card */}
-        <div className="rounded-xl border border-slate-800/90 bg-[#080b11]/90 p-3.5 flex flex-col justify-between">
+        <div className="rounded-xl border border-slate-800/90 bg-field/90 p-3.5 flex flex-col justify-between">
           <div>
             <div className="flex items-center justify-between mb-2">
               <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-slate-200">
                 <GitBranch className="w-4 h-4 text-cyan-400" /> Git Commit & HTTPS 凭据
               </span>
-              <span className="inline-flex items-center gap-1 text-[11px] px-2 py-0.5 rounded-full bg-emerald-500/10 text-emerald-300 border border-emerald-500/30">
+              <span className="inline-flex items-center gap-1 text-xs px-2 py-0.5 rounded-full bg-emerald-500/10 text-emerald-300 border border-emerald-500/30">
                 <CheckCircle2 className="w-3 h-3" /> 已隔离
               </span>
             </div>
@@ -118,24 +118,24 @@ export const IdentityMatrix: React.FC<{
               <div className="text-slate-200 truncate" title={`${status.git.agent_name} <${status.git.agent_email}>`}>
                 奈克斯: <code className="text-cyan-300">{status.git.agent_name}</code>
               </div>
-              <div className="text-[11px] text-slate-400 font-mono truncate">
+              <div className="text-xs text-slate-400 font-mono truncate">
                 {status.git.agent_email}
               </div>
             </div>
           </div>
-          <div className="mt-3 pt-2.5 border-t border-slate-800/80 text-[11px] text-slate-500 font-mono truncate">
+          <div className="mt-3 pt-2.5 border-t border-slate-800/80 text-xs text-slate-500 font-mono truncate">
             GIT_CONFIG_GLOBAL=.nexus/worker-gitconfig
           </div>
         </div>
 
         {/* Feishu Bot Identity Card */}
-        <div className="rounded-xl border border-slate-800/90 bg-[#080b11]/90 p-3.5 flex flex-col justify-between">
+        <div className="rounded-xl border border-slate-800/90 bg-field/90 p-3.5 flex flex-col justify-between">
           <div>
             <div className="flex items-center justify-between mb-2">
               <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-slate-200">
                 <MessageSquare className="w-4 h-4 text-blue-400" /> 飞书 CLI (`lark-bot`)
               </span>
-              <span className="inline-flex items-center gap-1 text-[11px] px-2 py-0.5 rounded-full bg-emerald-500/10 text-emerald-300 border border-emerald-500/30">
+              <span className="inline-flex items-center gap-1 text-xs px-2 py-0.5 rounded-full bg-emerald-500/10 text-emerald-300 border border-emerald-500/30">
                 <CheckCircle2 className="w-3 h-3" /> 已隔离
               </span>
             </div>
@@ -150,19 +150,19 @@ export const IdentityMatrix: React.FC<{
               </div>
             </div>
           </div>
-          <div className="mt-3 pt-2.5 border-t border-slate-800/80 text-[11px] text-slate-500 font-mono truncate">
+          <div className="mt-3 pt-2.5 border-t border-slate-800/80 text-xs text-slate-500 font-mono truncate">
             {status.feishu.bot_open_id || 'ou_83c7badc63c451f57306c05861ff858d'}
           </div>
         </div>
 
         {/* DingTalk / GWS Sandbox Card */}
-        <div className="rounded-xl border border-slate-800/90 bg-[#080b11]/90 p-3.5 flex flex-col justify-between">
+        <div className="rounded-xl border border-slate-800/90 bg-field/90 p-3.5 flex flex-col justify-between">
           <div>
             <div className="flex items-center justify-between mb-2">
               <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-slate-200">
                 <FolderLock className="w-4 h-4 text-purple-400" /> 钉钉 (`dws`) &amp; GWS
               </span>
-              <span className="inline-flex items-center gap-1 text-[11px] px-2 py-0.5 rounded-full bg-emerald-500/10 text-emerald-300 border border-emerald-500/30">
+              <span className="inline-flex items-center gap-1 text-xs px-2 py-0.5 rounded-full bg-emerald-500/10 text-emerald-300 border border-emerald-500/30">
                 <CheckCircle2 className="w-3 h-3" /> 已就绪
               </span>
             </div>
@@ -181,7 +181,7 @@ export const IdentityMatrix: React.FC<{
               </div>
             </div>
           </div>
-          <div className="mt-3 pt-2.5 border-t border-slate-800/80 text-[11px] text-slate-500 font-mono truncate">
+          <div className="mt-3 pt-2.5 border-t border-slate-800/80 text-xs text-slate-500 font-mono truncate">
             群 ID: {(status.dws.chat_ids || []).join(', ') || 'cidrlrbHu3h3bSaJWi6oDzOKA=='}
           </div>
         </div>

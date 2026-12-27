@@ -77,7 +77,7 @@ export function TicketDependencies({ ticketId, tickets, autoRefresh, onRefresh, 
   }
 
   return (
-    <section aria-label="工单依赖" className="max-h-[40dvh] shrink-0 overflow-y-auto border-b border-slate-800 bg-[#0c101a] px-4 py-2 text-[11px]">
+    <section aria-label="工单依赖" className="max-h-[40dvh] shrink-0 overflow-y-auto border-b border-slate-800 bg-rail px-4 py-2 text-[11px]">
       <div className="flex items-center gap-2">
         <GitFork className="size-3.5 text-indigo-300" />
         <h3 className="font-semibold text-slate-200">工单依赖</h3>
@@ -120,7 +120,7 @@ export function TicketDependencies({ ticketId, tickets, autoRefresh, onRefresh, 
               value={brief}
               onChange={event => setBrief(event.target.value)}
               placeholder="描述子工单的目标和验收条件"
-              className="block w-full resize-y rounded-md border border-slate-700 bg-[#070a10] p-2 text-xs text-slate-100 focus:border-indigo-500 focus:outline-none"
+              className="block w-full resize-y rounded-md border border-slate-700 bg-field p-2 text-xs text-slate-100 focus:border-indigo-500 focus:outline-none"
             />
             {choices.length > 0 && (
               <div>
