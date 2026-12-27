@@ -213,13 +213,15 @@ mod tests {
         }
         let cache = ProbeCache {
             path: dir.to_string_lossy().into_owned(),
-            deadline: Duration::from_millis(400),
-            latest: Default::default(),
+            ..ProbeCache::default()
         };
         let (first, second) = tokio::join!(cache.get(false), cache.get(false));
         assert_eq!(first[0].status, ToolStatus::Timeout);
         assert!(!first[0].installed);
-        assert!(second[1..].iter().all(|p| p.status == ToolStatus::Ready));
+        assert!(
+            second[1..].iter().all(|p| p.status == ToolStatus::Ready),
+            "unexpected probe results: {second:?}"
+        );
         script(&dir, "lark-cli", "echo 'v2'");
         assert_eq!(cache.get(false).await[0].status, ToolStatus::Timeout);
         let refreshed = cache.get(true).await;
