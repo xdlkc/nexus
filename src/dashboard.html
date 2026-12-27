@@ -328,6 +328,7 @@
       word-break: break-word;
     }
 
+    #brief-list .btn { margin: 0.5rem 0.5rem 0 0; }
     .toast {
       position: fixed;
       bottom: 1.5rem;
@@ -433,6 +434,15 @@
             <div class="kpi-value" id="kpi-outbox">0</div>
             <div class="kpi-sub" id="kpi-outbox-sub">已发送: 0 · 待发送: 0</div>
           </div>
+        </div>
+
+        <div class="card" id="brief-card" hidden>
+          <div class="card-header">
+            <h2 class="card-title" id="brief-heading">交接简报</h2>
+            <label><input id="brief-all" type="checkbox" onchange="renderBriefing(latestOverview)"> 包含已读</label>
+          </div>
+          <p class="kpi-sub">已读仅存此浏览器。标为已读后仍可在「包含已读」中回答。</p>
+          <div id="brief-list" class="timeline" style="max-height:40vh;overflow-y:auto"></div>
         </div>
 
         <div class="card">
@@ -771,6 +781,16 @@
     </main>
   </div>
 
+  <dialog id="answer-dialog" class="modal" aria-labelledby="answer-title" style="color:var(--text)">
+    <h3 id="answer-title"></h3>
+    <p class="chat-body" id="answer-question"></p>
+    <textarea id="answer-text" rows="4" aria-label="给当前工单的答复" autofocus></textarea>
+    <p class="kpi-sub">仅续办此工单。后续结果仍按原渠道投递。发布审批需要单独确认。</p>
+    <p role="alert" id="answer-error" style="color:var(--warning)"></p>
+    <button class="btn" id="answer-cancel" onclick="this.closest('dialog').close()">取消</button>
+    <button class="btn btn-primary" id="answer-submit">确认答复并继续</button>
+  </dialog>
+
   <!-- Modal for Mid-Flight Switch Target -->
   <div class="modal-backdrop" id="switch-modal">
     <div class="modal">
@@ -1074,7 +1094,96 @@
       }
     }
 
+    // The embedded console uses the same revisions as the React workspace.
+    const briefKey = 'nexus.briefing.v1';
+    function briefRead() {
+      try {
+        const value = JSON.parse(localStorage.getItem(briefKey));
+        if (value && typeof value === 'object' && !Array.isArray(value)) return value;
+      } catch {}
+      return {};
+    }
+
+    function renderBriefing(data) {
+      const index = data.briefing || {};
+      const read = briefRead();
+      const names = {question:'等你回答', delivery_error:'投递异常', blocked:'任务受阻', review:'待验收',
+        completed:'已交付', merged:'PR 已合并', closed:'有 PR 关闭未合并'};
+      const ids = Object.keys(index).filter(id => data.state.tickets[id]);
+      document.getElementById('brief-card').hidden = !ids.length;
+      const unread = ids.filter(id => read[id] !== index[id].revision);
+      document.getElementById('brief-heading').textContent = '交接简报 · ' + unread.length + ' 项未读';
+      const visible = document.getElementById('brief-all').checked ? ids : unread;
+      visible.sort((a,b) => Number(index[b].can_answer) - Number(index[a].can_answer) ||
+        Date.parse(index[b].at) - Date.parse(index[a].at));
+      const list = document.getElementById('brief-list');
+      list.replaceChildren(...visible.map(id => {
+        const item = index[id];
+        const t = data.state.tickets[id];
+        const report = t.assignments.at(-1)?.latest_report;
+        const seen = read[id] === item.revision;
+        const row = document.createElement('div');
+        row.className = 'chat-item';
+        const text = item.kind === 'delivery_error' ? t.delivery_error :
+          item.kind === 'question' ? report?.question : report?.summary;
+        row.innerHTML = `<div class="chat-meta">${names[item.kind]} · ${escapeHtml(id)} · ${escapeHtml(t.title)}</div>
+          <div class="chat-body">${escapeHtml(text)}</div>
+          <button class="btn btn-sm">${seen ? '标为未读' : '只标已读'}</button>`;
+        row.querySelector('button').onclick = () => {
+          const latest = briefRead();
+          if (!seen) latest[id] = item.revision;
+          else if (latest[id] === item.revision) delete latest[id];
+          try { localStorage.setItem(briefKey, JSON.stringify(latest)); }
+          catch { showToast('此浏览器无法保存已读状态'); return; }
+          renderBriefing(latestOverview);
+        };
+        if (item.can_answer) {
+          const button = document.createElement('button');
+          button.className = 'btn btn-sm btn-primary';
+          button.textContent = '直接回答';
+          button.onclick = () => openAnswer(id, item.revision, report.question);
+          row.append(button);
+        }
+        return row;
+      }));
+    }
+
+    function openAnswer(id, revision, question) {
+      const dialog = document.getElementById('answer-dialog');
+      const field = document.getElementById('answer-text');
+      const submit = document.getElementById('answer-submit');
+      const cancel = document.getElementById('answer-cancel');
+      const error = document.getElementById('answer-error');
+      document.getElementById('answer-title').textContent = '答复 ' + id;
+      document.getElementById('answer-question').textContent = question;
+      field.value = error.textContent = '';
+      dialog.oncancel = event => { if (submit.disabled) event.preventDefault(); };
+      submit.onclick = async () => {
+        const answer = field.value.trim();
+        if (!answer || [...answer].length > 4000) {
+          error.textContent = '请填写 1 到 4000 个字符';
+          return;
+        }
+        if (latestOverview.briefing[id]?.revision !== revision) {
+          error.textContent = '问题已变化，请关闭后查看最新进展';
+          return;
+        }
+        submit.disabled = field.readOnly = cancel.disabled = true;
+        const result = await postAction('/api/tickets/' + encodeURIComponent(id) + '/answer', {revision, answer});
+        submit.disabled = field.readOnly = cancel.disabled = false;
+        if (result?.ticket_id === id && result.revision === revision) {
+          dialog.close();
+          showToast('答复已交给 ' + id);
+        } else {
+          error.textContent = '未确认答复，请核对最新进展后重试';
+        }
+        fetchOverview();
+      };
+      dialog.showModal();
+    }
+
     function renderOverview(data) {
+      renderBriefing(data);
       const state = data.state || {};
       const cfg = data.config || {};
       const tickets = Object.values(state.tickets || {}).sort((a, b) => (b.created_at || '').localeCompare(a.created_at || ''));

@@ -14,6 +14,7 @@ import {
   Hash,
   Inbox,
   Layers,
+  ListChecks,
   Menu,
   MessageSquare,
   RefreshCw,
@@ -28,6 +29,9 @@ import {
   X,
   Zap,
 } from 'lucide-react';
+import { briefRows, loadRead, readKey, setRead, type BriefRow } from '../api/briefing';
+import type { TeamTask } from '../api/dependencies';
+import { Briefing, AnswerDialog } from './Briefing';
 import { sendWorkspaceMessage } from '../api/client';
 import { approvalStatus, getApprovals } from '../api/approvals';
 import { matchesTraceKind, traceStepKey } from '../api/traceStream';
@@ -48,10 +52,11 @@ import { TicketDependencies } from './TicketDependencies';
 import { WorktreeReview } from './WorktreeReview';
 
 type ChannelSelection =
+  | { kind: 'briefing' }
   | { kind: 'inbox' }
   | { kind: 'general' }
   | { kind: 'active' }
-  | { kind: 'repo'; repo: string }
+  | { kind: 'repo'; repo: string; initialTasks?: TeamTask[] }
   | { kind: 'source'; source: 'feishu' | 'dingtalk' | 'github' | 'web' };
 
 type StatusFilter = 'all' | 'running' | 'ready' | 'blocked';
@@ -132,7 +137,16 @@ export const SlackWorkspace: React.FC<SlackWorkspaceProps> = ({
   autoRefresh,
   onToggleAutoRefresh,
 }) => {
-  const [channel, setChannel] = useState<ChannelSelection>({ kind: 'general' });
+  const [channel, setChannel] = useState<ChannelSelection>({ kind: overview?.briefing ? 'briefing' : 'general' });
+  const [read, setReadState] = useState(loadRead);
+  const [answering, setAnswering] = useState<BriefRow | null>(null);
+  useEffect(() => {
+    const sync = (e: StorageEvent) => {
+      if (e.key === readKey || e.key === null) setReadState(loadRead());
+    };
+    window.addEventListener('storage', sync);
+    return () => window.removeEventListener('storage', sync);
+  }, []);
   const [statusFilter, setStatusFilter] = useState<StatusFilter>('all');
   const [searchQuery, setSearchQuery] = useState('');
   const [mobileSidebarOpen, setMobileSidebarOpen] = useState(false);
@@ -290,6 +304,14 @@ export const SlackWorkspace: React.FC<SlackWorkspaceProps> = ({
         });
       }
 
+      for (const input of ticket.inputs || []) {
+        if (input.kind.type !== 'question_answer') continue;
+        timeline.push({
+          id: input.id, role: 'user', at: input.at, author: '工作台用户', sourceLabel: '定向答复',
+          text: `问题：${input.kind.question}\n答复：${input.kind.answer}`,
+        });
+      }
+
       for (const ob of ticketOutbox) {
         const isThinking = ob.body.startsWith('💭');
         timeline.push({
@@ -341,8 +363,12 @@ export const SlackWorkspace: React.FC<SlackWorkspaceProps> = ({
         .filter((o) => o.body.startsWith('💭'))
         .slice(-1)[0]?.body;
 
+      const lastInput = ticket.inputs?.at(-1);
+      const queuedAnswer = lastInput?.kind.type === 'question_answer' && !lastInput.read_by_worker
+        ? `已答复，等待处理：${lastInput.kind.answer}` : undefined;
       const latestReply =
         latestReport?.summary?.trim() ||
+        queuedAnswer ||
         nonThinkingOutbox[nonThinkingOutbox.length - 1]?.body ||
         undefined;
 
@@ -375,7 +401,7 @@ export const SlackWorkspace: React.FC<SlackWorkspaceProps> = ({
         derivedStatus,
         latestReply,
         latestThinking,
-        question: latestReport?.question,
+        question: isTicketOpen(ticket) ? latestReport?.question?.trim() : null,
         prUrl,
         prLabel,
         target: lastAsg?.target,
@@ -441,6 +467,17 @@ export const SlackWorkspace: React.FC<SlackWorkspaceProps> = ({
     return conversations;
   }, [overview]);
 
+  const rows = useMemo(() => briefRows(allThreads, overview?.briefing ?? {}, read), [allThreads, overview, read]);
+  const rowsById = useMemo(() => new Map(rows.map(row => [row.key, row])), [rows]);
+  const unread = rows.filter(row => !row.read).length;
+  function markRead(items: BriefRow[], read: boolean) {
+    try {
+      setReadState(setRead(items, read));
+    } catch {
+      onNotify('浏览器无法保存已读状态，请检查本地存储设置');
+    }
+  }
+
   // Sidebar counters
   const approvals = usePolling(channel.kind === 'inbox' ? 'approvals' : null, getApprovals, autoRefresh);
   const approvalRows = approvals.data ?? Object.values(overview?.state.approvals ?? {});
@@ -472,6 +509,7 @@ export const SlackWorkspace: React.FC<SlackWorkspaceProps> = ({
 
   // Visible threads for current channel & filters
   const visibleThreads = useMemo(() => {
+    if (channel.kind === 'briefing') return [];
     const q = searchQuery.trim().toLowerCase();
     const filtered = allThreads.filter((c) => {
       if (channel.kind === 'inbox') {
@@ -509,6 +547,7 @@ export const SlackWorkspace: React.FC<SlackWorkspaceProps> = ({
           c.title,
           c.rootText,
           c.latestReply || '',
+          c.question || '',
           c.repo,
           c.rootActor,
           c.prUrl || '',
@@ -553,7 +592,10 @@ export const SlackWorkspace: React.FC<SlackWorkspaceProps> = ({
         : channel.kind === 'source'
         ? `source:${channel.source}`
         : channel.kind;
-    if (prevChannelSignatureRef.current !== sig && (visibleThreads.length > 0 || channel.kind === 'inbox')) {
+    if (channel.kind === 'briefing' && prevChannelSignatureRef.current !== sig) {
+      prevChannelSignatureRef.current = sig;
+      feedScrollRef.current?.scrollTo({ top: 0 });
+    } else if (prevChannelSignatureRef.current !== sig && (visibleThreads.length > 0 || channel.kind === 'inbox')) {
       prevChannelSignatureRef.current = sig;
       if (channel.kind !== 'inbox' && channel.kind !== 'active') {
         requestAnimationFrame(() => {
@@ -666,7 +708,11 @@ export const SlackWorkspace: React.FC<SlackWorkspaceProps> = ({
         inlineTarget,
       });
       setComposerText((current) => current === composerText ? '' : current);
-      if (channel.kind === 'inbox' || (channel.kind === 'source' && channel.source !== 'web')) {
+      if (channel.kind === 'briefing') {
+        setChannel({ kind: 'general' });
+        setSearchQuery('');
+        setStatusFilter('all');
+      } else if (channel.kind === 'inbox' || (channel.kind === 'source' && channel.source !== 'web')) {
         setChannel({ kind: 'repo', repo: targetRepo });
       }
       onNotify(`已发送到 #${shortRepoName(targetRepo)}，奈克斯正在后台接单处理`);
@@ -707,19 +753,16 @@ export const SlackWorkspace: React.FC<SlackWorkspaceProps> = ({
     }
   };
 
-  const handleQuickAcknowledge = async (c: ConversationThread) => {
-    try {
-      await sendWorkspaceMessage({
-        text: '收到，已确认验收！请总结收尾（如有未合入改动可保持当前 PR 状态）。',
-        threadKey: c.threadKey,
-        repo: c.repo,
-        actorId: defaultActorId,
-      });
-      onNotify(`已发送确认反馈到 ${c.ticket?.id || '当前话题'}`);
-      await onRefresh();
-    } catch (err) {
-      onNotify(`操作失败: ${err instanceof Error ? err.message : '未知错误'}`);
+  const draftAcceptance = (c: ConversationThread) => {
+    if (!replyDrafts[c.key]?.trim()) {
+      setReplyDrafts(drafts => ({
+        ...drafts,
+        [c.key]: '收到，已确认验收！请总结收尾（如有未合入改动可保持当前 PR 状态）。',
+      }));
+    } else {
+      onNotify('此话题已有未发送的草稿，已保留原文');
     }
+    openThread(c, 'thread', true);
   };
 
   const availableModelsForOverride = useMemo(() => {
@@ -737,6 +780,13 @@ export const SlackWorkspace: React.FC<SlackWorkspaceProps> = ({
 
   const channelHeaderInfo = useMemo(() => {
     switch (channel.kind) {
+      case 'briefing':
+        return {
+          title: '交接简报',
+          subtitle: '待答、阻塞和交付 · 已读仅存此浏览器',
+          icon: <ListChecks className="size-4 text-indigo-300" />,
+          repoUrl: null,
+        };
       case 'inbox':
         return {
           title: '待我决策与验收 (Action Inbox)',
@@ -786,7 +836,7 @@ export const SlackWorkspace: React.FC<SlackWorkspaceProps> = ({
   const botName = overview?.config?.feishu?.bot_name || '奈克斯';
 
   return (
-    <div className="h-[calc(100vh-44px)] flex bg-[#090c14] text-slate-100 overflow-hidden relative">
+    <div className="h-[calc(100dvh-44px)] flex bg-[#090c14] text-slate-100 overflow-hidden relative">
       {/* MOBILE SIDEBAR BACKDROP */}
       {mobileSidebarOpen && (
         <div
@@ -857,6 +907,17 @@ export const SlackWorkspace: React.FC<SlackWorkspaceProps> = ({
               核心收件箱与大厅
             </div>
             <div className="space-y-0.5">
+              {overview?.briefing && <SlackNavItem
+                active={channel.kind === 'briefing'}
+                onClick={() => {
+                  setChannel({ kind: 'briefing' });
+                  setMobileSidebarOpen(false);
+                }}
+                icon={<ListChecks className="size-4 text-indigo-300" />}
+                label="交接简报"
+                badge={unread ? String(unread) : undefined}
+                badgeTone="emerald"
+              />}
               <SlackNavItem
                 active={channel.kind === 'inbox'}
                 onClick={() => {
@@ -1037,7 +1098,7 @@ export const SlackWorkspace: React.FC<SlackWorkspaceProps> = ({
       {/* COLUMN 2: CENTER MESSAGE FEED + RICH COMPOSER */}
       <div className="flex-1 flex flex-col min-w-0 bg-[#0b0f18]">
         {/* Channel Header */}
-        <header className="shrink-0 px-4 sm:px-6 py-3 border-b border-slate-800/90 bg-[#0c101b]/95 backdrop-blur flex flex-wrap items-center justify-between gap-3">
+        <header className={`shrink-0 px-4 sm:px-6 py-3 border-b border-slate-800/90 bg-[#0c101b]/95 backdrop-blur flex items-center justify-between gap-3 ${channel.kind === 'briefing' ? '' : 'flex-wrap'}`}>
           <div className="flex items-center gap-2.5 min-w-0">
             <button
               type="button"
@@ -1073,7 +1134,7 @@ export const SlackWorkspace: React.FC<SlackWorkspaceProps> = ({
           </div>
 
           <div className="flex items-center gap-2">
-            <div className="inline-flex items-center rounded-lg bg-[#070a10] p-0.5 border border-slate-800 text-[11px]">
+            {channel.kind !== 'briefing' && <div className="inline-flex items-center rounded-lg bg-[#070a10] p-0.5 border border-slate-800 text-[11px]">
               {(
                 [
                   { id: 'all', label: '全部' },
@@ -1095,10 +1156,11 @@ export const SlackWorkspace: React.FC<SlackWorkspaceProps> = ({
                   {tab.label}
                 </button>
               ))}
-            </div>
+            </div>}
 
             <button
               type="button"
+              aria-label="立即同步"
               onClick={() => { void onRefresh(); void refreshTrace(); void approvals.refresh(); }}
               className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-slate-800/80 hover:bg-slate-700/80 text-[11px] text-slate-300 border border-slate-700/60 transition cursor-pointer"
               title="立即同步"
@@ -1110,7 +1172,7 @@ export const SlackWorkspace: React.FC<SlackWorkspaceProps> = ({
 
         {channel.kind === 'repo' && overview && (
           <TeamDispatch
-            key={channel.repo} repo={channel.repo} overview={overview}
+            key={channel.repo} repo={channel.repo} initialTasks={channel.initialTasks} overview={overview}
             autoRefresh={autoRefresh} onRefresh={onRefresh}
             onOpen={id => {
               setDrawerTab('thread');
@@ -1130,7 +1192,20 @@ export const SlackWorkspace: React.FC<SlackWorkspaceProps> = ({
             {approvals.error && <p role="alert" className="text-xs text-amber-300">发布审批同步失败。{approvals.error}</p>}
             <ApprovalInbox requests={approvals.data ?? []} onResolved={() => { void approvals.refresh(); void onRefresh(); }} />
           </>}
-          {visibleThreads.length === 0 && !(channel.kind === 'inbox' && (approvalRows.length || approvals.loading || approvals.error)) ? (
+          {channel.kind === 'briefing' && overview ? (
+            <Briefing overview={overview} rows={rows} search={searchQuery} approvals={pendingApprovals}
+              active={stats.activeCount} emptyWorkspace={!allThreads.length}
+              onNavigate={kind => { setChannel({ kind }); setStatusFilter('all'); setSearchQuery(''); }}
+              onOpen={(id, tab) => { setActiveThreadKey(id); setDrawerTab(tab); }}
+              onRead={markRead} onAnswer={setAnswering}
+              onUse={(repo, initialTasks) => {
+                setActiveThreadKey(null);
+                setChannel({ kind: 'repo', repo, initialTasks });
+                setStatusFilter('all');
+                setSearchQuery('');
+              }}
+            />
+          ) : visibleThreads.length === 0 && !(channel.kind === 'inbox' && (approvalRows.length || approvals.loading || approvals.error)) ? (
             <div className="max-w-lg mx-auto my-12 rounded-2xl border border-dashed border-slate-800 bg-[#0d121d]/60 p-8 text-center space-y-3">
               <div className="w-11 h-11 rounded-2xl bg-indigo-500/15 border border-indigo-500/30 flex items-center justify-center mx-auto">
                 {channel.kind === 'inbox' ? (
@@ -1152,6 +1227,7 @@ export const SlackWorkspace: React.FC<SlackWorkspaceProps> = ({
             </div>
           ) : (
             visibleThreads.map((c) => {
+              const row = rowsById.get(c.key);
               const isSelected = activeThread?.key === c.key;
               const isRootLong = c.rootText.length > 380 || c.rootText.split('\n').length > 7;
               const rootExpanded = Boolean(expandedLongRoots[c.key]);
@@ -1277,11 +1353,11 @@ export const SlackWorkspace: React.FC<SlackWorkspaceProps> = ({
                             </p>
                             <button
                               type="button"
-                              onClick={() => openThread(c, 'thread', true)}
+                              onClick={() => row?.can_answer ? setAnswering(row) : openThread(c, 'thread', true)}
                               className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-amber-500 hover:bg-amber-400 text-slate-950 text-xs font-semibold transition cursor-pointer"
                             >
                               <MessageSquare className="w-3.5 h-3.5" />
-                              回复拍板
+                              {row?.can_answer ? '直接回答' : '在话题中回复'}
                             </button>
                           </div>
                         )}
@@ -1324,14 +1400,20 @@ export const SlackWorkspace: React.FC<SlackWorkspaceProps> = ({
                                   <ExternalLink className="w-2.5 h-2.5" />
                                 </a>
                               )}
+                              {row && (
+                                <button type="button" onClick={() => markRead([row], !row.read)}
+                                  className="rounded-lg px-2.5 py-1 text-[11px] text-slate-300 hover:bg-slate-800">
+                                  {row.read ? '标为未读' : '只标已读'}
+                                </button>
+                              )}
                               {c.derivedStatus === 'ready_review' && c.isOpen && (
                                 <button
                                   type="button"
-                                  onClick={() => handleQuickAcknowledge(c)}
+                                  onClick={() => draftAcceptance(c)}
                                   className="inline-flex items-center gap-1 text-[11px] font-medium px-2.5 py-1 rounded-lg bg-indigo-500/15 hover:bg-indigo-500/25 text-indigo-300 border border-indigo-500/30 transition cursor-pointer"
                                 >
                                   <CheckCircle2 className="w-3 h-3" />
-                                  确认已知
+                                  起草验收回复
                                 </button>
                               )}
                             </div>
@@ -1408,7 +1490,7 @@ export const SlackWorkspace: React.FC<SlackWorkspaceProps> = ({
         {/* SLACK-STYLE MESSAGE COMPOSER */}
         <div className="shrink-0 px-4 sm:px-6 pb-4 pt-2 border-t border-slate-800/80 bg-[#0b0f18]">
           {/* Quick Starter Chips */}
-          <div className="flex flex-wrap items-center gap-1.5 mb-2">
+          <div className={`flex flex-wrap items-center gap-1.5 mb-2 ${channel.kind === 'briefing' ? 'max-sm:hidden' : ''}`}>
             {[
               { label: '🐛 排查 Bug 并提 PR', text: '帮我排查并修复这个问题，补齐测试并提交 PR：' },
               { label: '✨ 实现新功能', text: '请帮我设计并实现以下新功能：' },
@@ -1514,7 +1596,7 @@ export const SlackWorkspace: React.FC<SlackWorkspaceProps> = ({
                     <select
                       value={composerRepo}
                       onChange={(e) => setComposerRepo(e.target.value)}
-                      className="bg-transparent text-slate-200 font-mono focus:outline-none cursor-pointer"
+                      className="max-w-[35vw] bg-transparent text-slate-200 font-mono focus:outline-none cursor-pointer"
                     >
                       {configuredRepos.map((r) => (
                         <option key={r} value={r} className="bg-[#0d121d]">
@@ -1554,6 +1636,16 @@ export const SlackWorkspace: React.FC<SlackWorkspaceProps> = ({
           </div>
         </div>
       </div>
+
+      {answering && (
+        <AnswerDialog row={answering} current={rowsById.get(answering.key)?.revision}
+          onClose={() => setAnswering(null)} onRefresh={onRefresh}
+          onSuccess={() => {
+            onNotify(`答复已交给 ${answering.key}，已排队续办`);
+            setAnswering(null);
+          }}
+        />
+      )}
 
       {/* COLUMN 3: SLACK RIGHT THREAD & LIVE STEPS DRAWER */}
       {activeThread && (

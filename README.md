@@ -8,6 +8,12 @@ Nexus unifies messaging channels (Feishu, DingTalk, Telegram, Slack, WeChat), co
 
 ---
 
+## Start with the handoff briefing
+
+Start the daemon from the repository root and open the [workspace](http://127.0.0.1:3082/). **交接简报** brings questions, blockers, pending reviews and recent results together. Choose **直接回答** to edit a proposed answer or write your own, then confirm to resume only that ticket. **只标已读** updates this browser's reading history without starting work.
+
+Try **团队派发演练** on a fresh installation. Simulate merging or closing each developer's PR to see when integration can start. The rehearsal needs no repository or model. **带到仓库编辑** copies the three task descriptions into a configured repository's draft. Preview the targets and explicitly confirm before dispatch. [Workflow and API notes (Chinese)](docs/007-briefing.md)
+
 ## Core Design Principles
 
 - **Minimize attention overhead**: Nexus stays quiet while workers progress in the background and surfaces notifications only when deliverables are ready (`Ready`), decisions are needed (`Blocked` / `Waiting`), or failures occur.
@@ -146,6 +152,9 @@ Useful CLI subcommands:
 ```bash
 # Run all unit, integration, and end-to-end simulation tests
 cargo test
+
+# Dashboard and workspace tests (Node.js 24 with web dependencies installed)
+node --test tests/dashboard/*.cjs
 
 # Verify frontend TypeScript types and production bundle
 cd web && npm run build

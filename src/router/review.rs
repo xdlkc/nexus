@@ -64,6 +64,7 @@ pub(crate) fn prepare_review<'a>(
                 state.triggers.get(trigger_id).map(|t| t.text.as_str())
             }
             TicketInputKind::RouterNote { text } => Some(text.as_str()),
+            TicketInputKind::QuestionAnswer { answer, .. } => Some(answer.as_str()),
             _ => None,
         })
         .collect();

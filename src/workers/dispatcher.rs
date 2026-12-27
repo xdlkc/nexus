@@ -279,6 +279,14 @@ pub fn build_worker_prompt_with_memory(
     if !prior_inputs.is_empty() || !prior_assignments.is_empty() {
         let mut prior_lines = vec!["## Prior Ticket History & Completed Assignments".to_owned()];
         for inp in prior_inputs {
+            if let TicketInputKind::QuestionAnswer {
+                question, answer, ..
+            } = &inp.kind
+            {
+                prior_lines.push(format!(
+                    "- Prior question: {question}\n  Human answer: {answer}"
+                ));
+            }
             if let TicketInputKind::TriggerFanOut {
                 trigger_id,
                 thread_key,
@@ -344,6 +352,15 @@ pub fn build_worker_prompt_with_memory(
                 }
                 TicketInputKind::RouterNote { text } => {
                     input_lines.push(format!("- **[Router Note]**: {text}"));
+                }
+                TicketInputKind::QuestionAnswer {
+                    assignment_id,
+                    question,
+                    answer,
+                } => {
+                    input_lines.push(format!(
+                        "- Question from {assignment_id}: {question}\n  **Human answer**: {answer}"
+                    ));
                 }
                 TicketInputKind::PolicyChanged {
                     old_version,
@@ -415,7 +432,7 @@ pub fn build_worker_prompt_with_memory(
             - Commit your changes (`git add -A && git commit -m \"...\"`), push the branch (`git push -u origin HEAD`), and open a Pull Request via `gh-agent pr create --repo {} --head agent/{} --base main --title \"...\" --body \"Closes #<issue_number>\\n\\n...\"`.\n\
             - Always include the full PR URL (`https://github.com/.../pull/N`) in your final summary.\n\
          6. Your final response text is automatically captured and delivered to the user channel, or you may explicitly call `nexus worker report --status <ready|waiting|blocked|failed> --summary \"...\" [--pr-thread github:pr:owner/repo#N --pr-url https://...]` (or `worker_report`).\n\
-         7. Keep any IM-facing summary or reply concise (strictly <= 90 words / characters).\n\
+         7. Keep any IM-facing summary or reply concise (strictly <= 90 words / characters). If a decision is needed, report `waiting` with a specific `question`. For clear alternatives, end the question with one option per line (`A. ...`, `B. ...`, up to D). These answers cannot authorize protected release actions.\n\
          8. **Strict Workspace Boundary (No Host Disk Probing)**:\n\
             - All file reads, writes, searches (`grep`, `find`, `ls`, `cat`, `rg`), and shell commands MUST stay strictly within your assigned worktree directory (`{}`) and repository (plus the persistent memory file path above if specified).\n\
             - NEVER access, list, or scan host personal directories outside the workspace (`~`, `$HOME`, `~/Documents`, `~/Desktop`, `~/Downloads`, `~/Library`, `/Users`, `/Applications`, or dotfiles like `~/.dsh`), as doing so triggers macOS TCC / iCloud Drive privacy popups and violates workspace isolation.\n\

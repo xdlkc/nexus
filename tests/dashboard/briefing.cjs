@@ -1,0 +1,87 @@
+// Node 24 imports the same helpers used by the workspace.
+const { before, test } = require('node:test');
+const assert = require('node:assert/strict');
+
+let api;
+before(async () => { api = await import('../../web/src/api/briefing.ts'); });
+
+const first = 'a'.repeat(64);
+const second = 'b'.repeat(64);
+const question = '保留多久？\nA. 一天\nB. 一周';
+const thread = key => ({
+  key, title: 'Title', repo: 'test/Repo', sourceLabel: '飞书',
+  ticket: { assignments: [{latest_report: { question, summary: 'Sensitive report' }}] },
+});
+const item = (kind, day = 1) => ({
+  kind, revision: first, can_answer: kind === 'question', at: `2026-12-0${day}T00:00:00Z`,
+});
+const row = apiRef => apiRef.briefRows([thread('tkt-1')], {'tkt-1':item('question')}, new Map())[0];
+
+test('only indexed tickets appear, prioritizing decisions over newer deliveries and ignoring stale questions', () => {
+  const rows = api.briefRows(['old','review','new','ask','blocked','idle'].map(thread), {
+    old: item('merged',3), new: item('completed',4), ask: item('question'), review: item('review'),
+    blocked: item('blocked'), missing: item('delivery_error'),
+  }, new Map([['ask',first]]));
+  assert.deepEqual(rows.map(r=>r.key), ['ask','blocked','review','new','old']);
+  assert.deepEqual(rows.filter(api.needsAction).map(r=>r.key), ['ask','blocked','review']);
+  assert.equal(rows[0].read,true);
+  assert.deepEqual(api.filterBrief(rows,' 一周 ').map(r=>r.key), ['ask']);
+  assert.equal(api.filterBrief(rows,'TEST/repo').length,5);
+  assert.equal(api.filterBrief(rows,'飞书').length,5);
+});
+
+test('read and undo are private browser operations, a new report returns and cannot be cleared by an old tab', t => {
+  let value = '{broken';
+  global.window = { localStorage: {getItem: () => value, setItem: (key,v) => { assert.equal(key,api.readKey); value=v; }} };
+  t.after(() => { delete global.window; });
+  t.mock.method(globalThis,'fetch',()=>assert.fail('read must never call the daemon'));
+  const old = row(api);
+  assert.equal(api.loadRead().size,0);
+  api.setRead([old],true);
+  assert.deepEqual(JSON.parse(value),{'tkt-1':first});
+  const current = api.briefRows([thread(old.key)], {[old.key]:{...item('question'),revision:second}},api.loadRead())[0];
+  assert.equal(current.read,false);
+  api.setRead([current],true);
+  api.setRead([old],false);
+  assert.equal(api.loadRead().get(old.key),second);
+  api.setRead([current],false);
+  assert.equal(api.loadRead().size,0);
+  window.localStorage.setItem = () => { throw Error('disabled'); };
+  assert.throws(()=>api.setRead([old],true), /disabled/);
+  assert.equal(api.loadRead().size,0);
+});
+
+test('bulk read includes only unread completed deliveries and merged PRs', () => {
+  const rows = ['completed','merged','closed','blocked','review','question','delivery_error'].map(kind=>item(kind));
+  assert.deepEqual(api.unreadDeliveries([...rows, {...item('completed'), read:true}]),rows.slice(0,2));
+});
+
+test('draft choices require explicit ordered options, switching preserves typed conditions', () => {
+  const options = api.questionOptions(question);
+  assert.deepEqual(options,['A. 一天','B. 一周']);
+  for (const text of ['A. 合并\nB. 发布','批准吗？','选一个\nA. 1\nA. 2','问题\nA. abc\nC. def','问题\nA. 1\nB. 2\n更多说明']) {
+    assert.deepEqual(api.questionOptions(text),[]);
+  }
+  const draft = api.fillOption('不要保留原始明细',options,options[0]);
+  assert.equal(draft,'A. 一天\n不要保留原始明细');
+  assert.equal(api.fillOption(draft,options,options[1]),'B. 一周\n不要保留原始明细');
+});
+
+test('only the exact version and answer go to the intended ticket, and receipts must match',async t=>{
+  const target=row(api);
+  const calls=[];
+  const receipt={ok:true,ticket_id:target.key,revision:first};
+  const replies=[Response.json({error:'已更新'},{status:409}), Response.json({...receipt,ticket_id:'other'}),
+    Response.json({...receipt,revision:second}),Response.json(receipt)];
+  t.mock.method(globalThis,'fetch',async (path, options)=>{
+    calls.push([path,options.method,JSON.parse(options.body)]);
+    return replies.shift();
+  });
+  for(const answer of ['  ','文'.repeat(4001)]) await assert.rejects(api.answerQuestion(target,answer));
+  await assert.rejects(api.answerQuestion({...target,can_answer:false}, 'B'));
+  assert.equal(calls.length,0);
+  await assert.rejects(api.answerQuestion(target,'A'), /已更新/);
+  for(let i=0;i<2;i++) await assert.rejects(api.answerQuestion(target,'A'),/未确认/);
+  await api.answerQuestion(target,' A ');
+  for(const call of calls) assert.deepEqual(call,['/api/tickets/tkt-1/answer','POST',{revision:first,answer:'A'}]);
+});

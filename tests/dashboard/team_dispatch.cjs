@@ -104,3 +104,22 @@ test('a mismatched or partial receipt never offers a misleading ticket link', as
     Response.json({ ok: true, request_id: plan.request.request_id, ...ids, ...errors.shift() }));
   while (errors.length) await assert.rejects(api.submitTeamDispatch(plan), /三张工单/);
 });
+
+test('rehearsal uses only PR states and transfers editable text without dispatching', async t => {
+  const signal = new AbortController().signal;
+  const progress = { state: 'waiting', satisfied: 1, total: 2 };
+  const fetch = t.mock.method(globalThis, 'fetch', async (url, options) => {
+    assert.equal(url, '/api/team-dispatches/rehearsal?first=merged&second=open');
+    assert.deepEqual(options, { signal });
+    return Response.json({ progress });
+  });
+  const briefs = [' Custom API ', 'UI', 'Verify'];
+  assert.deepEqual(await api.rehearseTeam('first=merged&second=open', signal), progress);
+  const transferred = api.rehearsalDraft(briefs,'quick_code');
+  const plan = preview(transferred);
+  assert.equal(plan.request.specialists[0].brief, 'Custom API');
+  assert.equal(plan.request.integration.brief, 'Verify');
+  assert.equal(plan.request.repo, repo);
+  assert.throws(() => api.rehearsalDraft(['', 'UI', 'Verify'],'quick_code'), /补全/);
+  assert.equal(fetch.mock.callCount(), 1);
+});

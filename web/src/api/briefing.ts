@@ -1,0 +1,114 @@
+import { postAction } from './client.ts';
+import type { Ticket } from '../types/nexus';
+
+export type BriefKind = 'question' | 'delivery_error' | 'blocked' | 'review' | 'completed' | 'merged' | 'closed';
+export interface BriefItem {
+  kind: BriefKind;
+  revision: string;
+  at: string;
+  can_answer: boolean;
+}
+
+interface Source {
+  key: string;
+  title: string;
+  repo: string;
+  sourceLabel: string;
+  ticket?: Ticket;
+  prUrl?: string | null;
+}
+
+export interface BriefRow extends BriefItem, Source {
+  question: string;
+  summary: string;
+  read: boolean;
+}
+
+export const readKey = 'nexus.briefing.v1';
+
+export function loadRead(): Map<string, string> {
+  try {
+    const stored = JSON.parse(window.localStorage.getItem(readKey) || '{}');
+    return new Map(Object.entries(stored).filter((pair): pair is [string, string] =>
+      typeof pair[1] === 'string' && /^[a-f0-9]{64}$/.test(pair[1])));
+  } catch {
+    return new Map();
+  }
+}
+
+// Only ticket IDs and revisions are stored, never report text or answers.
+export function setRead(rows: BriefRow[], read: boolean) {
+  const saved = loadRead();
+  for (const row of rows) {
+    if (read) saved.set(row.key, row.revision);
+    else if (saved.get(row.key) === row.revision) saved.delete(row.key);
+  }
+  window.localStorage.setItem(readKey, JSON.stringify(Object.fromEntries(saved)));
+  return saved;
+}
+
+const priority: Record<BriefKind, number> = {
+  question: 0, delivery_error: 1, blocked: 1, review: 2, closed: 3, completed: 3, merged: 3,
+};
+
+export function needsAction(row: BriefRow) {
+  return priority[row.kind] < 3;
+}
+
+export function unreadDeliveries(rows: BriefRow[]) {
+  return rows.filter(row => !row.read && (row.kind === 'completed' || row.kind === 'merged'));
+}
+
+export function briefRows(threads: Source[], index: Record<string, BriefItem>, saved: Map<string, string>) {
+  const rows: BriefRow[] = [];
+  for (const thread of threads) {
+    const item = index[thread.key];
+    if (!item || !thread.ticket) continue;
+    const report = thread.ticket.assignments.at(-1)?.latest_report;
+    rows.push({
+      ...thread, ...item,
+      question: item.kind === 'question' ? report?.question?.trim() || '' : '',
+      summary: (item.kind === 'delivery_error' ? thread.ticket.delivery_error : report?.summary)?.trim() || '',
+      read: saved.get(thread.key) === item.revision,
+    });
+  }
+  return rows.sort((a, b) => priority[a.kind] - priority[b.kind] ||
+    Date.parse(b.at) - Date.parse(a.at) || a.key.localeCompare(b.key));
+}
+
+export function filterBrief(rows: BriefRow[], query: string) {
+  const q = query.trim().toLowerCase();
+  return !q ? rows : rows.filter(row =>
+    [row.key, row.title, row.sourceLabel, row.repo, row.summary, row.question, row.prUrl]
+      .join(' ').toLowerCase().includes(q));
+}
+
+// Only recognize an explicit, contiguous A–D list at the end. The entire
+// question stays visible and a choice is always an editable draft.
+export function questionOptions(question: string) {
+  const lines = question.trim().split(/\r?\n/).map(line => line.trim());
+  const start = lines.findIndex(line => /^[A-Z][.、:：)]\s*\S/.test(line));
+  if (start < 1 || lines.length - start < 2 || lines.length - start > 4) return [];
+  const options = lines.slice(start);
+  return options.every((line, i) => line[0] === 'ABCD'[i] && /^[A-D][.、:：)]\s*\S/.test(line))
+    ? options : [];
+}
+
+export function fillOption(text: string, options: string[], choice: string) {
+  const prior = options.find(option => text.startsWith(option));
+  if (prior) return choice + text.slice(prior.length);
+  return text.trim() ? choice + '\n' + text : choice;
+}
+
+export async function answerQuestion(row: BriefRow, text: string) {
+  const answer = text.trim();
+  if (!row.can_answer || row.kind !== 'question' || !answer || [...answer].length > 4000) {
+    throw new Error('请选择待答问题并填写 1 到 4000 个字符');
+  }
+  const result = await postAction(`/api/tickets/${encodeURIComponent(row.key)}/answer`, {
+    revision: row.revision, answer,
+  });
+  if (result.ticket_id !== row.key || result.revision !== row.revision) {
+    throw new Error('服务未确认此问题的答复，请刷新后核对');
+  }
+}

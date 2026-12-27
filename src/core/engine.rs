@@ -106,7 +106,12 @@ impl Engine {
         id
     }
 
-    fn enqueue_effect(&mut self, key: impl Into<String>, mut kind: EffectKind, now: &str) {
+    pub(super) fn enqueue_effect(
+        &mut self,
+        key: impl Into<String>,
+        mut kind: EffectKind,
+        now: &str,
+    ) {
         let key_str = key.into();
         if let Some(existing) = self.state.effects.iter_mut().find(|e| e.key == key_str) {
             if let (

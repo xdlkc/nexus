@@ -164,3 +164,22 @@ export function teamTicketLinks(receipt: TeamTickets, onOpen: (id: string) => vo
     id, role: teamRoles[i], open: () => onOpen(id),
   }));
 }
+
+export type SamplePr = 'open' | 'merged' | 'closed';
+
+export async function rehearseTeam(query: string, signal: AbortSignal): Promise<DependencyProgress> {
+  const res = await fetch(`/api/team-dispatches/rehearsal?${query}`, { signal });
+  const { progress } = await res.json();
+  if (!res.ok || progress?.total !== 2 || ![0, 1, 2].includes(progress.satisfied) ||
+      !['waiting', 'satisfied', 'failed'].includes(progress.state)) {
+    throw new Error('演练暂时不可用，请重试');
+  }
+  return progress;
+}
+
+export function rehearsalDraft(briefs: string[], preset: string): TeamTask[] {
+  if (briefs.length !== 3 || briefs.some(text => !text.trim()) || !preset) {
+    throw new Error('请补全三项任务并选择可用的仓库');
+  }
+  return briefs.map(brief => ({ brief: brief.trim(), preset_id: preset }));
+}

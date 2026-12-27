@@ -46,3 +46,25 @@ test('typing during a save leaves the latest draft dirty', async () => {
   assert.equal(dirty(), true);
   assert.equal(editor.value, 'new draft');
 });
+
+test('embedded console submits only the displayed question version and retains the draft on conflict', async () => {
+  const calls = [];
+  const { context } = dashboard(async (url, opts) => {
+    calls.push([url, JSON.parse(opts.body)]);
+    return Response.json({error:'已回答'}, { status: 409 });
+  });
+  const fields = {};
+  context.document.getElementById = id => fields[id] ||= { showModal() {}, close() { assert.fail('unexpected close'); } };
+  vm.runInContext("latestOverview = {briefing:{ticket:{revision:'current'}}}",context);
+  context.openAnswer('ticket','old','旧问题');
+  fields['answer-text'].value = 'A';
+  await fields['answer-submit'].onclick();
+  assert.equal(calls.length,0);
+  assert.match(fields['answer-error'].textContent, /已变化/);
+  context.openAnswer('ticket','current','新问题');
+  fields['answer-text'].value = '  B  ';
+  await fields['answer-submit'].onclick();
+  assert.deepEqual(calls,[['/api/tickets/ticket/answer',{revision:'current',answer:'B'}]]);
+  assert.equal(fields['answer-text'].value,'  B  ');
+  assert.equal(fields['answer-submit'].disabled,false);
+});

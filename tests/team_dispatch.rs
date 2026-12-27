@@ -534,3 +534,30 @@ async fn all_three_launches_require_the_selected_checkout() {
         }
     }
 }
+
+#[tokio::test]
+async fn rehearsal_runs_the_merge_gate_without_mutating_any_live_state() {
+    let f = Fixture::new();
+    f.dispatch().await;
+    let before = f.snapshot();
+    for first in ["open", "merged", "closed"] {
+        for second in ["open", "merged", "closed"] {
+            let path = format!("{API}/rehearsal?first={first}&second={second}");
+            let result = f.request(&path, None, StatusCode::OK).await;
+            let satisfied = usize::from(first == "merged") + usize::from(second == "merged");
+            let state = if first == "closed" || second == "closed" {
+                "failed"
+            } else if satisfied == 2 {
+                "satisfied"
+            } else {
+                "waiting"
+            };
+            assert_eq!(
+                result,
+                json!({"progress": {"state":state, "satisfied":satisfied, "total":2}})
+            );
+            assert_eq!(f.snapshot(), before);
+            assert_eq!(f.app.engine.lock().unwrap().state, before);
+        }
+    }
+}
