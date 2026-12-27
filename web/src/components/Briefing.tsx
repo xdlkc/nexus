@@ -1,5 +1,5 @@
 import { lazy, Suspense, useEffect, useRef, useState } from 'react';
-import { ArrowRight, CheckCheck, CircleAlert, ClipboardCheck, FileDiff, GitBranch, GitMerge, GitPullRequest, GitPullRequestClosed, Inbox, Mail, MessageCircleQuestion, MessageSquare, PackageCheck, Send, X } from 'lucide-react';
+import { ArrowRight, CheckCheck, CircleAlert, ClipboardCheck, Crosshair, FileDiff, GitBranch, GitMerge, GitPullRequest, GitPullRequestClosed, Inbox, Mail, MessageCircleQuestion, MessageSquare, PackageCheck, Send, X } from 'lucide-react';
 import { answerQuestion, followUp, fillOption, filterBrief, needsAction, questionOptions, unreadDeliveries, type BriefRow } from '../api/briefing';
 import { example, isCurrent, passages, type AsideTarget } from '../api/aside';
 import { AskButton } from './Aside';
@@ -8,6 +8,7 @@ import type { NexusOverview } from '../types/nexus';
 import type { Target } from '../api/retest';
 import { TeamRehearsal } from './TeamRehearsal';
 
+const VisualReview = lazy(() => import('./VisualReview'));
 const RetestDialog = lazy(() => import('./RetestDrafts'));
 
 const labels = {
@@ -40,6 +41,7 @@ interface Props {
 }
 
 export function Briefing({ overview, rows, search, approvals, active, emptyWorkspace, onNavigate, onOpen, onRead, onAnswer, onAsk, onUse, onRefresh }: Props) {
+  const [visual, setVisual] = useState<{ initial?: BriefRow } | null>(null);
   const [retest, setRetest] = useState<{ target?: Target } | null>(null);
   const formats = Object.values(overview.retest?.repos ?? {});
   const pending = formats.reduce((sum, f) => sum + f.pending, 0);
@@ -76,7 +78,11 @@ export function Briefing({ overview, rows, search, approvals, active, emptyWorks
             </button>
           ))}
         </div>
-        <div className="flex flex-wrap gap-2 max-sm:gap-1.5 max-sm:[&>button]:px-2">
+        <div className="flex flex-wrap gap-2 max-sm:grid max-sm:w-full max-sm:grid-cols-2 max-sm:gap-1.5 max-sm:[&>button]:justify-center max-sm:[&>button]:px-2">
+          <button type="button" onClick={() => setVisual({})} title="点图写意见，导出批注图或交回工单"
+            className="inline-flex min-h-9 items-center gap-1.5 rounded-lg border border-rose-400/30 bg-rose-400/10 px-3 text-xs font-medium text-rose-200 hover:bg-rose-400/20">
+            <Crosshair className="size-3.5" />看图提改
+          </button>
           {overview.retest && <button type="button" onClick={() => setRetest({})}
             className="inline-flex min-h-9 items-center gap-1.5 rounded-lg border border-teal-400/30 bg-teal-400/10 px-3 text-xs font-medium text-teal-100 hover:bg-teal-400/20">
             <ClipboardCheck className="size-3.5" />{formats.some(f => f.version) ? '复测草稿' : '试写复测稿'}
@@ -109,6 +115,8 @@ export function Briefing({ overview, rows, search, approvals, active, emptyWorks
         </div>
       )}
       {items.map(row => {
+        const prior = row.ticket?.inputs?.slice().reverse().find(i => i.from_person && !i.handed_back_reason
+          && i.kind.type === 'router_note' && i.id.startsWith('follow-up:visual:'));
         const target = overview.retest?.targets[row.key];
         const { name, color, icon: Icon } = labels[row.kind];
         return (
@@ -124,8 +132,16 @@ export function Briefing({ overview, rows, search, approvals, active, emptyWorks
             <h2 className="mt-2 break-words text-base font-semibold leading-6 text-white">{row.title}</h2>
             {row.question && <p data-aside-source="question" className="mt-2 whitespace-pre-wrap break-words text-sm leading-6 text-amber-100">{row.question}</p>}
             {row.summary && <Summary key={row.revision} text={row.summary} />}
+            {prior?.kind.text && <details key={prior.id} className="mt-2 text-sm" onToggle={e => {
+              if (e.currentTarget.open) e.currentTarget.scrollIntoView({ block: 'nearest' });
+            }}>
+              <summary className="w-fit cursor-pointer text-rose-200">对照上次批注</summary>
+              <p className="mt-2 whitespace-pre-wrap break-words rounded-lg bg-slate-800/60 p-3 leading-6 text-slate-200">{prior.kind.text}</p>
+            </details>}
             <div className="mt-3 flex flex-wrap items-center gap-1">
               <AskButton row={row} onAsk={onAsk} />
+              {row.can_annotate && <button type="button" className={action + ' text-rose-200 hover:bg-rose-400/10'}
+                onClick={() => setVisual({ initial: row })}><Crosshair className="size-4" />看图提改</button>}
               {target && row.kind === 'merged' && <button type="button" className={action + ' text-teal-200 hover:bg-teal-400/10'}
                 onClick={() => setRetest({ target })}>
                 <ClipboardCheck className="size-4" />复测稿 · #{target.number}
@@ -162,6 +178,10 @@ export function Briefing({ overview, rows, search, approvals, active, emptyWorks
           </button>
         </div>
       )}
+      {visual && <Suspense fallback={<p role="status">正在打开看图提改…</p>}>
+        <VisualReview initial={visual.initial} rows={rows} onClose={() => setVisual(null)}
+          onRefresh={onRefresh} onThread={key => onOpen(key, 'thread')} />
+      </Suspense>}
       {retest && overview.retest && (
         <Suspense fallback={<p role="status">正在打开复测草稿…</p>}>
           <RetestDialog index={overview.retest} target={retest.target} onRefresh={onRefresh} onClose={() => setRetest(null)} />

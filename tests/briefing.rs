@@ -150,6 +150,7 @@ fn brief_ignores_chatter_and_distinguishes_completed_closed_and_merged() {
         );
         let updated = item(&engine).unwrap();
         assert_ne!(updated.revision, review.revision);
+        assert_eq!(updated.can_annotate, outcome == "merged");
         assert_eq!(
             updated.kind,
             if outcome == "merged" {
@@ -545,7 +546,174 @@ async fn follow_up_rechecks_report_stop_authority_and_unread_input_before_resumi
             StatusCode::CONFLICT,
         )
         .await;
+        call(
+            &app,
+            &id,
+            "visual-review",
+            Some(visual_submission(&item.revision)),
+            StatusCode::CONFLICT,
+        )
+        .await;
         assert_eq!(app.engine.lock().unwrap().state, before);
         assert!(app.store.load_engine_state().unwrap().is_none());
     }
+}
+
+const PREVIEW: &str = "看图提改 · 导出记录\n原图 390 × 844 px，坐标从左上角起算。未附截图，请按编号修改并逐项说明验证结果。\n#1  标题（0, 0）  放大\n#2  重试（389, 843）  右对齐";
+
+fn visual_submission(revision: &str) -> Value {
+    json!({
+        "revision": revision,
+        "preview": PREVIEW,
+        "review": {
+            "page":"导出记录", "width":390, "height":844,
+            "pins":[
+                {"target":"标题", "x":0, "y":0, "comment":"放大"},
+                {"target":"重试", "x":389, "y":843, "comment":"右对齐"}
+            ]
+        }
+    })
+}
+
+#[tokio::test]
+async fn visual_review_is_one_persistent_follow_up_even_on_a_shared_topic_and_retry() {
+    for pr in [None, Some(PR.to_owned())] {
+        let (mut engine, id) = setup();
+        let other = accept(&mut engine);
+        engine
+            .record_worker_report(&id, ReportStatus::Ready, "完成", None, pr, None, NOW)
+            .unwrap();
+        engine.state.effects.clear();
+        let before = engine.state.clone();
+        let app = app(engine);
+        let overview = request(&app, &id, None, StatusCode::OK).await;
+        let item = &overview["briefing"][&id];
+        assert_eq!(item["can_annotate"], true);
+        let body = visual_submission(item["revision"].as_str().unwrap());
+        let post = |data, status| call(&app, &id, "visual-review", Some(data), status);
+        let receipt = post(body.clone(), StatusCode::OK).await;
+        assert_eq!(
+            receipt,
+            json!({"ok":true,"ticket_id":id,"revision":item["revision"]})
+        );
+        let saved = app.store.load_engine_state().unwrap().unwrap();
+        assert_eq!(saved, app.engine.lock().unwrap().state);
+        assert_eq!(saved.tickets[&other], before.tickets[&other]);
+        assert_eq!(saved.threads, before.threads);
+        assert_eq!(saved.triggers, before.triggers);
+        assert_eq!(saved.approvals, before.approvals);
+        assert_eq!(saved.outbox, before.outbox);
+        assert_eq!(saved.effects.len(), 1);
+        let t = &saved.tickets[&id];
+        assert!(t.is_open());
+        assert_eq!(t.assignments.len(), 2);
+        assert_eq!(t.inputs.len(), before.tickets[&id].inputs.len() + 1);
+        let input = t.inputs.last().unwrap();
+        assert!(input.id.starts_with(&format!("follow-up:visual:{id}:")));
+        assert!(input.from_person && t.is_subscribed_unread_input(input));
+        assert!(matches!(&input.kind, TicketInputKind::RouterNote{text} if text==PREVIEW));
+        let prompt = build_worker_prompt(t, t.latest_assignment().unwrap());
+        assert_eq!(prompt.matches(PREVIEW).count(), 1);
+        *app.engine.lock().unwrap() = Engine::from_state(saved.clone());
+        assert_eq!(post(body.clone(), StatusCode::OK).await, receipt);
+        let mut changed = body;
+        changed["review"]["pins"][1]["comment"] = json!("居中");
+        changed["preview"] = json!(PREVIEW.replace("右对齐", "居中"));
+        post(changed, StatusCode::CONFLICT).await;
+        call(
+            &app,
+            &id,
+            "follow-up",
+            Some(json!({"revision":item["revision"], "answer":PREVIEW})),
+            StatusCode::CONFLICT,
+        )
+        .await;
+        assert_eq!(app.engine.lock().unwrap().state, saved);
+    }
+}
+
+#[tokio::test]
+async fn visual_review_denies_bad_anchor_hidden_text_media_and_non_deliveries() {
+    for status in [
+        ReportStatus::Ready,
+        ReportStatus::Blocked,
+        ReportStatus::Waiting,
+    ] {
+        let (mut engine, id) = setup();
+        let question = (status == ReportStatus::Waiting).then(|| QUESTION.into());
+        engine
+            .record_worker_report(&id, status, "汇报", question, None, None, NOW)
+            .unwrap();
+        let before = engine.state.clone();
+        let app = app(engine);
+        let overview = request(&app, &id, None, StatusCode::OK).await;
+        let item = &overview["briefing"][&id];
+        assert_eq!(item["can_annotate"], status == ReportStatus::Ready);
+        let body = visual_submission(item["revision"].as_str().unwrap());
+        for (pointer, value) in [
+            ("/review/pins/1/x", json!(390)),
+            ("/review/pins/1/comment", json!("未预览的文字")),
+            ("/preview", json!("其他文字")),
+            ("/review/pins", json!([])),
+        ] {
+            let mut invalid = body.clone();
+            *invalid.pointer_mut(pointer).unwrap() = value;
+            call(
+                &app,
+                &id,
+                "visual-review",
+                Some(invalid),
+                StatusCode::BAD_REQUEST,
+            )
+            .await;
+        }
+        let mut media = body.clone();
+        media["review"]["pins"][0]["image"] = json!("data:image/png;base64,...");
+        let raw = Request::post(format!("/api/tickets/{id}/visual-review"))
+            .header("content-type", "application/json")
+            .body(Body::from(media.to_string()))
+            .unwrap();
+        assert_eq!(
+            build_http_router(app.clone())
+                .oneshot(raw)
+                .await
+                .unwrap()
+                .status(),
+            StatusCode::UNPROCESSABLE_ENTITY
+        );
+        if status != ReportStatus::Ready {
+            call(&app, &id, "visual-review", Some(body), StatusCode::CONFLICT).await;
+        }
+        assert_eq!(app.engine.lock().unwrap().state, before);
+        assert!(app.store.load_engine_state().unwrap().is_none());
+    }
+}
+
+#[tokio::test]
+async fn a_report_with_an_outstanding_question_cannot_take_visual_feedback() {
+    // A ready report without a PR can already be closed, even with a question.
+    let (mut engine, id) = setup();
+    engine
+        .record_worker_report(
+            &id,
+            ReportStatus::Ready,
+            "已实现",
+            Some(QUESTION.into()),
+            None,
+            None,
+            NOW,
+        )
+        .unwrap();
+    let item = engine.state.tickets[&id].brief_item().unwrap();
+    assert!(!item.can_annotate);
+    let app = app(engine);
+    call(
+        &app,
+        &id,
+        "visual-review",
+        Some(visual_submission(&item.revision)),
+        StatusCode::CONFLICT,
+    )
+    .await;
+    assert!(app.store.load_engine_state().unwrap().is_none());
 }

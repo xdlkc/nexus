@@ -8,6 +8,7 @@ export interface BriefItem {
   at: string;
   can_answer: boolean;
   can_follow_up?: boolean;
+  can_annotate?: boolean;
 }
 
 interface Source {

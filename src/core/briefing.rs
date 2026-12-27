@@ -2,7 +2,7 @@
 //! browser. Only a confirmed answer or follow-up changes a ticket.
 use super::engine::{Engine, has_unread_human_input};
 use super::model::{
-    AssignmentStatus, EffectKind, Ticket, TicketInput, TicketInputKind, TicketStage,
+    AssignmentStatus, EffectKind, ReportStatus, Ticket, TicketInput, TicketInputKind, TicketStage,
 };
 use serde::Serialize;
 use sha2::{Digest, Sha256};
@@ -26,6 +26,7 @@ pub struct BriefItem {
     pub revision: String,
     pub can_answer: bool,
     pub can_follow_up: bool,
+    pub can_annotate: bool,
 }
 
 impl Ticket {
@@ -79,6 +80,12 @@ impl Ticket {
             && assignment.is_some_and(|a| a.ticket_id == self.id)
             && self.subscriptions.contains(&self.origin_thread_key)
             && report.is_some_and(|r| !r.summary.trim().is_empty());
+        let can_annotate = can_follow_up
+            && matches!(kind, Review | Merged | Completed)
+            && report.is_some_and(|r| {
+                r.status == ReportStatus::Ready
+                    && r.question.as_deref().is_none_or(|q| q.trim().is_empty())
+            });
         // Compute this before the HTTP layer infers any presentation-only PRs.
         let version = serde_json::to_vec(&(
             &self.id,
@@ -101,6 +108,7 @@ impl Ticket {
             revision,
             can_answer,
             can_follow_up,
+            can_annotate,
         })
     }
 }
@@ -119,6 +127,7 @@ pub enum AnswerError {
 pub(crate) enum ReplyKind {
     Answer,
     FollowUp,
+    VisualReview,
 }
 
 impl Engine {
@@ -160,6 +169,7 @@ impl Engine {
         let input_id = match reply {
             ReplyKind::Answer => format!("answer:{id}:{revision}"),
             ReplyKind::FollowUp => format!("follow-up:{id}:{revision}"),
+            ReplyKind::VisualReview => format!("follow-up:visual:{id}:{revision}"),
         };
         if let Some(input) = ticket.inputs.iter().find(|i| i.id == input_id) {
             return match (reply, &input.kind) {
@@ -169,9 +179,10 @@ impl Engine {
                         answer: original, ..
                     },
                 ) if answer == original => Ok(false),
-                (ReplyKind::FollowUp, TicketInputKind::RouterNote { text }) if answer == text => {
-                    Ok(false)
-                }
+                (
+                    ReplyKind::FollowUp | ReplyKind::VisualReview,
+                    TicketInputKind::RouterNote { text },
+                ) if answer == text => Ok(false),
                 _ => Err(AnswerError::Stale),
             };
         }
@@ -193,7 +204,10 @@ impl Engine {
                     answer: answer.to_owned(),
                 }
             }
-            ReplyKind::FollowUp if item.can_follow_up => {
+            ReplyKind::FollowUp | ReplyKind::VisualReview if item.can_follow_up => {
+                if reply == ReplyKind::VisualReview && !item.can_annotate {
+                    return Err(AnswerError::Stale);
+                }
                 if ticket.mandate.policy_version != self.state.policy_version {
                     return Err(AnswerError::Stale);
                 }
