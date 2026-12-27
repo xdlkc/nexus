@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Check, ChevronDown, Search, X } from 'lucide-react';
 
 export interface SelectOption {
@@ -30,11 +30,15 @@ export const SearchableSelect: React.FC<SearchableSelectProps> = ({
 }) => {
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState('');
-  const [highlightIdx, setHighlightIdx] = useState(0);
+  const [highlightedValue, setHighlightedValue] = useState<string | null>(null);
+  const selectId = useId();
+  const listboxId = `${selectId}-options`;
+  const currentValueId = `${selectId}-current-value`;
   const containerRef = useRef<HTMLDivElement>(null);
   const trigger = useRef<HTMLButtonElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
   const listRef = useRef<HTMLDivElement>(null);
+  const restoreTriggerFocus = useRef(false);
 
   const normalizedOptions: SelectOption[] = useMemo(() => {
     const seen = new Set<string>();
@@ -71,22 +75,36 @@ export const SearchableSelect: React.FC<SearchableSelectProps> = ({
       },
     [normalizedOptions, value, placeholder]
   );
+  const selectedLabel = selectedOption.label || selectedOption.value;
+  const customValue = allowCustom && filteredOptions.length === 0 ? query.trim() : '';
+  const candidates: SelectOption[] = customValue
+    ? [{ value: customValue, label: `使用自定义值: "${customValue}"` }]
+    : filteredOptions;
+  const activeIndex = Math.max(0, candidates.findIndex(option => option.value === highlightedValue));
+  const activeOption = candidates[activeIndex];
+  const optionId = (option: SelectOption) => `${listboxId}-${encodeURIComponent(option.value)}`;
+  const activeOptionId = activeOption ? optionId(activeOption) : undefined;
 
   // A background refresh can rebuild the catalog while a user is typing.
   // Reset the query only when opening, never when the options array changes.
   const expand = () => {
     setQuery('');
-    setHighlightIdx(Math.max(0, normalizedOptions.findIndex(option => option.value === value)));
+    setHighlightedValue(value);
     setOpen(true);
   };
 
-  useEffect(() => {
-    if (open) inputRef.current?.focus();
+  useLayoutEffect(() => {
+    if (open) {
+      inputRef.current?.focus();
+    } else if (restoreTriggerFocus.current) {
+      restoreTriggerFocus.current = false;
+      trigger.current?.focus();
+    }
   }, [open]);
 
   useEffect(() => {
-    if (open) listRef.current?.children[highlightIdx]?.scrollIntoView({ block: 'nearest' });
-  }, [open, highlightIdx]);
+    if (open) listRef.current?.children[activeIndex]?.scrollIntoView({ block: 'nearest' });
+  }, [open, activeIndex, activeOptionId]);
 
   useEffect(() => {
     const handleClickOutside = (e: MouseEvent) => {
@@ -100,10 +118,14 @@ export const SearchableSelect: React.FC<SearchableSelectProps> = ({
     return () => document.removeEventListener('mousedown', handleClickOutside);
   }, [open]);
 
+  const closeAndRestoreFocus = () => {
+    restoreTriggerFocus.current = true;
+    setOpen(false);
+  };
+
   const commitValue = (nextVal: string) => {
     onChange(nextVal);
-    setOpen(false);
-    trigger.current?.focus();
+    closeAndRestoreFocus();
     setQuery('');
   };
 
@@ -120,29 +142,19 @@ export const SearchableSelect: React.FC<SearchableSelectProps> = ({
     if (e.key === 'Escape') {
       e.preventDefault();
       e.stopPropagation();
-      trigger.current?.focus();
-      setOpen(false);
+      closeAndRestoreFocus();
     } else if (e.target !== inputRef.current) {
       return;
-    } else if (e.key === 'ArrowDown') {
+    } else if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
       e.preventDefault();
-      setHighlightIdx((prev) =>
-        filteredOptions.length > 0 ? (prev + 1) % filteredOptions.length : 0
-      );
-    } else if (e.key === 'ArrowUp') {
-      e.preventDefault();
-      setHighlightIdx((prev) =>
-        filteredOptions.length > 0
-          ? (prev - 1 + filteredOptions.length) % filteredOptions.length
-          : 0
-      );
+      if (candidates.length > 0) {
+        const offset = e.key === 'ArrowDown' ? 1 : -1;
+        const nextIndex = (activeIndex + offset + candidates.length) % candidates.length;
+        setHighlightedValue(candidates[nextIndex].value);
+      }
     } else if (e.key === 'Enter') {
       e.preventDefault();
-      if (filteredOptions[highlightIdx]) {
-        commitValue(filteredOptions[highlightIdx].value);
-      } else if (allowCustom && query.trim()) {
-        commitValue(query.trim());
-      }
+      if (activeOption) commitValue(activeOption.value);
     }
   };
 
@@ -151,6 +163,8 @@ export const SearchableSelect: React.FC<SearchableSelectProps> = ({
       onBlur={e => { if (e.relatedTarget && !e.currentTarget.contains(e.relatedTarget)) setOpen(false); }}>
       <button
         id={id} ref={trigger} aria-expanded={open}
+        aria-haspopup="listbox" aria-controls={open ? listboxId : undefined}
+        aria-describedby={id && value ? currentValueId : undefined}
         type="button"
         onClick={() => open ? setOpen(false) : expand()}
         className={`w-full flex items-center justify-between gap-2 px-3 py-2 rounded-xl bg-field border text-xs text-left transition cursor-pointer ${
@@ -159,8 +173,8 @@ export const SearchableSelect: React.FC<SearchableSelectProps> = ({
             : 'border-slate-800 hover:border-slate-700 text-slate-100'
         }`}
       >
-        <span className="truncate font-mono">{selectedOption.label || selectedOption.value}</span>
-        <span className="flex items-center gap-1.5 shrink-0">
+        <span className="truncate font-mono">{selectedLabel}</span>
+        <span aria-hidden="true" className="flex items-center gap-1.5 shrink-0">
           {normalizedOptions.length > 5 && (
             <span className="text-xs font-mono px-1.5 py-0.2 rounded bg-slate-800/90 text-slate-400">
               {normalizedOptions.length}
@@ -173,6 +187,7 @@ export const SearchableSelect: React.FC<SearchableSelectProps> = ({
           />
         </span>
       </button>
+      {value && <span id={currentValueId} hidden>当前值：{selectedLabel}</span>}
 
       {open && (
         <div className="absolute left-0 right-0 mt-1.5 z-50 rounded-xl border border-slate-700/90 bg-panel shadow-2xl shadow-black/80 overflow-hidden">
@@ -181,9 +196,12 @@ export const SearchableSelect: React.FC<SearchableSelectProps> = ({
             <Search className="w-3.5 h-3.5 text-indigo-400 ml-1.5 shrink-0" />
             <input
               ref={inputRef} aria-label="搜索选项" autoComplete="off"
+              role="combobox" aria-autocomplete="list" aria-expanded={open}
+              aria-controls={listboxId} aria-activedescendant={activeOptionId}
+              aria-describedby={value ? currentValueId : undefined}
               type="text"
               value={query}
-              onChange={(e) => { setQuery(e.target.value); setHighlightIdx(0); }}
+              onChange={(e) => { setQuery(e.target.value); setHighlightedValue(null); }}
               placeholder={searchPlaceholder}
               className="w-full bg-transparent text-xs text-slate-100 placeholder-slate-500 focus:outline-none font-mono py-0.5"
             />
@@ -193,7 +211,7 @@ export const SearchableSelect: React.FC<SearchableSelectProps> = ({
                 aria-label="清空搜索"
                 onClick={() => {
                   setQuery('');
-                  setHighlightIdx(0);
+                  setHighlightedValue(null);
                   inputRef.current?.focus();
                 }}
                 className="p-0.5 rounded hover:bg-slate-800 text-slate-400 hover:text-slate-200 cursor-pointer"
@@ -207,51 +225,45 @@ export const SearchableSelect: React.FC<SearchableSelectProps> = ({
           </div>
 
           {/* Options List */}
-          <div ref={listRef} className="max-h-64 overflow-y-auto p-1 divide-y divide-slate-800/30">
-            {filteredOptions.length === 0 ? (
-              <div className="p-3 text-center space-y-2">
-                <div className="text-xs text-slate-400">无匹配项</div>
-                {allowCustom && query.trim() && (
-                  <button
-                    type="button"
-                    onClick={() => commitValue(query.trim())}
-                    className="w-full px-2.5 py-1.5 rounded-lg bg-indigo-600/20 hover:bg-indigo-600/30 border border-indigo-500/40 text-indigo-300 text-xs font-mono cursor-pointer"
-                  >
-                    使用自定义值: &quot;{query.trim()}&quot;
-                  </button>
-                )}
-              </div>
-            ) : (
-              filteredOptions.map((opt, idx) => {
-                const isSelected = opt.value === value;
-                const isHighlighted = idx === highlightIdx;
-                return (
-                  <button
-                    key={opt.value}
-                    type="button"
-                    onMouseEnter={() => setHighlightIdx(idx)}
-                    onClick={() => commitValue(opt.value)}
-                    className={`w-full flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg text-xs text-left transition cursor-pointer ${
-                      isSelected
+          <div role="status" className={filteredOptions.length === 0 ? 'p-3 text-center text-xs text-slate-400' : ''}>
+            {filteredOptions.length === 0 && '无匹配项'}
+          </div>
+          <div ref={listRef} id={listboxId} role="listbox" aria-label="候选项"
+            className="max-h-64 overflow-y-auto divide-y divide-slate-800/30 [&:not(:empty)]:p-1">
+            {candidates.map((opt, idx) => {
+              const isCurrent = opt.value === value;
+              const isActive = idx === activeIndex;
+              return (
+                <div
+                  key={opt.value}
+                  id={optionId(opt)}
+                  role="option"
+                  aria-selected={isActive}
+                  onMouseDown={(e) => e.preventDefault()}
+                  onMouseEnter={() => setHighlightedValue(opt.value)}
+                  onClick={() => commitValue(opt.value)}
+                  className={`w-full flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg text-xs text-left transition cursor-pointer ${
+                    customValue
+                      ? 'bg-indigo-600/20 border border-indigo-500/40 text-indigo-300'
+                      : isCurrent
                         ? 'bg-indigo-600/20 text-indigo-200 font-medium'
-                        : isHighlighted
-                        ? 'bg-slate-800/80 text-slate-100'
-                        : 'text-slate-300 hover:bg-slate-800/50'
-                    }`}
-                  >
-                    <span className="truncate font-mono">{opt.label || opt.value}</span>
-                    <span className="flex items-center gap-1.5 shrink-0">
-                      {opt.badge && (
-                        <span className="text-xs font-mono px-1.5 py-0.2 rounded bg-slate-800 text-slate-400">
-                          {opt.badge}
-                        </span>
-                      )}
-                      {isSelected && <Check className="w-3.5 h-3.5 text-indigo-400" />}
-                    </span>
-                  </button>
-                );
-              })
-            )}
+                        : isActive
+                          ? 'bg-slate-800/80 text-slate-100'
+                          : 'text-slate-300 hover:bg-slate-800/50'
+                  } ${isActive ? 'ring-1 ring-inset ring-indigo-400/70' : ''}`}
+                >
+                  <span className="truncate font-mono">{opt.label || opt.value}</span>
+                  <span className="flex items-center gap-1.5 shrink-0">
+                    {opt.badge && (
+                      <span className="text-xs font-mono px-1.5 py-0.2 rounded bg-slate-800 text-slate-400">
+                        {opt.badge}
+                      </span>
+                    )}
+                    {isCurrent && <Check aria-hidden="true" className="w-3.5 h-3.5 text-indigo-400" />}
+                  </span>
+                </div>
+              );
+            })}
           </div>
         </div>
       )}
