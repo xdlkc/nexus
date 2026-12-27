@@ -92,6 +92,7 @@ class BrowserCase(unittest.TestCase):
             self.fail("Nexus did not start")
         self.errors, self.posts, self.tickets = [], [], {}
         self.revision = "rev-1"
+        self.diff_lines = 1
         width, height = self.size
         self.mobile = width < 1024
         context = browser.new_context(viewport=dict(width=width, height=height),
@@ -123,7 +124,7 @@ class Workbench:
         path = url.path
         if req.method == "POST":
             self.posts.append((path, req.post_data_json))
-            if path == "/api/triggers":
+            if path == "/api/triggers" or (self.diff_lines > 1 and path == "/api/tickets/tkt-1/rework"):
                 return route.fulfill(json={"ok": True})
             if not path.startswith("/api/plans") or req.post_data_json.get("action") == "dispatch":
                 self.errors.append("Unexpected write " + path)
@@ -136,6 +137,9 @@ class Workbench:
                 key: dict(kind="review", revision="a" * 64, at=NOW, can_answer=False)
                 for key, t in self.tickets.items() if t["status"] == "open" and t["assignments"][0]["status"] == "ended"
             }
+            for key, row in overview["briefing"].items():
+                if self.tickets[key]["assignments"][0]["latest_report"]["status"] == "waiting":
+                    row.update(kind="question", can_answer=True)
             return route.fulfill(json=overview)
         if path == "/api/worker/models":
             return route.fulfill(json={"harnesses": {"codex": {
@@ -153,9 +157,9 @@ class Workbench:
             if endpoint == "checkpoints":
                 return route.fulfill(json=dict(**base, checkpoints=[], head_oid="abcdef01", clean=False))
             if endpoint == "diff":
-                line = dict(old_line=None, new_line=5, text="drawChart()")
-                file = dict(path="chart.ts", binary=False, untracked=False, additions=1, deletions=0,
-                            hunks=[dict(header="@@ -4,0 +5,1 @@", lines=[line])])
+                lines = [dict(old_line=None, new_line=5+i, text="drawChart()") for i in range(self.diff_lines)]
+                file = dict(path="chart.ts", binary=False, untracked=False, additions=len(lines), deletions=0,
+                            hunks=[dict(header=f"@@ -4,0 +5,{len(lines)} @@", lines=lines)])
                 return route.fulfill(json=dict(**base, base_oid="abcdef00", head_oid="abcdef01",
                                                files=[file], truncated=False, revision=self.revision))
         route.continue_()
@@ -755,9 +759,128 @@ class Workbench:
 class Desktop(Workbench, BrowserCase):
     size = (1366, 820)
 
+    def test_57_sync_switch_across_sidebar_breakpoint(self):
+        self.start("#admin/settings")
+        p = self.page
+        toggle = p.locator(".toolbar .toggle-sync")
+        enabled = True
+        for width in (320, 390, 1023, 1024, 1033, 1034, 1024, 1023):
+            p.set_viewport_size(dict(width=width, height=768))
+            expect(toggle).to_be_in_viewport(ratio=1)
+            expect(toggle).to_have_attribute("aria-pressed", str(enabled).lower())
+            expect(button(p, "立即同步")).to_be_visible()
+            toggle.press("Space")
+            enabled = not enabled
+            expect(toggle).to_have_attribute("aria-pressed", str(enabled).lower())
+            expect(toggle).to_have_text("自动同步" if enabled else "暂停同步")
+        p.get_by_role("link", name="返回工作台").click()
+        p.set_viewport_size(dict(width=1024, height=768))
+        for control in ("收起导航", "展开导航"):
+            expect(toggle).to_be_in_viewport(ratio=1)
+            expect(toggle).to_have_attribute("aria-pressed", str(enabled).lower())
+            button(p, control).click()
+
 
 class Phone(Workbench, BrowserCase):
     size = (390, 844)
+
+    def test_55_landscape_thread_and_rework(self):
+        self.tickets = {"tkt-1": ticket("tkt-1", "ready"), "tkt-2": ticket("tkt-2", "waiting")}
+        self.tickets["tkt-2"]["assignments"][0]["latest_report"].update(status="waiting", question="请确认" * 200)
+        self.diff_lines = 12
+        p = self.page
+        self.start()
+        thread = p.locator('aside[aria-label="话题详情"]')
+        close = button(thread, "关闭话题")
+
+        def chrome_visible():
+            expect(close).to_be_in_viewport(ratio=1)
+            expect(button(thread, "变更")).to_be_in_viewport(ratio=1)
+            self.assertEqual(p.locator("dialog.thread").evaluate("el => el.scrollTop"), 0)
+
+        for width, height in [(844, 390), (667, 375), (568, 320)]:
+            with self.subTest(viewport=(width, height)):
+                p.set_viewport_size(dict(width=width, height=height))
+                button(p.get_by_role("article", name="任务 tkt-2"), "查看话题").click()
+                expect(thread.get_by_text("等你回答")).to_be_visible()
+                expect(thread.locator(".thread-history")).to_be_visible()
+                p.wait_for_function("document.querySelector('.thread-history').scrollTop > 0")
+                chrome_visible()
+                close.click()
+                button(p, "查看变更").click()
+                row = thread.get_by_title("添加修改意见 · chart.ts:10")
+                row.click()
+                comment = thread.get_by_label("逐行修改意见")
+                comment.fill("确认这个值")
+                send = button(thread, "发回修改")
+                expect(send).to_be_enabled()
+                chrome_visible()
+                expect(row).to_have_attribute("aria-pressed", "true")
+                for part in (row, comment, send):
+                    expect(part).to_be_in_viewport(ratio=.98)
+                patch = thread.locator(".review-patch")
+                self.assertGreaterEqual(row.bounding_box()["height"], 44)
+                self.assertGreaterEqual(patch.bounding_box()["height"], 3 * row.bounding_box()["height"])
+                expect(thread.get_by_title("添加修改意见 · chart.ts:9")).to_be_in_viewport(ratio=.95)
+                expect(thread.get_by_title("添加修改意见 · chart.ts:11")).to_be_in_viewport(ratio=.95)
+                send.click()
+                expect(comment).to_have_count(0)
+                self.assertEqual(self.posts[-1][1]["new_line"], 10)
+                self.assertEqual(self.posts[-1][1]["comment"], "确认这个值")
+                close.click()
+
+    def test_56_narrow_toolbar_with_and_without_tickets(self):
+        p = self.page
+        for populated in (False, True):
+            if populated:
+                self.tickets = {"tkt-1": ticket("tkt-1", "ready")}
+                button(p, "立即同步").click()
+                expect(p.locator(".brief-row")).to_have_count(1)
+            else:
+                self.start()
+            for width in (320, 375, 390):
+                p.set_viewport_size(dict(width=width, height=568))
+                for step, searching in enumerate((False, True, False)):
+                    self.assertEqual(p.evaluate("document.documentElement.scrollWidth"), width)
+                    if searching:
+                        expect(p.get_by_label("搜索当前视图")).to_be_focused()
+                        names = ["关闭搜索"]
+                    else:
+                        expect(p.locator(".toolbar .brand")).to_be_in_viewport(ratio=1)
+                        names = ["打开频道", "搜索", "立即同步", "新建任务"]
+                    for name in names:
+                        control = button(p, name)
+                        expect(control).to_be_in_viewport(ratio=1)
+                        rect = control.bounding_box()
+                        self.assertGreaterEqual(rect["width"], 44)
+                        self.assertGreaterEqual(rect["height"], 44)
+                    if searching:
+                        button(p, "关闭搜索").tap()
+                    elif step == 0:
+                        button(p, "搜索").tap()
+                button(p, "新建任务").tap()
+                expect(self.task).to_be_visible()
+                button(p, "关闭新建任务").tap()
+
+    def test_58_resize_dismisses_mobile_navigation_and_moves_focus(self):
+        self.start()
+        p = self.page
+        for collapsed in (False, True):
+            button(p, "打开频道").press("Enter")
+            expect(button(p, "关闭导航")).to_be_visible()
+            p.set_viewport_size(dict(width=1152, height=800))
+            expect(p.locator("dialog[open]")).to_have_count(0)
+            expect(p.get_by_role("navigation", name="主导航")).to_have_count(0 if collapsed else 1)
+            toggle = button(p, "展开导航" if collapsed else "收起导航")
+            expect(toggle).to_be_focused()
+            expect(toggle).to_be_in_viewport()
+            toggle.press("Enter")
+            p.set_viewport_size(dict(width=390, height=844))
+            expect(button(p, "打开频道")).to_be_focused()
+            expect(p.get_by_role("navigation", name="主导航")).to_have_count(0)
+        button(p, "打开频道").click()
+        button(p, "关闭导航").click()
+        expect(button(p, "打开频道")).to_be_focused()
 
     def test_49_landscape(self):
         self.page.set_viewport_size({"width": 844, "height": 390})

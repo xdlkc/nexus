@@ -91,51 +91,84 @@ export function WorktreeReview({ editor: state, update, ticket, autoRefresh, onR
   }
 
   return (
-    <section aria-label="代码变更" className="flex min-h-0 flex-1 flex-col text-xs">
-      <div className="border-b border-slate-800 px-4 py-3 space-y-2">
-        <div className="flex items-center justify-between gap-2">
-          <div className="min-w-0 flex items-center gap-1.5 text-slate-200">
-            <GitBranch className="w-3.5 h-3.5 text-sky-400" />
-            <code className="truncate">agent/{ticket.short_name}</code>
-            {preview && <span className="text-slate-400 shrink-0">· {preview.files.length} 个文件</span>}
+    <section aria-label="代码变更" className="review-panel flex min-h-0 flex-1 flex-col text-xs">
+      <div className="review-side">
+        <div className="border-b border-slate-800 px-4 py-3 space-y-2">
+          <div className="flex items-center justify-between gap-2">
+            <div className="min-w-0 flex items-center gap-1.5 text-slate-200">
+              <GitBranch className="w-3.5 h-3.5 text-sky-400" />
+              <code className="truncate">agent/{ticket.short_name}</code>
+              {preview && <span className="text-slate-400 shrink-0">· {preview.files.length} 个文件</span>}
+            </div>
+            <button type="button" onClick={() => { void refresh(); void history.refresh(); }} disabled={sending}
+              className="inline-flex items-center gap-1 text-sky-300 hover:text-sky-100 cursor-pointer">
+              <RefreshCw className="w-3 h-3" /> 刷新
+            </button>
           </div>
-          <button type="button" onClick={() => { void refresh(); void history.refresh(); }} disabled={sending}
-            className="inline-flex items-center gap-1 text-sky-300 hover:text-sky-100 cursor-pointer">
-            <RefreshCw className="w-3 h-3" /> 刷新
-          </button>
+          {isIssue && <CheckpointBar ticket={ticket} history={history.data} error={history.error}
+            view={view} onView={next => { setView(next); setPage(0); }} disabled={sending}
+            refresh={history.refresh} onNotify={onNotify} />}
+          {diff && !view && (
+            <p className="text-[11px] text-slate-400">
+              <code title={diff.base_oid}>{diff.base_oid.slice(0, 8)}</code> →{' '}
+              <code title={diff.head_oid}>{diff.head_oid.slice(0, 8)}</code> · 含未提交修改
+            </p>
+          )}
+          {!view && error && <p role="alert" className="text-amber-300">无法更新变更。{error}</p>}
+          {view && comparison?.truncated && (
+            <p className="text-amber-300">
+              差异超出 128 KiB 预览上限，已截断。{view !== 'staged' && '恢复时将暂存全部差异。'}
+            </p>
+          )}
+          {diff && !view && !error && (readOnly || diff.files.some(file => file.additions > 0)) && (
+            <p className={readOnly ? 'text-amber-300' : 'text-slate-400'}>
+              {readOnly || '点击绿色新增行，向 Agent 提交修改意见。'}
+            </p>
+          )}
+          {pages.length > 1 && (
+            <nav aria-label="变更分页" className="flex items-center justify-between text-sky-300">
+              <button type="button" onClick={() => setPage(index - 1)} disabled={!index}
+                className="inline-flex items-center cursor-pointer"><ChevronLeft size={14} /> 上一页</button>
+              <span className="text-slate-400">{index + 1} / {pages.length}</span>
+              <button type="button" onClick={() => setPage(index + 1)} disabled={index === pages.length - 1}
+                className="inline-flex items-center cursor-pointer">下一页 <ChevronRight size={14} /></button>
+            </nav>
+          )}
         </div>
-        {isIssue && <CheckpointBar ticket={ticket} history={history.data} error={history.error}
-          view={view} onView={next => { setView(next); setPage(0); }} disabled={sending}
-          refresh={history.refresh} onNotify={onNotify} />}
-        {diff && !view && (
-          <p className="text-[11px] text-slate-400">
-            <code title={diff.base_oid}>{diff.base_oid.slice(0, 8)}</code> →{' '}
-            <code title={diff.head_oid}>{diff.head_oid.slice(0, 8)}</code> · 含未提交修改
-          </p>
-        )}
-        {!view && error && <p role="alert" className="text-amber-300">无法更新变更。{error}</p>}
-        {view && comparison?.truncated && (
-          <p className="text-amber-300">
-            差异超出 128 KiB 预览上限，已截断。{view !== 'staged' && '恢复时将暂存全部差异。'}
-          </p>
-        )}
-        {diff && !view && !error && (readOnly || diff.files.some(file => file.additions > 0)) && (
-          <p className={readOnly ? 'text-amber-300' : 'text-slate-400'}>
-            {readOnly || '点击绿色新增行，向 Agent 提交修改意见。'}
-          </p>
-        )}
-        {pages.length > 1 && (
-          <nav aria-label="变更分页" className="flex items-center justify-between text-sky-300">
-            <button type="button" onClick={() => setPage(index - 1)} disabled={!index}
-              className="inline-flex items-center cursor-pointer"><ChevronLeft size={14} /> 上一页</button>
-            <span className="text-slate-400">{index + 1} / {pages.length}</span>
-            <button type="button" onClick={() => setPage(index + 1)} disabled={index === pages.length - 1}
-              className="inline-flex items-center cursor-pointer">下一页 <ChevronRight size={14} /></button>
-          </nav>
+
+        {!view && draft && (
+          <div className="review-editor border-t border-slate-800 bg-rail p-3 space-y-2">
+            <div className="flex items-center justify-between gap-2">
+              {loading ? (
+                <p className="text-slate-400">正在核对原位置…</p>
+              ) : current && draft.anchor ? (
+                <code className="truncate text-sky-300">{draft.anchor.path}:{draft.anchor.new_line}</code>
+              ) : !draft.request_id ? (
+                <p className="text-sky-300">请选择绿色新增行，再发回修改。</p>
+              ) : (
+                <p role="alert" className="text-amber-300">原位置已失效，草稿已保留。请重新选择新增行。</p>
+              )}
+              <button type="button" aria-label="取消修改意见" disabled={sending}
+                onClick={() => update(null)} className="text-slate-400 hover:text-white cursor-pointer">
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <textarea ref={editor} autoFocus rows={3} maxLength={4000} disabled={sending}
+              aria-label="逐行修改意见" placeholder="说明这一行需要如何修改…"
+              value={draft.comment} onChange={e => update({ draft: { ...draft, comment: e.target.value } })}
+              className="w-full resize-none rounded-lg border border-slate-700 bg-field p-2.5 text-slate-100 focus:outline-none focus:border-sky-500" />
+            {sendError && <p role="alert" className="text-rose-300">{sendError}</p>}
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-[11px] text-slate-400">发送至 {ticket.id} · 下一轮处理</span>
+              <button type="button" title="Send for Rework" onClick={submit} disabled={!canSend}
+                className="inline-flex items-center gap-1.5 rounded-lg bg-indigo-600 px-3 py-1.5 font-semibold hover:bg-indigo-500 disabled:opacity-40 cursor-pointer">
+                <Send className="w-3.5 h-3.5" /> {sending ? '提交中…' : '发回修改'}
+              </button>
+            </div>
+          </div>
         )}
       </div>
-
-      <div key={index} className="min-h-0 flex-1 overflow-y-auto p-3 space-y-3">
+      <div key={index} className="review-patch min-h-0 flex-1 overflow-y-auto p-3 space-y-3">
         {ticket.origin_thread_key?.startsWith('github:issue:') && assignment && ownedPrs?.length === 1 &&
           (!diff || diff.assignment_id === assignment.id) && (
             <EvidenceCard key={`${assignment.id}:${assignment.status}:${ownedPrs[0].thread_key}`}
@@ -149,38 +182,6 @@ export function WorktreeReview({ editor: state, update, ticket, autoRefresh, onR
         {preview && <DiffFiles files={pages[index]} truncated={preview.truncated} selected={!view && current ? draft.anchor : null}
           onSelect={view || readOnly || error || sending ? null : select} />}
       </div>
-
-      {!view && draft && (
-        <div className="border-t border-slate-800 bg-rail p-3 space-y-2">
-          <div className="flex items-center justify-between gap-2">
-            {loading ? (
-              <p className="text-slate-400">正在核对原位置…</p>
-            ) : current && draft.anchor ? (
-              <code className="truncate text-sky-300">{draft.anchor.path}:{draft.anchor.new_line}</code>
-            ) : !draft.request_id ? (
-              <p className="text-sky-300">请选择绿色新增行，再发回修改。</p>
-            ) : (
-              <p role="alert" className="text-amber-300">原位置已失效，草稿已保留。请重新选择新增行。</p>
-            )}
-            <button type="button" aria-label="取消修改意见" disabled={sending}
-              onClick={() => update(null)} className="text-slate-400 hover:text-white cursor-pointer">
-              <X className="w-4 h-4" />
-            </button>
-          </div>
-          <textarea ref={editor} autoFocus rows={3} maxLength={4000} disabled={sending}
-            aria-label="逐行修改意见" placeholder="说明这一行需要如何修改…"
-            value={draft.comment} onChange={e => update({ draft: { ...draft, comment: e.target.value } })}
-            className="w-full resize-none rounded-lg border border-slate-700 bg-field p-2.5 text-slate-100 focus:outline-none focus:border-sky-500" />
-          {sendError && <p role="alert" className="text-rose-300">{sendError}</p>}
-          <div className="flex items-center justify-between gap-2">
-            <span className="text-[11px] text-slate-400">发送至 {ticket.id} · 下一轮处理</span>
-            <button type="button" title="Send for Rework" onClick={submit} disabled={!canSend}
-              className="inline-flex items-center gap-1.5 rounded-lg bg-indigo-600 px-3 py-1.5 font-semibold hover:bg-indigo-500 disabled:opacity-40 cursor-pointer">
-              <Send className="w-3.5 h-3.5" /> {sending ? '提交中…' : '发回修改'}
-            </button>
-          </div>
-        </div>
-      )}
     </section>
   );
 }
@@ -242,7 +243,7 @@ const DiffFiles = memo(function DiffFiles({ files, truncated, selected, onSelect
                         onClick={event => {
                           const row = event.currentTarget;
                           onSelect(file.path, number);
-                          requestAnimationFrame(() => row.scrollIntoView({ block: 'nearest', inline: 'nearest' }));
+                          requestAnimationFrame(() => row.scrollIntoView({ block: 'center', inline: 'nearest' }));
                         }}
                         className={`${row} cursor-pointer hover:bg-emerald-500/25 aria-pressed:bg-sky-500/25`}>
                         {content}
