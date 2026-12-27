@@ -7,3 +7,4 @@ pub mod model;
 pub(crate) mod plans;
 pub mod recall;
 pub mod signals;
+pub(crate) mod signup;

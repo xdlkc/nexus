@@ -46,6 +46,8 @@ const DASHBOARD_HTML: &str = include_str!("dashboard.html");
 
 mod budgets;
 mod signals;
+mod signup;
+pub use signup::{build_signup_router, serve_signups};
 
 /// Shared daemon state accessible by the `axum` HTTP server and the background runtime loop.
 #[derive(Clone)]
@@ -156,6 +158,7 @@ pub fn build_http_router(state: SharedAppState) -> Router {
         .route("/", get(handle_dashboard))
         .route("/assets/{*path}", get(handle_web_asset))
         .route("/api/overview", get(handle_get_overview))
+        .merge(signup::management())
         .route("/api/toolchain", get(handle_toolchain))
         .route("/api/feedback", get(feedback::list).post(feedback::create))
         .route("/api/feedback/rehearsal", post(feedback::rehearse))

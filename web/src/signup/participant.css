@@ -1,0 +1,27 @@
+.su-public {
+  width: min(100% - 32px, 600px); margin-inline: auto; overflow-wrap: anywhere;
+  padding-block: max(28px, env(safe-area-inset-top)) max(24px, env(safe-area-inset-bottom));
+}
+.su-public header { display: flex; align-items: center; justify-content: space-between; margin-bottom: 18px; }
+.su-public header span { color: var(--color-sandbox); font-size: 13px; }
+.su-invite { background: var(--color-panel); border-radius: var(--radius-sheet); border: 1px solid var(--color-line); overflow: clip; }
+.su-cover {
+  padding: 28px 32px; background: linear-gradient(90deg, #101522 5%, transparent 92%), #101522 url('../assets/ridge.webp') right 40% / cover;
+  border-bottom: 1px solid var(--color-line);
+}
+.su-cover h1 { font-size: var(--title); font-weight: 650; line-height: 1.35; }
+.su-cover p, .su-privacy { display: flex; align-items: center; gap: 8px; }
+.su-cover p { margin-top: 10px; font-size: 13px; color: var(--color-body); }
+.su-invite > :is(.su-form, .su-receipt) { padding: 24px 32px 28px; }
+.su-invite .su-times { gap: 16px; }
+.su-privacy { margin-top: 18px; font-size: 13px; color: var(--color-muted); justify-content: center; }
+@media (width < 640px) {
+  .su-public { padding-top: max(18px, env(safe-area-inset-top)); }
+  .su-public header { margin-bottom: 14px; }
+  .su-public .brand { font-size: 18px; gap: 8px; }
+  .su-public .brand svg { width: 24px; height: 24px; }
+  .su-cover { padding: 20px 16px; }
+  .su-invite > :is(.su-form, .su-receipt) { padding: 18px 16px 20px; }
+  .su-invite .su-times { gap: 12px; }
+  .su-privacy { font-size: 12px; margin-top: 14px; }
+}
