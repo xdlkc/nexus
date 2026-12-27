@@ -29,7 +29,7 @@ import {
 import { briefRows, loadRead, readKey, setRead, type BriefRow } from '../api/briefing';
 import type { TeamTask } from '../api/dependencies';
 import { Brand, WorkspaceRail, channelName, channelHash, interceptNavigation, readChannel, workspaceRepos, Breadcrumb, Modal, type Channel } from './WorkspaceShell';
-import { ToolDialog, type Tool } from './WorkspaceTools';
+import { ToolDialog, Tools, type PlanRequest, type Tool } from './WorkspaceTools';
 import { Briefing, AnswerDialog } from './Briefing';
 import { AsideDialog, AskButton, type AsideDraft } from './Aside';
 import { example, type AsideTarget } from '../api/aside';
@@ -131,8 +131,9 @@ export const Workspace: React.FC<WorkspaceProps> = ({
   const composerInput = useRef<HTMLTextAreaElement>(null);
   const [narrow, setNarrow] = useState(() => matchMedia('(width < 1200px)').matches);
   const [read, setReadState] = useState(loadRead);
-  const [answering, setAnswering] = useState<{ row: BriefRow; draft?: AsideDraft } | null>(null);
-  const [asking, setAsking] = useState<AsideTarget | null>(null);
+  const [answering, setAnswering] = useState<{ row: BriefRow; opener: HTMLElement; draft?: AsideDraft } | null>(null);
+  const [asking, setAsking] = useState<{ target: AsideTarget; opener: HTMLElement } | null>(null);
+  const openAside = (target: AsideTarget, opener: HTMLElement) => setAsking({ target, opener });
   useEffect(() => {
     const sync = (e: StorageEvent) => {
       if (e.key === readKey || e.key === null) setReadState(loadRead());
@@ -155,7 +156,9 @@ export const Workspace: React.FC<WorkspaceProps> = ({
 
   // Main Composer state
   const [composerText, setComposerText] = useState('');
-  const [plans, setPlans] = useState<{ source?: string; id?: string } | null>(null);
+  const [plans, setPlans] = useState<PlanRequest | null>(null);
+  const [toolsOpener, setToolsOpener] = useState<HTMLButtonElement | null>(null);
+  const newTaskButton = useRef<HTMLButtonElement>(null);
   const unconfigured = !overview.config.github.repos.length && !Object.keys(overview.config.repositories).length;
   const [composerRepo, setComposerRepo] = useState(() => unconfigured ? '' : overview.config.default_repo || workspaceRepos(overview)[0]);
   const [composerError, setComposerError] = useState('');
@@ -187,6 +190,7 @@ export const Workspace: React.FC<WorkspaceProps> = ({
     setStatusFilter('all');
     setActiveThreadKey(null);
     setTool(null);
+    setToolsOpener(null);
     setNewTask(false);
     feedScrollRef.current?.scrollTo(0, 0);
     const hash = channelHash(next);
@@ -229,6 +233,7 @@ export const Workspace: React.FC<WorkspaceProps> = ({
         setActiveThreadKey(null);
         setMobileSidebarOpen(false);
         setTool(null);
+        setToolsOpener(null);
         setNewTask(false);
       }
     };
@@ -839,10 +844,25 @@ export const Workspace: React.FC<WorkspaceProps> = ({
     setDraftVersion(version => version + 1);
     navigate({ kind: 'repo', repo, initialTasks });
   };
+  const closeToolMenu = () => {
+    setToolsOpener(null);
+    setTool(null);
+    setPlans(null);
+  };
+  const closeRail = () => {
+    setMobileSidebarOpen(false);
+    setPlans(null);
+  };
+  const openToolThread = (id: string) => {
+    setToolsOpener(null);
+    setMobileSidebarOpen(false);
+    setDrawerTab('thread');
+    setActiveThreadKey(id);
+  };
   const rail = <WorkspaceRail overview={overview} repos={configuredRepos} channel={channel} unread={unread}
-    stats={stats} threads={allThreads.length} onNavigate={navigate} onClose={() => setMobileSidebarOpen(false)}
-    onPlans={() => { setMobileSidebarOpen(false); setPlans(overview.plans?.revision ? {} : { source: '' }); }} />;
-  const composer = <div className="composer">
+    stats={stats} threads={allThreads.length} onNavigate={navigate} onClose={closeRail}
+    onPlans={opener => setPlans({ source: overview.plans?.revision ? undefined : '', opener })} />;
+  const composer = <div className="composer" data-dialog-focus-scope>
     <div className="task-presets">
       {[
         { label: '排查 Bug 并提 PR', text: '帮我排查并修复这个问题，补齐测试并提交 PR：' },
@@ -915,6 +935,7 @@ export const Workspace: React.FC<WorkspaceProps> = ({
       <textarea
         ref={composerInput} rows={brief ? 5 : 2}
         aria-label="发送新任务"
+        data-dialog-fallback
         value={composerText}
         onChange={(e) => setComposerText(e.target.value)}
         onKeyDown={(e) => {
@@ -944,7 +965,7 @@ export const Workspace: React.FC<WorkspaceProps> = ({
         </button>
         {overview.plans && composerText.trim() && (
           <button type="button" className="action split-task" disabled={composerSending}
-            onClick={() => setPlans({ source: composerText })}><ListChecks />拆成多件</button>
+            onClick={event => setPlans({ source: composerText, opener: event.currentTarget })}><ListChecks />拆成多件</button>
         )}
         <button type="button" className="primary" aria-label="发送给奈克斯" title="Enter 发送，Shift + Enter 换行"
           disabled={!composerText.trim() || composerSending} onClick={handleSendMainMessage}>
@@ -1123,7 +1144,7 @@ export const Workspace: React.FC<WorkspaceProps> = ({
           {/* Thread Reply Input */}
           <div className="p-3.5 border-t border-slate-800/90 bg-rail space-y-2">
             <div className="text-xs text-slate-400 flex flex-wrap items-center justify-between">
-              {activeBrief && <AskButton row={activeBrief} onAsk={setAsking} />}
+              {activeBrief && <AskButton row={activeBrief} onAsk={openAside} />}
               <span>
                 {activeThread.ticket
                   ? overview?.state.dependencies?.[activeThread.ticket.id]
@@ -1232,7 +1253,7 @@ export const Workspace: React.FC<WorkspaceProps> = ({
   return (
     <div className="workspace">
       {!collapsed && <aside className="rail">{rail}</aside>}
-      {mobileSidebarOpen && <Modal label="工作台导航" className="nav-sheet" onClose={() => setMobileSidebarOpen(false)}>
+      {mobileSidebarOpen && <Modal label="工作台导航" className="nav-sheet" onClose={closeRail}>
         <div className="rail">{rail}
           <label className="nav-item">
             <input type="checkbox" checked={autoRefresh} onChange={e => onToggleAutoRefresh(e.target.checked)} />自动同步
@@ -1263,7 +1284,7 @@ export const Workspace: React.FC<WorkspaceProps> = ({
               setSyncing(true);
               try { await Promise.all([onRefresh(), refreshTrace(), approvals.refresh()]); } finally { setSyncing(false); }
             }}><RefreshCw className={syncing ? 'animate-spin' : ''} /></button>
-          <button type="button" className="primary new-task" onClick={() => {
+          <button ref={newTaskButton} type="button" className="primary new-task" data-dialog-fallback onClick={() => {
             if (brief) setNewTask(true);
             else composerInput.current?.focus();
           }}><Plus />新建任务</button>
@@ -1302,7 +1323,7 @@ export const Workspace: React.FC<WorkspaceProps> = ({
               onPlans={setPlans} onTool={setTool} active={stats.activeCount} emptyWorkspace={!allThreads.length}
               onNavigate={kind => navigate({ kind })}
               onOpen={(id, tab) => { setActiveThreadKey(id); setDrawerTab(tab); }}
-              onRead={markRead} onAnswer={row => setAnswering({ row })} onAsk={setAsking} onUse={openTeamDraft}
+              onRead={markRead} onAnswer={(row, opener) => setAnswering({ row, opener })} onAsk={openAside} onUse={openTeamDraft}
             />
           ) : visibleThreads.length === 0 && !(channel.kind === 'inbox' && (approvalRows.length || approvals.loading || approvals.error)) ? (
             <div className="channel-empty">
@@ -1321,7 +1342,7 @@ export const Workspace: React.FC<WorkspaceProps> = ({
               const statusMeta = getStatusBadgeMeta(c.derivedStatus);
 
               return (
-                <article
+                <article data-dialog-focus-scope
                   key={c.key}
                   className={isSelected ? 'conversation selected' : 'conversation'}
                 >
@@ -1358,16 +1379,16 @@ export const Workspace: React.FC<WorkspaceProps> = ({
                   </div>
                   <footer className="topic-actions">
                     {c.question && <button type="button" className="primary"
-                      onClick={() => row?.can_answer ? setAnswering({ row }) : openThread(c, 'thread', true)}>
+                      onClick={event => row?.can_answer ? setAnswering({ row, opener: event.currentTarget }) : openThread(c, 'thread', true)}>
                       <MessageSquare />{row?.can_answer ? '直接回答' : '在话题中回复'}
                     </button>}
                     {c.derivedStatus === 'ready_review' && c.isOpen && <button type="button" className="action accept"
                       onClick={() => draftAcceptance(c)}><CheckCircle2 />起草验收回复</button>}
-                    <button type="button" className="action" onClick={() => openThread(c, 'thread', true)}>
+                    <button type="button" className="action" data-dialog-fallback onClick={() => openThread(c, 'thread', true)}>
                       <MessagesSquare />{c.replyCount ? c.replyCount + ' 条回复' : '回复话题'}
                     </button>
                     {c.ticket && <>
-                      <AskButton row={row} onAsk={setAsking} />
+                      <AskButton row={row} onAsk={openAside} />
                       {c.prUrl && <a href={c.prUrl} target="_blank" rel="noreferrer" className="action">
                         <GitPullRequest />{c.prLabel || '打开 PR'}<ExternalLink />
                       </a>}
@@ -1402,23 +1423,28 @@ export const Workspace: React.FC<WorkspaceProps> = ({
             onClick={interceptNavigation(() => navigate({ kind: 'briefing' }))}><Inbox />简报</a>}
           <a href="#workspace/general" aria-current={!brief ? 'page' : undefined}
             onClick={interceptNavigation(() => navigate({ kind: 'general' }))}><MessagesSquare />频道</a>
-          <button type="button" onClick={() => setTool({ kind: 'tools' })}><LayoutGrid />工具</button>
+          <button type="button" onClick={event => setToolsOpener(event.currentTarget)}><LayoutGrid />工具</button>
           <a href="#admin/settings"><Settings2 />设置</a>
         </nav>
       </main>
       {thread && (narrow
         ? <Modal label="话题" className="thread" onClose={() => setActiveThreadKey(null)}>{thread}</Modal>
         : <div className={drawerTab === 'changes' ? 'thread changes' : 'thread'}>{thread}</div>)}
-      {newTask && <Modal label="新建任务" onClose={() => setNewTask(false)}>
+      {newTask && <Modal label="新建任务" opener={newTaskButton.current} onClose={() => setNewTask(false)}>
         <div className="modal-head"><h2>新建任务</h2>
           <button type="button" className="icon-btn" aria-label="关闭新建任务" onClick={() => setNewTask(false)}><X /></button>
         </div>
         {composer}
         <p className="px-5 pb-4 text-xs text-muted">Enter 发送，Shift + Enter 换行。关闭后在当前工作台保留草稿。</p>
       </Modal>}
-      {tool && <ToolDialog tool={tool} rows={rows} overview={overview} onPlans={setPlans} onAsk={setAsking}
-        onTool={setTool} onUse={openTeamDraft} onRefresh={onRefresh}
-        onOpen={id => { setDrawerTab('thread'); setActiveThreadKey(id); }} />}
+      {toolsOpener && <Modal label="快捷工具" opener={toolsOpener} onClose={closeToolMenu}>
+        <div className="modal-head"><h2>快捷工具</h2>
+          <button type="button" className="icon-btn" aria-label="关闭工具" onClick={closeToolMenu}><X /></button>
+        </div>
+        <Tools overview={overview} compact onPlans={setPlans} onAsk={openAside} onTool={setTool} />
+      </Modal>}
+      {tool && <ToolDialog tool={tool} rows={rows} overview={overview}
+        onTool={setTool} onUse={openTeamDraft} onRefresh={onRefresh} onOpen={openToolThread} />}
       {plans && overview && (
         <React.Suspense fallback={<p role="status">正在打开多件托付…</p>}>
           <WorkPlans initial={plans} overview={overview} rows={rowsById} onRefresh={onRefresh}
@@ -1429,18 +1455,18 @@ export const Workspace: React.FC<WorkspaceProps> = ({
                 setNewTask(false);
               }
             }}
-            onOpen={id => { setPlans(null); setActiveThreadKey(id); setDrawerTab('thread'); }}
-            onAnswer={row => setAnswering({ row })} />
+            onOpen={id => { setPlans(null); openToolThread(id); }}
+            onAnswer={(row, opener) => setAnswering({ row, opener })} />
         </React.Suspense>
       )}
       {asking && overview && (
-        <AsideDialog target={asking} current={rowsById.get(asking.row.key)}
+        <AsideDialog target={asking.target} opener={asking.opener} current={rowsById.get(asking.target.row.key)}
           config={overview.config.router_llm} onRefresh={onRefresh}
           onClose={() => setAsking(null)}
-          onDraft={draft => setAnswering({ row: asking.row, draft })} />
+          onDraft={(draft, opener) => setAnswering({ row: asking.target.row, draft, opener })} />
       )}
       {answering && (
-        <AnswerDialog row={answering.row} current={rowsById.get(answering.row.key)}
+        <AnswerDialog row={answering.row} opener={answering.opener} current={rowsById.get(answering.row.key)}
           initialText={answering.draft?.initialText}
           onClose={text => { answering.draft?.onReturn(text); setAnswering(null); }} onRefresh={onRefresh}
           onSuccess={() => {
