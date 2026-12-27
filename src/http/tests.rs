@@ -159,6 +159,11 @@ async fn settings_merge_independent_tabs_and_reject_stale_same_field_writes() {
 async fn settings_validate_atomically_normalize_github_urls_and_keep_aliases() {
     let dir = std::env::temp_dir().join(format!("nexus-validation-{}", std::process::id()));
     let app = test_app(dir.clone());
+    app.config
+        .lock()
+        .unwrap()
+        .repositories
+        .insert("my_alias".into(), dir.join("checkout"));
     let saved=save_settings(&app,json!({
         "default_repo":" https://github.com/Acme/tool.git/ ",
         "github_repos":["https://github.com/Acme/tool?tab=readme","Acme/tool","my_alias"],
@@ -215,6 +220,15 @@ async fn settings_validate_atomically_normalize_github_urls_and_keep_aliases() {
         }),StatusCode::BAD_REQUEST).await;
         assert_eq!(result["field"], "agent_identity.git_user_email");
     }
+    for payload in [
+        json!({"default_repo":"unknown_alias","bot_name":"incorrect"}),
+        json!({"edits":{
+            "default_repo":{"before":"Acme/tool","after":"unknown_alias"}
+        }}),
+    ] {
+        let result = save_settings(&app, payload, StatusCode::BAD_REQUEST).await;
+        assert_eq!(result["field"], "default_repo");
+    }
     save_settings(
         &app,
         json!({"edits":{"agent_identity.git_user_email":{
@@ -228,7 +242,19 @@ async fn settings_validate_atomically_normalize_github_urls_and_keep_aliases() {
         handle_get_config(State(app.clone())).await.0,
         saved["config"]
     );
-    let alias = save_settings(&app, json!({"default_repo":"my_alias"}), StatusCode::OK).await;
+    let alias = save_settings(
+        &app,
+        json!({"edits":{"default_repo":{"before":"Acme/tool","after":" my_alias "}}}),
+        StatusCode::OK,
+    )
+    .await;
     assert_eq!(alias["config"]["default_repo"], "my_alias");
+    assert_eq!(
+        NexusConfig::load_or_default(&dir)
+            .unwrap()
+            .default_repo
+            .as_deref(),
+        Some("my_alias")
+    );
     std::fs::remove_dir_all(dir).unwrap();
 }

@@ -611,7 +611,7 @@ async fn handle_update_config(
         },
         None => payload,
     };
-    if let Err(error) = settings::validate(&mut payload) {
+    if let Err(error) = settings::validate(&current, &mut payload) {
         return error;
     }
     let mut cfg = current.clone();

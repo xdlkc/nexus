@@ -53,16 +53,21 @@ test('GitHub URLs normalize once and aliases only link to one known checkout', a
 test('invalid repository values and emails identify the input to correct before saving', async () => {
   const {validateSettings,githubRepositoryLink} = await settings;
   const email = '123+bot@users.noreply.github.com';
-  assert.equal(validateSettings(email,'',['my_alias','Lab/name']),null);
+  const repositories = {my_alias:'/checkout'};
+  assert.equal(validateSettings(email,'',['my_alias','Lab/name'],repositories),null);
+  assert.equal(validateSettings(email,' my_alias ',[],repositories),null);
+  assert.equal(validateSettings(email,undefined,[],repositories),null);
+  assert.equal(validateSettings(email,'unknown_alias',[],repositories).name,'defaultRepo');
+  assert.equal(validateSettings(email,'constructor',[],repositories).name,'defaultRepo');
   for (const value of ['https://example.invalid/owner/demo','https://github.com/org/repo/issues',
     '../repo','x//y','owner/','https://github.com/only','a b','git@github.com:a/b','https://github.com.evil/a/b']) {
-    assert.equal(validateSettings(email,value,[]).name,'defaultRepo');
-    const issue = validateSettings(email,'Lab/name',['ok/name',value]);
+    assert.equal(validateSettings(email,value,[],repositories).name,'defaultRepo');
+    const issue = validateSettings(email,'Lab/name',['ok/name',value],repositories);
     assert.equal(issue.name,'githubRepos');
     assert.match(issue.message,/第 2 项/);
     assert.equal(githubRepositoryLink(value,{}),null);
   }
   for (const value of ['','qa-not-an-email','a@','a b@example.org','a@b@c','a@-test.org','a..b@dev.org','a@test..com','a@b\n[core]']) {
-    assert.equal(validateSettings(value,'Lab/tool',[]).name,'gitUserEmail');
+    assert.equal(validateSettings(value,'Lab/tool',[],repositories).name,'gitUserEmail');
   }
 });
