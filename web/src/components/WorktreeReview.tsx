@@ -13,19 +13,20 @@ import { EvidenceCard } from './EvidenceCard';
 
 interface ReviewProps {
   ticket: Ticket;
+  active: boolean;
   autoRefresh: boolean;
   onRefresh: () => Promise<void>;
   onNotify: (message: string) => void;
 }
 
-export function WorktreeReview({ ticket, autoRefresh, onRefresh, onNotify }: ReviewProps) {
+export function WorktreeReview({ ticket, active, autoRefresh, onRefresh, onNotify }: ReviewProps) {
   const [view, setView] = useState<CheckpointView>(null);
   const isIssue = ticket.origin_thread_key?.startsWith('github:issue:');
   const compare = view === 'staged' ? view : view?.checkpoint.id;
   const readHistory = useCallback((id: string, signal: AbortSignal) =>
     getCheckpoints(id, signal, compare), [compare]);
-  const history = usePolling(isIssue ? ticket.id : null, readHistory, autoRefresh);
-  const { data: diff, loading: diffLoading, error, refresh } = usePolling(view ? null : ticket.id, getDiff, autoRefresh);
+  const history = usePolling(isIssue ? ticket.id : null, readHistory, autoRefresh, active);
+  const { data: diff, loading: diffLoading, error, refresh } = usePolling(view ? null : ticket.id, getDiff, autoRefresh, active);
   // Keep the history selector usable during a switch, but never show the
   // previous comparison under the newly selected commit.
   const comparison = history.data?.compare === compare ? history.data?.comparison : null;
@@ -88,6 +89,8 @@ export function WorktreeReview({ ticket, autoRefresh, onRefresh, onNotify }: Rev
       setSending(false);
     }
   }
+
+  if (!active) return null;
 
   return (
     <section aria-label="代码变更" className="flex min-h-0 flex-1 flex-col text-xs">
@@ -154,6 +157,10 @@ export function WorktreeReview({ ticket, autoRefresh, onRefresh, onNotify }: Rev
           <div className="flex items-center justify-between gap-2">
             {current && draft.anchor ? (
               <code className="truncate text-sky-300">{draft.anchor.path}:{draft.anchor.new_line}</code>
+            ) : diffLoading && draft.anchor ? (
+              <p className="text-slate-400">正在核对草稿位置…</p>
+            ) : !diff && draft.anchor ? (
+              <p className="text-amber-300">请刷新变更以核对草稿位置。</p>
             ) : !draft.request_id ? (
               <p className="text-sky-300">请选择绿色新增行，再发回修改。</p>
             ) : (

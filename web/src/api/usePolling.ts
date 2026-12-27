@@ -9,13 +9,15 @@ export function usePolling<T>(
   key: string | null,
   read: (key: string, signal: AbortSignal) => Promise<T>,
   enabled: boolean,
+  active = true,
 ) {
   const [result, setResult] = useState<{ key: string; value: T } | null>(null);
   const [failure, setFailure] = useState<{ key: string; message: string } | null>(null);
   const request = useRef<AbortController | null>(null);
+  const activeRead = useRef<(() => Promise<void>) | null>(null);
 
   const refresh = useCallback(async () => {
-    if (!key) return;
+    if (!key || activeRead.current !== refresh) return;
     request.current?.abort();
     const controller = new AbortController();
     request.current = controller;
@@ -34,12 +36,23 @@ export function usePolling<T>(
   }, [key, read]);
 
   useEffect(() => {
+    if (!active) {
+      // Reopening a hidden panel requires a fresh read, even with polling off.
+      setResult(null);
+      setFailure(null);
+      return;
+    }
+    activeRead.current = refresh;
     void refresh();
-    return () => request.current?.abort();
-  }, [refresh]);
+    return () => {
+      activeRead.current = null;
+      request.current?.abort();
+      request.current = null;
+    };
+  }, [active, refresh]);
 
   useEffect(() => {
-    if (!key || !enabled) return;
+    if (!key || !enabled || !active) return;
     const poll = () => {
       if (!document.hidden && !request.current) void refresh();
     };
@@ -49,11 +62,11 @@ export function usePolling<T>(
       window.clearInterval(timer);
       document.removeEventListener('visibilitychange', poll);
     };
-  }, [key, enabled, refresh]);
+  }, [key, enabled, active, refresh]);
 
-  const data = result?.key === key ? result.value : null;
-  const error = failure?.key === key ? failure.message : null;
-  return { data, error, loading: Boolean(key && !data && !error), refresh };
+  const data = active && result?.key === key ? result.value : null;
+  const error = active && failure?.key === key ? failure.message : null;
+  return { data, error, loading: Boolean(active && key && !data && !error), refresh };
 }
 
 export function useWorkerTrace(ticketId: string | null, autoRefresh: boolean, latestAssignmentId?: string) {

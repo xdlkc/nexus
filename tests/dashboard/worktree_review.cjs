@@ -39,6 +39,7 @@ async function render(diff, ticketFields = {}) {
       assignments: [{ id: diff.assignment_id, status: 'running' }],
       follows: [], ...ticketFields,
     },
+    active: true,
     autoRefresh: false,
   }));
 }
