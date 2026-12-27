@@ -67,6 +67,31 @@ test('draft choices require explicit ordered options, switching preserves typed 
   assert.equal(api.fillOption(draft,options,options[1]),'B. 一周\n不要保留原始明细');
 });
 
+test('aside drafts require a choice about carried text and preserve separately typed conditions', async () => {
+  const { example, lookup, lookups, passages } = await import('../../web/src/api/aside.ts');
+  const { draft: carried } = lookup({ row: example, passage: passages(example)[0] }, lookups[1]);
+  const options = api.questionOptions(example.question);
+  const condition = '记录清理时间。';
+  const draft = { text: condition, carried };
+  const pending = api.selectAnswerOption(draft, options, options[1]);
+  assert.equal(pending.pendingOption, options[1]);
+  assert.equal(api.answerDraftText(pending), `${condition}\n${carried}`);
+
+  // Returning to the aside keeps the draft, including the unresolved choice.
+  const reopened = { ...pending };
+  const replaced = api.selectAnswerOption(reopened, options, reopened.pendingOption, 'replace');
+  assert.equal(replaced.pendingOption, undefined);
+  assert.equal(api.answerDraftText(replaced), `${options[1]}\n${condition}`);
+  assert.equal(api.answerDraftText(api.selectAnswerOption({ ...replaced }, options, options[0])), `${options[0]}\n${condition}`);
+
+  const kept = api.selectAnswerOption(reopened, options, reopened.pendingOption, 'keep');
+  assert.equal(api.answerDraftText(kept), `${options[1]}\n${condition}\n${carried}`);
+  const switched = api.selectAnswerOption({ ...kept }, options, options[0]);
+  assert.equal(switched.pendingOption, options[0]);
+  assert.equal(api.answerDraftText(switched), api.answerDraftText(kept));
+  assert.equal(api.answerDraftText(api.selectAnswerOption(switched, options, options[0], 'replace')), `${options[0]}\n${condition}`);
+});
+
 test('only the exact version and answer go to the intended ticket, and receipts must match',async t=>{
   const target=row(api);
   const calls=[];
@@ -108,23 +133,4 @@ test('briefing filters respect a deliberate empty selection and update all count
     ['全部',1],['待处理',0],['未读',1],['交付',1],['已读',0],
   ]);
   assert.equal(api.briefQueue(rows, 'DONE', null).current.items[0].key, 'done');
-});
-
-test('aside option replacement separates the carried decision from edits, including after returning', () => {
-  const options = ['A. 保留 24 小时', 'B. 退出后立即清理'];
-  const carried = '保留 24 小时，只允许原账号下载。';
-  const condition = '先通知用户';
-  const next = text => api.asideOption(text, options, options[1], carried);
-  assert.equal(next(carried).replace, options[1]);
-  const chosen = next(carried + '\n' + condition);
-  assert.equal(chosen.replace, options[1] + '\n' + condition);
-  assert.equal(chosen.keep, options[1] + '\n' + carried + '\n' + condition);
-  assert.equal(next(chosen.replace).replace, chosen.replace);
-  assert.equal(api.asideOption(chosen.replace, options, options[0], carried).replace, options[0] + '\n' + condition);
-  const edited = next('改成 48 小时');
-  assert.equal(edited.unresolved, true);
-  assert.equal(edited.keep, options[1] + '\n改成 48 小时');
-  const prior = options[0] + '\n' + carried;
-  assert.equal(api.asideOption(prior + '\n' + condition, options, options[1], prior).replace, options[1] + '\n' + condition);
-  assert.equal(api.asideOption(options[0] + '\n' + condition, options, options[1], '保留 24 小时').replace, options[1] + '\n' + condition);
 });

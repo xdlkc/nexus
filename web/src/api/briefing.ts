@@ -102,24 +102,22 @@ export function fillOption(text: string, options: string[], choice: string) {
   return text.trim() ? choice + '\n' + text : choice;
 }
 
-// Keep the original suggestion separate from edits returned by the answer
-// dialog. Remove only the known passage, never guess how much the user added.
-export function asideOption(text: string, options: string[], choice: string, carried: string) {
-  const prior = options.find(option => text.startsWith(option));
-  const content = prior && !text.startsWith(carried) ? text.slice(prior.length) : text;
-  if (carried && content.includes(carried)) {
-    const rest = content.replace(carried, '').trim();
-    const replace = rest ? choice + '\n' + rest : choice;
-    const keep = carried === choice ? replace : choice + '\n' + content.trim();
-    return { replace, keep, unresolved: false };
-  }
-  const keep = fillOption(text, options, choice);
-  if (!text.trim() || prior) {
-    return { replace: keep, keep, unresolved: false };
-  }
-  // The user edited the suggestion itself. Do not drop the edited text or
-  // silently include it as a condition of a different decision.
-  return { replace: choice, keep, unresolved: true };
+export interface AnswerDraft {
+  text: string;
+  carried?: string;
+  pendingOption?: string;
+}
+
+export function answerDraftText({ text, carried }: AnswerDraft) {
+  return [text, carried].filter(part => part?.trim()).join('\n').trim();
+}
+
+export function selectAnswerOption(draft: AnswerDraft, options: string[], choice: string, handling?: 'replace' | 'keep'): AnswerDraft {
+  if (!handling && draft.carried?.trim()) return { ...draft, pendingOption: choice };
+  return {
+    text: fillOption(draft.text, options, choice),
+    carried: handling === 'keep' ? draft.carried : undefined,
+  };
 }
 
 export async function answerQuestion(row: BriefRow, text: string) {
