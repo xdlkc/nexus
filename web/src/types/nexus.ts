@@ -232,6 +232,7 @@ export interface NexusConfig {
 }
 
 export interface ToolProbe {
+  status?: 'ready' | 'missing' | 'failed' | 'timeout';
   binary: string;
   installed: boolean;
   version_or_note: string;
@@ -296,6 +297,8 @@ export interface WorkerTraceResponse {
   steps: WorkerTraceStep[];
 }
 
+export type Verification = 'verified' | 'unconfigured' | 'unprobed' | 'failed';
+
 export interface IdentityStatusResponse {
   ok: boolean;
   workspace: {
@@ -326,17 +329,20 @@ export interface IdentityStatusResponse {
     login_cmd: string;
   };
   feishu: {
+    verification?: Verification;
     bot_name: string;
     bot_open_id?: string | null;
     profile?: string | null;
     isolated: boolean;
   };
   gws: {
+    verification?: Verification;
     account?: string | null;
     config_dir: string;
     isolated: boolean;
   };
   dws: {
+    verification?: Verification;
     profile?: string | null;
     robot_code?: string | null;
     bot_open_id?: string | null;

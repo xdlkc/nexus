@@ -127,3 +127,18 @@ test('corrupt or inaccessible storage leaves filtering usable and failed writes 
   assert.throws(() => updateTicketView('Triage', null), /quota/);
   assert.deepEqual(loadTicketViews().get('Triage'), queue);
 });
+
+test('failed launches appear in the briefing with a retry path and leave the active count', async () => {
+  const { deriveTicketStatus, isTicketActive } = dashboard();
+  const { briefRows, needsAction } = await import('../../web/src/api/briefing.ts');
+  for (const status of ['failed', 'blocked']) {
+    const summary = '无法启动 codex CLI。修复后请回复或补充续办以重试。';
+    const t = ticket('t', { assignments: [{ status: 'ended', latest_report: { status, summary } }] });
+    assert.equal(deriveTicketStatus(t), 'blocked');
+    assert.equal(isTicketActive(t), false);
+    const [row] = briefRows([{key:'t', ticket:t}], { t:{kind:'blocked', can_follow_up:true} }, new Map());
+    assert.equal(row.summary, summary);
+    assert.equal(needsAction(row), true);
+    assert.equal(row.can_follow_up, true);
+  }
+});

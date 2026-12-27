@@ -68,3 +68,36 @@ test('embedded console submits only the displayed question version and retains t
   assert.equal(fields['answer-text'].value,'  B  ');
   assert.equal(fields['answer-submit'].disabled,false);
 });
+
+test('embedded settings protect the original draft across polling and conflicts', async () => {
+  const requests = [];
+  const {context} = dashboard(async (url, options) => {
+    requests.push(JSON.parse(options.body));
+    return Response.json({ok:false,conflicts:{'agent_identity.git_user_name':'new'}}, {status:409});
+  });
+  const fields = {};
+  context.document.getElementById = id => fields[id] ||= {value:'',reportValidity:()=>true};
+  context.confirm = () => false;
+  vm.runInContext("latestOverview={config:{}}; configBase=readSettings(); configDirty=true;", context);
+  fields['cfg-git-user-name'].value = 'mine';
+  vm.runInContext("latestOverview={config:{default_repo:'lab/changed'}}",context);
+  await context.saveConfig();
+  assert.deepEqual(Object.keys(requests[0].edits), ['agent_identity.git_user_name']);
+  assert.equal(fields['cfg-git-user-name'].value, 'mine');
+  assert.equal(vm.runInContext('configDirty',context), true);
+});
+
+test('embedded blocked briefing resumes only the selected assignment revision', async () => {
+  const calls = [];
+  const {context} = dashboard(async (url,options) => {
+    calls.push([url,JSON.parse(options.body)]);
+    return Response.json({ok:true,ticket_id:'ticket',revision:'current'});
+  });
+  const fields = {};
+  context.document.getElementById = id => fields[id] ||= {showModal(){}, close(){}};
+  vm.runInContext("latestOverview={briefing:{ticket:{revision:'current'}}}",context);
+  context.openAnswer('ticket','current','启动失败',true);
+  fields['answer-text'].value = '请重试';
+  await fields['answer-submit'].onclick();
+  assert.deepEqual(calls,[['/api/tickets/ticket/follow-up',{revision:'current',answer:'请重试'}]]);
+});

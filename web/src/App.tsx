@@ -36,7 +36,6 @@ import {
   stopTicket,
   switchWorkerTarget,
   testJevTriage,
-  updateSystemConfig,
 } from './api/client';
 import type {
   AcceptMode,
@@ -47,8 +46,10 @@ import type {
   ThinkEffort,
   Ticket,
 } from './types/nexus';
+import { configEdits, configFields, repoHint, saveEdits, validateSettings, type FieldIssue } from './api/settings';
 import { BudgetGovernor } from './components/BudgetGovernor';
 import { StepTimelineItem } from './components/StepBadge';
+import { Toolchain } from './components/Toolchain';
 import { IdentityMatrix } from './components/IdentityMatrix';
 import { RepoLessons } from './components/RepoLessons';
 import { WorkspaceProfiles } from './components/WorkspaceProfiles';
@@ -61,6 +62,7 @@ import {
   TICKET_HARNESSES,
   filterTickets,
   isTicketOpen,
+  isTicketActive,
   latestAssignment,
   loadTicketViews,
   updateTicketView,
@@ -95,10 +97,8 @@ export default function App() {
   const [toast, setToast] = useState<string | null>(null);
   const toastTimer = useRef<number | undefined>(undefined);
   const [pending, setPending] = useState<Set<string>>(new Set());
-  const inspectTools = viewMode === 'admin' && activeTab === 'toolchain';
   const readOverview = useCallback(
-    (_key: string, signal: AbortSignal) => getOverview(inspectTools, signal),
-    [inspectTools],
+    (_key: string, signal: AbortSignal) => getOverview(false, signal), [],
   );
   const { data: overview, error: overviewError, refresh: loadOverview } = usePolling(
     'overview', readOverview, autoRefresh,
@@ -146,18 +146,20 @@ export default function App() {
   const [memoryDirty, setMemoryDirty] = useState(false);
 
   // System Config Form
+  const configBase = useRef<NexusOverview['config'] | null>(null);
+  const [fieldIssue, setFieldIssue] = useState<FieldIssue | null>(null);
   const [cfgDirty, setCfgDirty] = useState(false);
   const [targetDirty, setTargetDirty] = useState(false);
-  const [feishuProfile, setFeishuProfile] = useState('cli_aa62798efef8dcec');
+  const [feishuProfile, setFeishuProfile] = useState('');
   const [wakeKeywords, setWakeKeywords] = useState('奈克斯, nexus');
   const [chatIds, setChatIds] = useState('');
-  const [dingtalkChatIds, setDingtalkChatIds] = useState('cidrlrbHu3h3bSaJWi6oDzOKA==');
-  const [dingtalkRobotCode, setDingtalkRobotCode] = useState('dingztmnesaskuiyqfup');
-  const [githubRepos, setGithubRepos] = useState('xdlkc/nexus, xdlkc/clipboard-history');
-  const [defaultRepo, setDefaultRepo] = useState('xdlkc/nexus');
+  const [dingtalkChatIds, setDingtalkChatIds] = useState('');
+  const [dingtalkRobotCode, setDingtalkRobotCode] = useState('');
+  const [githubRepos, setGithubRepos] = useState('');
+  const [defaultRepo, setDefaultRepo] = useState('');
   const [gitUserName, setGitUserName] = useState('Nexus Agent (奈克斯)');
-  const [gitUserEmail, setGitUserEmail] = useState('246123951+lkc12138-cloud@users.noreply.github.com');
-  const [githubBotLogin, setGithubBotLogin] = useState('lkc12138-cloud');
+  const [gitUserEmail, setGitUserEmail] = useState('');
+  const [githubBotLogin, setGithubBotLogin] = useState('');
   const [defHarness, setDefHarness] = useState<HarnessKind>('codex');
   const [defProvider, setDefProvider] = useState('openai');
   const [defModel, setDefModel] = useState('gpt-6-astra');
@@ -205,56 +207,66 @@ export default function App() {
       setMemoryDraft(data.memory);
     }
 
-    if (!cfgDirty && data.config) {
-      const c = data.config;
-      setFeishuProfile(c.feishu?.profile || '');
-      setWakeKeywords((c.feishu?.wake_keywords || []).join(', '));
-      setChatIds((c.feishu?.chat_ids || []).join(', '));
-      setDingtalkChatIds((c.dingtalk?.chat_ids || []).join(', '));
-      setDingtalkRobotCode(c.dingtalk?.robot_code || '');
-      setGithubRepos((c.github?.repos || []).join(', '));
-      setDefaultRepo(c.default_repo || '');
-
-      const aid = c.agent_identity || ({} as NexusOverview['config']['agent_identity']);
-      setGitUserName(aid.git_user_name || 'Nexus Agent (奈克斯)');
-      setGitUserEmail(aid.git_user_email || '246123951+lkc12138-cloud@users.noreply.github.com');
-      setGithubBotLogin(c.github?.bot_login || 'lkc12138-cloud');
-
-      const dt = c.proactive_rules?.[0]?.default_target;
-      if (dt) {
-        setDefHarness(dt.harness || 'codex');
-        setDefProvider(dt.provider || 'openai');
-        setDefModel(dt.model || 'gpt-6-astra');
-        setDefThink(dt.think_effort || 'medium');
-      }
-
-      if (c.jev && c.jev.protocol) {
-        setJevMode(c.jev.protocol);
-        setJevBaseUrl(c.jev.base_url || '');
-        setJevModel(c.jev.model || 'jev-1');
-        setJevApiKey(c.jev.api_key || '');
-      } else {
-        setJevMode('heuristic');
-      }
-
-      if (c.router_llm) {
-        setRouterProvider(c.router_llm.provider || 'anthropic');
-        setRouterModel(c.router_llm.model || 'claude-sonnet-4-6');
-        setRouterThink(c.router_llm.think_effort || 'medium');
-      }
-    }
+    if (!cfgDirty && data.config) populateConfig(data.config);
   }, [overview]);
 
+  function populateConfig(c: NexusOverview['config']) {
+    configBase.current = c;
+    setFeishuProfile(c.feishu?.profile || '');
+    setWakeKeywords((c.feishu?.wake_keywords || []).join(', '));
+    setChatIds((c.feishu?.chat_ids || []).join(', '));
+    setDingtalkChatIds((c.dingtalk?.chat_ids || []).join(', '));
+    setDingtalkRobotCode(c.dingtalk?.robot_code || '');
+    setGithubRepos((c.github?.repos || []).join(', '));
+    setDefaultRepo(c.default_repo || '');
+
+    const aid = c.agent_identity || ({} as NexusOverview['config']['agent_identity']);
+    setGitUserName(aid.git_user_name || 'Nexus Agent (奈克斯)');
+    setGitUserEmail(aid.git_user_email || '');
+    setGithubBotLogin(c.github?.bot_login || '');
+
+    const dt = c.proactive_rules?.[0]?.default_target;
+
+    setDefHarness(dt?.harness || 'codex');
+    setDefProvider(dt?.provider || 'openai');
+    setDefModel(dt?.model || 'gpt-6-astra');
+    setDefThink(dt?.think_effort || 'medium');
+
+    if (c.jev && c.jev.protocol) {
+      setJevMode(c.jev.protocol);
+      setJevBaseUrl(c.jev.base_url || '');
+      setJevModel(c.jev.model || 'jev-1');
+      setJevApiKey(c.jev.api_key || '');
+    } else {
+      setJevMode('heuristic');
+      setJevBaseUrl('https://api.typesafe.ai/v1');
+      setJevModel('jev-1');
+      setJevApiKey('');
+    }
+
+    if (c.router_llm) {
+      setRouterProvider(c.router_llm.provider || 'anthropic');
+      setRouterModel(c.router_llm.model || 'claude-sonnet-4-6');
+      setRouterThink(c.router_llm.think_effort || 'medium');
+    }
+  }
+
+  const identityRequest = useRef(0);
   const loadIdentity = async () => {
+    const id = ++identityRequest.current;
     setIdentityLoading(true);
     try {
       const st = await getIdentityStatus();
+      if (id !== identityRequest.current) return;
+      if (!st.ok) throw new Error('无法初始化身份工作空间');
       setIdentityStatus(st);
       setIdentityError(null);
     } catch (error) {
+      if (id !== identityRequest.current) return;
+      setIdentityStatus(null);
       setIdentityError(error instanceof Error ? error.message : '请检查服务状态');
     } finally {
-      setIdentityLoading(false);
+      if (id === identityRequest.current) setIdentityLoading(false);
     }
   };
 
@@ -341,6 +353,15 @@ export default function App() {
     await loadOverview();
   };
 
+  useEffect(() => {
+    if (!fieldIssue || pending.has('保存配置')) return;
+    const input = document.querySelector<HTMLInputElement>(`input[name="${fieldIssue.name}"]`);
+    if (input && input.offsetParent) {
+      input.focus();
+      input.scrollIntoView({ block: 'center' });
+    }
+  }, [fieldIssue, settingsSection, pending]);
+
   const handleSaveConfig = async () => {
     if (!overview) return;
     const splitCsv = (s: string) =>
@@ -348,8 +369,15 @@ export default function App() {
         .split(',')
         .map((x) => x.trim())
         .filter(Boolean);
+    const issue = validateSettings(gitUserEmail, defaultRepo, splitCsv(githubRepos));
+    setFieldIssue(issue);
+    if (issue) {
+      location.hash = '#admin/settings/' + (issue.name === 'gitUserEmail' ? 'identity' : 'repos');
+      return;
+    }
     const jevEnabled = jevMode !== 'heuristic';
-    await updateSystemConfig({
+    if (!configBase.current) return;
+    const edits = configEdits(configFields(configBase.current), {
       feishu_profile: feishuProfile.trim(),
       github_bot_login: githubBotLogin.trim(),
       wake_keywords: splitCsv(wakeKeywords),
@@ -359,9 +387,8 @@ export default function App() {
       github_repos: splitCsv(githubRepos),
       default_repo: defaultRepo.trim(),
       agent_identity: {
-        ...overview.config.agent_identity,
         git_user_name: gitUserName.trim() || 'Nexus Agent (奈克斯)',
-        git_user_email: gitUserEmail.trim() || '246123951+lkc12138-cloud@users.noreply.github.com',
+        git_user_email: gitUserEmail.trim(),
       },
       default_target: targetDirty ? {
         harness: defHarness,
@@ -369,7 +396,6 @@ export default function App() {
         model: defModel.trim() || 'gpt-6-astra',
         think_effort: defThink,
       } : undefined,
-      jev_enabled: jevEnabled,
       jev: jevEnabled
         ? {
             protocol: jevMode,
@@ -382,9 +408,11 @@ export default function App() {
         provider: routerProvider.trim() || 'anthropic',
         model: routerModel.trim() || 'claude-sonnet-4-6',
         think_effort: routerThink,
-        max_turns: overview.config.router_llm?.max_turns ?? 4,
       },
     });
+    const saved = await saveEdits(edits, message => window.confirm(message));
+    if (!saved) return;
+    populateConfig(saved);
     setCfgDirty(false);
     setTargetDirty(false);
     notify('配置已保存');
@@ -395,7 +423,7 @@ export default function App() {
   const acceptMode: AcceptMode =
     overview?.state?.accept_mode || overview?.config?.accept_mode || 'auto';
 
-  const openTicketCount = tickets.filter(isTicketOpen).length;
+  const activeTicketCount = tickets.filter(isTicketActive).length;
 
   const repoFilterOptions = useMemo(() => {
     const set = new Set<string>();
@@ -596,8 +624,8 @@ export default function App() {
 
           {activeTab === 'tickets' && <div className="mb-5 grid grid-cols-2 xl:grid-cols-4 gap-3">
             <KpiCard
-              title="活跃 / 总工单"
-              value={`${openTicketCount} / ${tickets.length}`}
+              title="执行及排队 / 总工单"
+              value={`${activeTicketCount} / ${tickets.length}`}
               subtitle="并发池预留 1 个唤醒位"
               icon={<Layers className="w-4 h-4 text-indigo-400" />}
             />
@@ -1171,7 +1199,7 @@ export default function App() {
                       {settingsSections.find(item => item.id === settingsSection)?.label}设置
                     </h2>
                     <p className="text-xs text-slate-400 mt-0.5">
-                      一并保存身份、仓库、群聊与模型的修改。
+                      只保存本页编辑过的字段。
                     </p>
                   </div>
                   <button
@@ -1201,11 +1229,12 @@ export default function App() {
                         className="form-input"
                       />
                     </FormField>
-                    <FormField label="Git 提交邮箱">
+                    <FormField label="Git 提交邮箱" error={fieldIssue?.name === 'gitUserEmail' ? fieldIssue.message : undefined}>
                       <input
                         type="email" name="gitUserEmail" autoComplete="off" spellCheck={false}
                         value={gitUserEmail}
                         onChange={(e) => {
+                          if (fieldIssue?.name === 'gitUserEmail') setFieldIssue(null);
                           setGitUserEmail(e.target.value);
                           setCfgDirty(true);
                         }}
@@ -1243,22 +1272,24 @@ export default function App() {
                     GitHub 仓库、飞书与钉钉唤醒
                   </h3>
                   <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-                    <FormField label="GitHub 仓库（逗号分隔）">
+                    <FormField label="GitHub 仓库（逗号分隔）" error={fieldIssue?.name === 'githubRepos' ? fieldIssue.message : undefined} hint={repoHint}>
                       <input
                         type="text" name="githubRepos" autoComplete="off" spellCheck={false}
                         value={githubRepos}
                         onChange={(e) => {
+                          if (fieldIssue?.name === 'githubRepos') setFieldIssue(null);
                           setGithubRepos(e.target.value);
                           setCfgDirty(true);
                         }}
                         className="form-input"
                       />
                     </FormField>
-                    <FormField label="默认仓库">
+                    <FormField label="默认仓库" error={fieldIssue?.name === 'defaultRepo' ? fieldIssue.message : undefined} hint={repoHint}>
                       <input
                         type="text" name="defaultRepo" autoComplete="off" spellCheck={false}
                         value={defaultRepo}
                         onChange={(e) => {
+                          if (fieldIssue?.name === 'defaultRepo') setFieldIssue(null);
                           setDefaultRepo(e.target.value);
                           setCfgDirty(true);
                         }}
@@ -1545,39 +1576,7 @@ export default function App() {
                 onRefresh={loadIdentity}
               />
 
-              <div className="rounded-2xl border border-slate-800/90 bg-panel overflow-x-auto">
-                <div className="p-4 border-b border-slate-800 font-semibold text-sm text-white">
-                  宿主机 CLI 工具链安装探针
-                </div>
-                <table className="w-full text-left border-collapse text-xs">
-                  <thead>
-                    <tr className="border-b border-slate-800 bg-panel/70 text-xs text-slate-400 uppercase">
-                      <th className="py-3 px-4">CLI 二进制</th>
-                      <th className="py-3 px-4">状态</th>
-                      <th className="py-3 px-4">探测版本详情</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-slate-800/60">
-                    {(overview?.toolchain || []).map((tl) => (
-                      <tr key={tl.binary}>
-                        <td className="py-3 px-4 font-mono text-indigo-300">{tl.binary}</td>
-                        <td className="py-3 px-4">
-                          {tl.installed ? (
-                            <span className="px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-300 border border-emerald-500/30 text-xs">
-                              已就绪
-                            </span>
-                          ) : (
-                            <span className="px-2 py-0.5 rounded-full bg-amber-500/15 text-amber-300 border border-amber-500/30 text-xs">
-                              未安装
-                            </span>
-                          )}
-                        </td>
-                        <td className="py-3 px-4 font-mono text-slate-300">{tl.version_or_note}</td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
+              <Toolchain />
             </div>
           )}
         </main>
@@ -1814,13 +1813,17 @@ const KpiCard: React.FC<{
   </div>
 );
 
-const FormField: React.FC<{ label: string; children: React.ReactNode }> = ({ label, children }) => {
+const FormField: React.FC<{ label: string; children: React.ReactNode; hint?: string; error?: string }> = ({ label, children, hint, error }) => {
   const id = React.useId();
   return <div className="min-w-0 space-y-1.5">
     <label htmlFor={id} className="block text-xs font-medium text-slate-300">{label}</label>
     <div className="[&_.form-input]:w-full [&_.form-input]:px-3 [&_.form-input]:py-2 [&_.form-input]:rounded-xl [&_.form-input]:bg-field [&_.form-input]:border [&_.form-input]:border-slate-800 [&_.form-input]:text-xs [&_.form-input]:text-slate-100 [&_.form-input:focus]:border-indigo-500/60 [&_.form-input:focus]:outline-none">
-      {React.isValidElement<{ id?: string }>(children) ? React.cloneElement(children, { id }) : children}
+      {React.isValidElement<React.HTMLAttributes<HTMLElement>>(children) ? React.cloneElement(children, {
+        id, 'aria-invalid': error ? true : undefined, 'aria-describedby': error || hint ? id + '-detail' : undefined,
+      }) : children}
     </div>
+    {(error || hint) && <p role={error ? 'alert' : undefined} id={id + '-detail'}
+      className={error ? 'text-xs text-rose-300' : 'text-xs text-slate-400'}>{error || hint}</p>}
   </div>;
 };
 

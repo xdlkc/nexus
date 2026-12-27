@@ -68,8 +68,8 @@ impl Default for DingtalkAdapterConfig {
         Self {
             source_id: default_dingtalk_source_id(),
             chat_ids: Vec::new(),
-            robot_code: Some("dingztmnesaskuiyqfup".to_owned()),
-            bot_open_id: Some("DDUZYCHVgX4atvniSiiiiAiSmBnTVm6sbSnY8".to_owned()),
+            robot_code: None,
+            bot_open_id: None,
             bot_name: default_dingtalk_bot_name(),
             dws_bin: default_dws_bin(),
             profile: None,

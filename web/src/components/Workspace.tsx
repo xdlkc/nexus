@@ -1,3 +1,5 @@
+import { githubRepositoryLink } from '../api/settings';
+import { deriveTicketStatus, isTicketOpen, type DerivedTicketStatus } from '../ticketViews';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Bot,
@@ -53,18 +55,6 @@ const TeamDispatch = React.lazy(() => import('./TeamDispatch').then(module => ({
 const WorkPlans = React.lazy(() => import('./WorkPlans'));
 
 type StatusFilter = 'all' | 'running' | 'ready' | 'blocked';
-
-type DerivedTicketStatus =
-  | 'needs_decision'
-  | 'blocked'
-  | 'ready_review'
-  | 'attention'
-  | 'running'
-  | 'queued'
-  | 'idle'
-  | 'completed'
-  | 'stopped'
-  | 'dropped';
 
 interface ThreadTimelineEntry {
   id: string;
@@ -166,7 +156,8 @@ export const Workspace: React.FC<WorkspaceProps> = ({
   // Main Composer state
   const [composerText, setComposerText] = useState('');
   const [plans, setPlans] = useState<{ source?: string; id?: string } | null>(null);
-  const [composerRepo, setComposerRepo] = useState(() => overview.config.default_repo || workspaceRepos(overview)[0]);
+  const unconfigured = !overview.config.github.repos.length && !Object.keys(overview.config.repositories).length;
+  const [composerRepo, setComposerRepo] = useState(() => unconfigured ? '' : overview.config.default_repo || workspaceRepos(overview)[0]);
   const [composerError, setComposerError] = useState('');
   const [composerSending, setComposerSending] = useState(false);
   const [showEnginePicker, setShowEnginePicker] = useState(false);
@@ -254,10 +245,10 @@ export const Workspace: React.FC<WorkspaceProps> = ({
   useEffect(() => {
     if (channel.kind === 'repo') {
       setComposerRepo(channel.repo);
-    } else if (overview?.config?.default_repo && !configuredRepos.includes(composerRepo)) {
+    } else if (!unconfigured && overview?.config?.default_repo && !configuredRepos.includes(composerRepo)) {
       setComposerRepo(overview.config.default_repo);
     }
-  }, [channel, overview?.config?.default_repo, configuredRepos, composerRepo]);
+  }, [channel, overview?.config?.default_repo, configuredRepos, composerRepo, unconfigured]);
 
   // Build conversation threads from EngineState
   const allThreads = useMemo<ConversationThread[]>(() => {
@@ -769,10 +760,10 @@ export const Workspace: React.FC<WorkspaceProps> = ({
       setComposerText((current) => current === composerText ? '' : current);
       if (channel.kind === 'briefing') {
         navigate({ kind: 'general' });
-      } else if (channel.kind === 'inbox' || (channel.kind === 'source' && channel.source !== 'web')) {
+      } else if (targetRepo && (channel.kind === 'inbox' || (channel.kind === 'source' && channel.source !== 'web'))) {
         navigate({ kind: 'repo', repo: targetRepo });
       }
-      onNotify(`已发送到 #${shortRepoName(targetRepo)}，奈克斯正在后台接单处理`);
+      onNotify(targetRepo ? `已发送到 #${targetRepo}，奈克斯正在后台接单处理` : '已发送，奈克斯正在后台接单处理');
       await onRefresh();
       requestAnimationFrame(() => {
         feedEndRef.current?.scrollIntoView({ behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'instant' : 'smooth' });
@@ -843,6 +834,7 @@ export const Workspace: React.FC<WorkspaceProps> = ({
   const botName = overview.config.feishu.bot_name || '奈克斯';
   const brief = channel.kind === 'briefing';
   const name = channelName(channel);
+  const repoLink = channel.kind === 'repo' ? githubRepositoryLink(channel.repo, overview.config.repositories) : null;
   const openTeamDraft = (repo: string, initialTasks: TeamTask[]) => {
     setDraftVersion(version => version + 1);
     navigate({ kind: 'repo', repo, initialTasks });
@@ -941,6 +933,7 @@ export const Workspace: React.FC<WorkspaceProps> = ({
           <select aria-label="任务仓库" disabled={channel.kind === 'repo'}
             value={channel.kind === 'repo' ? channel.repo : composerRepo}
             onChange={e => setComposerRepo(e.target.value)}>
+            {unconfigured && <option value="">未绑定仓库</option>}
             {configuredRepos.map(repo => <option key={repo}>{repo}</option>)}
           </select>
         </label>
@@ -1277,7 +1270,7 @@ export const Workspace: React.FC<WorkspaceProps> = ({
         </header>
         {!brief && <div className="channel-header">
           <h1>{name}</h1>
-          {channel.kind === 'repo' && <a className="action" target="_blank" rel="noreferrer" href={'https://github.com/' + channel.repo}>GitHub <ExternalLink /></a>}
+          {repoLink && <a className="action" target="_blank" rel="noreferrer" href={repoLink}>GitHub <ExternalLink /></a>}
           <div className="channel-filters" role="group" aria-label="话题筛选">
             {([{ id: 'all', label: '全部' }, { id: 'running', label: '进行中' }, { id: 'ready', label: '待验收' },
               { id: 'blocked', label: '待拍板' }] as const).map(filter =>
@@ -1461,40 +1454,6 @@ export const Workspace: React.FC<WorkspaceProps> = ({
     </div>
   );
 };
-
-function isTicketOpen(t: Ticket): boolean {
-  if (t.status === 'closed') return false;
-  return t.ended == null;
-}
-
-function deriveTicketStatus(t: Ticket): DerivedTicketStatus {
-  if (!isTicketOpen(t)) {
-    const outcome = t.ended?.outcome || t.resolution || '';
-    if (t.ended?.by_person_stop || outcome === 'stopped') return 'stopped';
-    if (outcome === 'dropped') return 'dropped';
-    return 'completed';
-  }
-
-  if (t.delivery_error) return 'attention';
-
-  const lastAsg = t.assignments?.[t.assignments.length - 1];
-  const report = lastAsg?.latest_report;
-
-  if (report) {
-    if (report.question && report.question.trim()) return 'needs_decision';
-    if (report.status === 'ready') return 'ready_review';
-    if (report.status === 'blocked' || report.status === 'failed') {
-      const humanArrivedSince = (t.inputs || []).some(
-        (inp) => inp.from_person && inp.at > report.at
-      );
-      if (!humanArrivedSince) return 'blocked';
-    }
-  }
-
-  if (!lastAsg || lastAsg.status === 'pending') return 'queued';
-  if (lastAsg.status === 'ended' || report?.status === 'waiting') return 'idle';
-  return 'running';
-}
 
 function getStatusBadgeMeta(status: DerivedTicketStatus) {
   switch (status) {

@@ -1296,6 +1296,10 @@ impl CliStreamTracker {
     }
 }
 
+#[derive(Debug, thiserror::Error)]
+#[error("无法启动 {0} CLI，请检查安装、PATH 和执行权限")]
+pub(crate) struct UnavailableCli(String);
+
 /// Executes an external CLI Worker Harness (`pi-rpc`, `claude-code`, `codex`, `opencode`, `agy`) inside `ctx.worktree_dir`.
 pub async fn run_cli_harness_worker(
     ctx: &WorkerLaunchContext,
@@ -1333,7 +1337,14 @@ pub async fn run_cli_harness_worker(
     }
     cmd.env("PATH", &search_path);
 
-    let mut child = cmd.spawn()?;
+    let mut child = cmd.spawn().map_err(|error| match error.kind() {
+        std::io::ErrorKind::NotFound
+        | std::io::ErrorKind::PermissionDenied
+        | std::io::ErrorKind::InvalidInput => {
+            anyhow::Error::new(UnavailableCli(spec.program.clone()))
+        }
+        _ => error.into(),
+    })?;
     if let Some(mut stdin) = child.stdin.take() {
         for line in &spec.stdin_lines {
             stdin.write_all(line.as_bytes()).await?;

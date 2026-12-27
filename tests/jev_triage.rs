@@ -540,6 +540,91 @@ async fn escalates_ambiguous_batch_to_tier2_llm_with_chain_of_recall() {
     );
 }
 
+#[tokio::test]
+async fn neither_router_can_attach_a_web_task_to_another_checkout() {
+    use nexus::router::orchestrator::{RouterLlmConfig, evaluate_thread_batch};
+
+    struct Attach(String);
+    impl LlmClient for Attach {
+        async fn complete(
+            &self,
+            _: &LlmCompletionRequest,
+        ) -> anyhow::Result<LlmCompletionResponse> {
+            Ok(LlmCompletionResponse {
+                content: String::new(),
+                tool_calls: vec![LlmToolCall {
+                    id: "attach".into(),
+                    name: "orchestrator_route".into(),
+                    arguments: serde_json::json!({
+                        "action": "attach", "trigger_id": "web", "ticket_id": self.0,
+                    }),
+                }],
+            })
+        }
+    }
+
+    for route in ["attach_ticket", "needs_llm_router"] {
+        for requested in ["alpha/shop", "beta/shop"] {
+            let mut engine = Engine::new("/tmp/nexus-wt");
+            let now = "2026-12-27T00:00:00Z";
+            let explicit = AdmissionStrength::Explicit;
+            engine.receive_trigger(make_trigger("Shop", true), explicit);
+            let original = engine
+                .accept_ticket(
+                    "trig-1",
+                    "Shop",
+                    Some("beta/shop".into()),
+                    explicit,
+                    vec![],
+                    TaskKind::QuickCode.default_target(),
+                    None,
+                    now,
+                )
+                .unwrap();
+            let web = Trigger {
+                id: "web".into(),
+                source_id: "web-workspace".into(),
+                thread_key: format!("web:repo:{requested}:new"),
+                ..make_trigger("Compare with beta/shop", true)
+            };
+            engine.receive_trigger(web.clone(), explicit);
+            let choice = |s: &str| ClassifierAnswer::Choice {
+                choice: s.into(),
+                probabilities: BTreeMap::new(),
+                confidence: 0.99,
+            };
+            let jev = MockJev {
+                result: ClassifierResult {
+                    model: "test".into(),
+                    answers: BTreeMap::from([
+                        ("route_action".into(), choice(route)),
+                        ("target_ticket".into(), choice(&original)),
+                    ]),
+                },
+            };
+            evaluate_thread_batch(
+                &mut engine,
+                &jev,
+                &Attach(original.clone()),
+                &RouterLlmConfig::default(),
+                &web.thread_key,
+                &[],
+                now,
+            )
+            .await
+            .unwrap();
+            let subscribed = &engine.state.threads[&web.thread_key].subscribed_tickets;
+            assert_eq!(subscribed.len(), 1);
+            let routed = subscribed.first().unwrap();
+            assert_eq!(routed == &original, requested == "beta/shop");
+            assert_eq!(
+                engine.state.tickets[routed].repo.as_deref(),
+                Some(requested)
+            );
+        }
+    }
+}
+
 struct MutatingJev<F> {
     engine: Arc<Mutex<Engine>>,
     on_first_call: F,

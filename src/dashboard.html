@@ -477,7 +477,7 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
 
         <div class="kpi-grid">
           <div class="kpi-card">
-            <div class="kpi-label">活跃工单 / 总工单</div>
+            <div class="kpi-label">执行及排队 / 总工单</div>
             <div class="kpi-value" id="kpi-tickets">0 / 0</div>
             <div class="kpi-sub" id="kpi-effects">待执行副作用: 0</div>
           </div>
@@ -643,12 +643,12 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
               <input type="text" id="cfg-chat-ids" />
             </div>
             <div class="form-group">
-              <label>绑定 GitHub 仓库 (`github.repos`，逗号分隔)</label>
-              <input type="text" id="cfg-github-repos" placeholder="xdlkc/nexus, xdlkc/clipboard-history" />
+              <label>GitHub 仓库（owner/repo 或 GitHub 仓库网址，逗号分隔）</label>
+              <input type="text" id="cfg-github-repos" placeholder="owner/repo, example/service" />
             </div>
             <div class="form-group">
-              <label>默认迭代仓库 (`default_repo`)</label>
-              <input type="text" id="cfg-default-repo" placeholder="xdlkc/nexus" />
+              <label>默认仓库（owner/repo、GitHub 仓库网址或本地别名）</label>
+              <input type="text" id="cfg-default-repo" placeholder="owner/repo" />
             </div>
             <div class="form-group">
               <label>允许的飞书用户 Open ID 白名单 (`allowed_actors`，逗号分隔)</label>
@@ -674,7 +674,7 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
             </div>
             <div class="form-group">
               <label>奈克斯 Git 提交邮箱 (`agent_identity.git_user_email`)</label>
-              <input type="text" id="cfg-git-user-email" placeholder="nexus-agent@users.noreply.github.com" />
+              <input type="email" required id="cfg-git-user-email" placeholder="nexus-agent@users.noreply.github.com" />
             </div>
             <div class="form-group">
               <label>奈克斯独立 GitHub 账号名 (`github.bot_login`)</label>
@@ -693,7 +693,7 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
             </div>
             <div class="form-group">
               <label>飞书独立 CLI Profile (`feishu.profile`)</label>
-              <input type="text" id="cfg-feishu-profile" placeholder="cli_aa62798efef8dcec" />
+              <input type="text" id="cfg-feishu-profile" placeholder="填写已配置的 Profile" />
             </div>
             <div class="form-group">
               <label>Google Workspace 独立账号 (`agent_identity.gws_account`)</label>
@@ -818,6 +818,7 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
         <div class="card">
           <div class="card-header">
             <h2 class="card-title">宿主机 CLI 工具链与凭据隔离垫片探针</h2>
+            <button class="btn" id="toolchain-probe" onclick="probeTools(true)">重新探测工具</button>
           </div>
           <table>
             <thead>
@@ -895,6 +896,7 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
     let latestOverview = null;
     let memoryDirty = false;
     let configDirty = false;
+    let configBase = null;
     let targetDirty = false;
     let overviewRequest = null;
     let selectedTraceTicketId = null;
@@ -1023,7 +1025,7 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
       if (tabId === 'trajectory') fetchWorkerTrace();
       if (tabId === 'toolchain') {
         probeIdentityStatus();
-        fetchOverview();
+        probeTools(false);
       }
     }
 
@@ -1132,9 +1134,8 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
       overviewRequest?.abort();
       const controller = new AbortController();
       overviewRequest = controller;
-      const tools = document.getElementById('tab-toolchain').classList.contains('active');
       try {
-        const res = await fetch('/api/overview?toolchain=' + tools, { signal: controller.signal });
+        const res = await fetch('/api/overview?toolchain=false', { signal: controller.signal });
         if (!res.ok) throw new Error('HTTP ' + res.status);
         const data = await res.json();
         if (controller.signal.aborted) return;
@@ -1191,24 +1192,26 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
           catch { showToast('此浏览器无法保存已读状态'); return; }
           renderBriefing(latestOverview);
         };
-        if (item.can_answer) {
+        if (item.can_answer || (item.kind === 'blocked' && item.can_follow_up)) {
+          const follow = !item.can_answer;
           const button = document.createElement('button');
           button.className = 'btn btn-sm btn-primary';
-          button.textContent = '直接回答';
-          button.onclick = () => openAnswer(id, item.revision, report.question);
+          button.textContent = follow ? '补充续办' : '直接回答';
+          button.onclick = () => openAnswer(id, item.revision, follow ? report.summary : report.question, follow);
           row.append(button);
         }
         return row;
       }));
     }
 
-    function openAnswer(id, revision, question) {
+    function openAnswer(id, revision, question, follow = false) {
       const dialog = document.getElementById('answer-dialog');
       const field = document.getElementById('answer-text');
       const submit = document.getElementById('answer-submit');
       const cancel = document.getElementById('answer-cancel');
       const error = document.getElementById('answer-error');
-      document.getElementById('answer-title').textContent = '答复 ' + id;
+      document.getElementById('answer-title').textContent = (follow ? '续办 ' : '答复 ') + id;
+      submit.textContent = follow ? '确认补充并续办' : '确认答复并继续';
       document.getElementById('answer-question').textContent = question;
       field.value = error.textContent = '';
       dialog.oncancel = event => { if (submit.disabled) event.preventDefault(); };
@@ -1223,7 +1226,7 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
           return;
         }
         submit.disabled = field.readOnly = cancel.disabled = true;
-        const result = await postAction('/api/tickets/' + encodeURIComponent(id) + '/answer', {revision, answer});
+        const result = await postAction('/api/tickets/' + encodeURIComponent(id) + (follow ? '/follow-up' : '/answer'), {revision, answer});
         submit.disabled = field.readOnly = cancel.disabled = false;
         if (result?.ticket_id === id && result.revision === revision) {
           dialog.close();
@@ -1253,7 +1256,8 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
         if (el) el.classList.toggle('active', m === mode);
       });
 
-      const openTickets = tickets.filter(t => !t.ended).length;
+      const openTickets = tickets.filter(t => !t.ended && !t.delivery_error &&
+        ['pending', 'running'].includes(t.assignments?.at(-1)?.status)).length;
       const sentOutbox = outbox.filter(o => o.status === 'sent').length;
       const pendingOutbox = outbox.filter(o => o.status === 'pending').length;
 
@@ -1297,8 +1301,9 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
           const target = latestAsg.target || {};
           const report = latestAsg.latest_report || {};
           const isOpen = !t.ended;
-          const stageBadge = isOpen
-            ? `<span class="badge badge-green">OPEN (${escapeHtml(latestAsg.status || 'pending')})</span>`
+          const stageBadge = isOpen && ['blocked', 'failed'].includes(report.status)
+            ? '<span class="badge badge-red">任务受阻 / 失败</span>'
+            : isOpen ? `<span class="badge badge-green">OPEN (${escapeHtml(latestAsg.status || 'pending')})</span>`
             : `<span class="badge badge-gray">ENDED (${escapeHtml(t.ended.outcome)})</span>`;
           const summaryText = report.summary
             ? escapeHtml(report.summary)
@@ -1447,7 +1452,7 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
         document.getElementById('cfg-wake-keywords').value = (cfg.feishu.wake_keywords || []).join(', ');
         document.getElementById('cfg-chat-ids').value = (cfg.feishu.chat_ids || []).join(', ');
         document.getElementById('cfg-github-repos').value = (cfg.github && cfg.github.repos || []).join(', ');
-        document.getElementById('cfg-default-repo').value = cfg.default_repo || 'xdlkc/nexus';
+        document.getElementById('cfg-default-repo').value = cfg.default_repo || '';
         document.getElementById('cfg-allowed-actors').value = (cfg.allowed_actors || []).join(', ');
         const reposMap = cfg.repositories || {};
         const reposEntries = Object.entries(reposMap).filter(([k]) => k.includes('/')).map(([k, v]) => `<code>${escapeHtml(k)} → ${escapeHtml(v)}</code>`).join(' · ');
@@ -1485,19 +1490,36 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
         document.getElementById('cfg-router-provider').value = rllm.provider || 'anthropic';
         document.getElementById('cfg-router-model').value = rllm.model || 'claude-sonnet-4-6';
         document.getElementById('cfg-router-think').value = rllm.think_effort || 'medium';
+        configBase = readSettings();
+        configBase.default_target = cfg.proactive_rules?.[0]?.default_target ?? null;
       }
 
-      // Render Toolchain
-      const toolsBody = document.getElementById('toolchain-tbody');
-      const tools = data.toolchain || [];
-      toolsBody.innerHTML = tools.map(tl => `<tr>
-        <td><code>${escapeHtml(tl.binary)}</code></td>
-        <td>${tl.installed ? '<span class="badge badge-green">已安装</span>' : '<span class="badge badge-amber">未检测到</span>'}</td>
-        <td><code>${escapeHtml(tl.version_or_note)}</code></td>
-      </tr>`).join('');
     }
 
-    async function postAction(url, payload) {
+    async function probeTools(refresh) {
+      const button = document.getElementById('toolchain-probe');
+      if (button.disabled) return;
+      button.disabled = true;
+      const tbody = document.getElementById('toolchain-tbody');
+      tbody.innerHTML = '<tr><td colspan="3">正在探测工具…</td></tr>';
+      try {
+        const res = await fetch('/api/toolchain?refresh=' + refresh);
+        if (!res.ok) throw Error('HTTP ' + res.status);
+        const labels = {ready:'已就绪', missing:'未安装', failed:'探测失败', timeout:'探测超时'};
+        tbody.innerHTML = (await res.json()).map(tl => {
+          const status = tl.status || (tl.installed ? 'ready' : 'missing');
+          return `<tr><td><code>${escapeHtml(tl.binary)}</code></td>
+            <td><span class="badge ${status === 'ready' ? 'badge-green' : 'badge-amber'}">${labels[status]}</span></td>
+            <td><code>${escapeHtml(tl.version_or_note)}</code></td></tr>`;
+        }).join('');
+      } catch (error) {
+        tbody.innerHTML = '<tr><td colspan="3">工具探测失败。' + escapeHtml(error.message) + '</td></tr>';
+      } finally {
+        button.disabled = false;
+      }
+    }
+
+    async function postAction(url, payload, retry = true) {
       try {
         const response = await fetch(url, {
           method: 'POST',
@@ -1505,6 +1527,22 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
           body: JSON.stringify(payload)
         });
         const data = await response.json().catch(() => null);
+        if (url === '/api/config' && !response.ok && data?.field) {
+          const id = {default_repo:'cfg-default-repo',github_repos:'cfg-github-repos','agent_identity.git_user_email':'cfg-git-user-email'}[data.field];
+          if (id) {
+            const input = document.getElementById(id);
+            input.setCustomValidity(data.error);
+            input.reportValidity();
+            input.addEventListener('input', () => input.setCustomValidity(''), { once:true });
+            return null;
+          }
+        }
+        if (response.status === 409 && retry && payload.edits && data?.conflicts) {
+          const fields = Object.keys(data.conflicts).join('、');
+          if (!confirm('这些字段已被其他页面修改 ' + fields + '。确定使用本页的值，取消则保留草稿。')) return null;
+          for (const [key, value] of Object.entries(data.conflicts)) payload.edits[key].before = value;
+          return postAction(url, payload, false);
+        }
         if (!response.ok || data?.ok !== true) {
           throw new Error(data?.error || (response.ok ? '服务未确认操作结果' : 'HTTP ' + response.status));
         }
@@ -1569,6 +1607,11 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
       try {
         const res = await fetch('/api/identity/status');
         const d = await res.json();
+        if (!res.ok || !d.ok) throw Error(d.error || '无法读取身份状态');
+        const verification = service => {
+          const labels = {unconfigured:'未配置', unprobed:'未探测', verified:'已验证', failed:'探测失败'};
+          return `<span class="badge ${service.verification === 'verified' ? 'badge-green' : 'badge-amber'}">${labels[service.verification] || '未探测'}</span>`;
+        };
         const ghIsoBadge = d.github.isolated
           ? '<span class="badge badge-green">已独立隔离</span>'
           : '<span class="badge badge-amber">共享宿主机 gh (待配置独立账号)</span>';
@@ -1591,7 +1634,7 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
                 <td><code>git</code> (Commit Author)</td>
                 <td><code>${escapeHtml(d.git.host_name || '未设置')} &lt;${escapeHtml(d.git.host_email || '')}&gt;</code></td>
                 <td><code>${escapeHtml(d.git.agent_name)} &lt;${escapeHtml(d.git.agent_email)}&gt;</code><br/><small style="color:var(--text-muted)">GIT_CONFIG_GLOBAL=${escapeHtml(d.workspace.gitconfig_path)}</small></td>
-                <td><span class="badge badge-green">已独立隔离</span></td>
+                <td>${d.git.isolated ? "已独立隔离" : "探测失败"}</td>
               </tr>
               <tr>
                 <td><code>gh</code> / <code>gh-agent</code></td>
@@ -1605,17 +1648,18 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
               <tr>
                 <td><code>lark-cli</code> / <code>lark-bot</code></td>
                 <td>默认 Profile</td>
-                <td><code>--profile ${escapeHtml(d.feishu.profile || 'default')}</code> (${escapeHtml(d.feishu.bot_name)} · <code>${escapeHtml(d.feishu.bot_open_id || '')}</code>)</td>
-                <td><span class="badge badge-green">已独立隔离</span></td>
+                <td>${escapeHtml(d.feishu.profile || '未配置')} · ${escapeHtml(d.feishu.bot_open_id || '未配置')}</td>
+                <td>${verification(d.feishu)}</td>
               </tr>
               <tr>
-                <td><code>gws</code> / <code>dws</code></td>
-                <td>宿主默认目录</td>
-                <td>
-                  <code>GWS_CONFIG_DIR=${escapeHtml(d.workspace.gws_config_dir)}</code> (${escapeHtml(d.gws.account || '未指定账号')})<br/>
-                  <code>DWS_CONFIG_DIR=${escapeHtml(d.workspace.dws_config_dir)}</code> (${escapeHtml(d.dws.profile || '未指定 Profile')})
-                </td>
-                <td><span class="badge badge-green">已独立隔离</span></td>
+                <td>GWS</td><td>—</td>
+                <td>${escapeHtml(d.gws.account || '未配置')}</td>
+                <td>${verification(d.gws)}</td>
+              </tr>
+              <tr>
+                <td>钉钉 DWS</td><td>—</td>
+                <td>${escapeHtml(d.dws.profile || '未配置')} · 群 ID ${escapeHtml(d.dws.chat_ids?.join(', ') || '未配置')}</td>
+                <td>${verification(d.dws)}</td>
               </tr>
             </tbody>
           </table>
@@ -1628,8 +1672,7 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
       }
     }
 
-    async function saveConfig() {
-      if (!latestOverview?.config) return showToast('请先加载当前配置');
+    function readSettings() {
       const splitCsv = (s) => s.split(',').map(x => x.trim()).filter(Boolean);
       const jevMode = document.getElementById('cfg-jev-mode').value;
       const jevEnabled = jevMode !== 'heuristic';
@@ -1642,12 +1685,11 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
         wake_keywords: splitCsv(document.getElementById('cfg-wake-keywords').value),
         chat_ids: splitCsv(document.getElementById('cfg-chat-ids').value),
         github_repos: splitCsv(document.getElementById('cfg-github-repos').value),
-        default_repo: document.getElementById('cfg-default-repo').value.trim() || 'xdlkc/nexus',
+        default_repo: document.getElementById('cfg-default-repo').value.trim(),
         allowed_actors: splitCsv(document.getElementById('cfg-allowed-actors').value),
         agent_identity: {
-          ...latestOverview?.config?.agent_identity,
           git_user_name: document.getElementById('cfg-git-user-name').value.trim() || 'Nexus Agent (奈克斯)',
-          git_user_email: document.getElementById('cfg-git-user-email').value.trim() || 'nexus-agent@users.noreply.github.com',
+          git_user_email: document.getElementById('cfg-git-user-email').value.trim(),
           github_agent_token: document.getElementById('cfg-github-agent-token').value.trim() || null,
           isolate_gh_config: document.getElementById('cfg-isolate-gh-config').value === 'true',
           gws_account: document.getElementById('cfg-gws-account').value.trim() || null,
@@ -1659,7 +1701,6 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
           model: document.getElementById('cfg-default-model').value.trim() || 'gpt-6-astra',
           think_effort: document.getElementById('cfg-default-think').value
         } : undefined,
-        jev_enabled: jevEnabled,
         jev: jevEnabled ? {
           protocol: jevMode,
           base_url: document.getElementById('cfg-jev-base-url').value.trim(),
@@ -1671,12 +1712,32 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
           provider: document.getElementById('cfg-router-provider').value.trim() || 'anthropic',
           model: document.getElementById('cfg-router-model').value.trim() || 'claude-sonnet-4-6',
           think_effort: document.getElementById('cfg-router-think').value || 'medium',
-          max_turns: latestOverview?.config?.router_llm?.max_turns ?? 4
         }
       };
-      if (await postAction('/api/config', payload)) {
-        targetDirty = false;
-        configDirty = false;
+      return payload;
+    }
+
+    async function saveConfig() {
+      if (!configBase) return showToast('请先加载当前配置');
+      const email = document.getElementById('cfg-git-user-email');
+      if (!email.reportValidity()) return;
+      const draft = readSettings();
+      const edits = {};
+      const compare = (key, before, after) => {
+        if (JSON.stringify(before) !== JSON.stringify(after)) edits[key] = { before, after };
+      };
+      for (const [key, after] of Object.entries(draft)) {
+        if (after === undefined) continue;
+        const before = configBase[key];
+        if (before && after && typeof after === 'object' && !Array.isArray(after)) {
+          for (const [field, value] of Object.entries(after)) compare(key + '.' + field, before[field], value);
+        } else compare(key, before, after);
+      }
+      if (await postAction('/api/config', { edits })) {
+        if (JSON.stringify(draft) === JSON.stringify(readSettings())) {
+          targetDirty = false;
+          configDirty = false;
+        }
         showToast('配置已保存并热更新生效！');
         fetchOverview();
       }

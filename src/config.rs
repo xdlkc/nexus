@@ -14,7 +14,9 @@ use crate::workers::preflight::WorkspaceProfile;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::process::Command;
+mod toolchain;
+pub(crate) use toolchain::ProbeCache;
+pub use toolchain::{ToolProbe, ToolStatus, probe_environment};
 
 /// Isolated Agent identity and CLI workspace configuration (`<state_dir>/agent-home/`).
 /// Ensures Nexus (and all its Workers) operate under their own dedicated Git, GitHub (`gh`),
@@ -218,23 +220,34 @@ impl NexusConfig {
 
     /// Synchronizes `self.repositories` local checkout paths from `self.github.repos`.
     pub fn sync_local_repositories(&mut self) {
-        let cwd = std::env::current_dir().ok();
-        let parent_dir = cwd.as_ref().and_then(|d| d.parent().map(|p| p.to_path_buf()));
-        for r in &self.github.repos {
-            let short = r.rsplit('/').next().unwrap_or(r);
-            if let Some(base) = &parent_dir {
-                let candidate = base.join(short);
-                if candidate.exists() {
-                    self.repositories.insert(r.clone(), candidate.clone());
-                    self.repositories.insert(short.to_owned(), candidate);
-                    continue;
-                }
-            }
-            if let Some(cur) = &cwd
-                && cur.file_name().and_then(|n| n.to_str()) == Some(short)
+        let Ok(cwd) = std::env::current_dir() else {
+            return;
+        };
+        let Some(base) = cwd.parent() else { return };
+        for repo in &self.github.repos {
+            let short = repo.rsplit('/').next().unwrap_or(repo);
+            // Guessing from a local basename is ambiguous across owners.
+            if self
+                .github
+                .repos
+                .iter()
+                .chain(self.repositories.keys())
+                .any(|other| {
+                    other != repo && other.contains('/') && other.rsplit('/').next() == Some(short)
+                })
             {
-                self.repositories.insert(r.clone(), cur.clone());
-                self.repositories.insert(short.to_owned(), cur.clone());
+                continue;
+            }
+            let candidate = base.join(short);
+            if candidate.join(".git").exists() {
+                let checkout = self
+                    .repositories
+                    .entry(repo.clone())
+                    .or_insert(candidate)
+                    .clone();
+                self.repositories
+                    .entry(short.to_owned())
+                    .or_insert(checkout);
             }
         }
     }
@@ -260,66 +273,4 @@ impl NexusConfig {
             }
         }
     }
-}
-
-/// Probe result for a single external CLI tool (`lark-cli`, `gh`, `claude`, `codex`, `pi`, `opencode`, `agy`, `gws`, `dws`).
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct ToolProbe {
-    pub binary: String,
-    pub installed: bool,
-    pub version_or_note: String,
-}
-
-/// Probes the host environment for peripheral and worker harness CLIs (`nexus setup`).
-pub fn probe_environment() -> Vec<ToolProbe> {
-    let home = std::env::var("HOME").unwrap_or_default();
-    let current_path = std::env::var("PATH").unwrap_or_default();
-    let augmented_path = format!(
-        "{home}/.local/bin:{home}/.cargo/bin:/opt/homebrew/bin:/usr/local/bin:{current_path}"
-    );
-
-    let tools = [
-        ("lark-cli", &["--version"][..]),
-        ("gh", &["--version"][..]),
-        ("git", &["--version"][..]),
-        ("pi", &["--version"][..]),
-        ("claude", &["--version"][..]),
-        ("codex", &["--version"][..]),
-        ("opencode", &["--version"][..]),
-        ("agy", &["--version"][..]),
-        ("gws", &["--version"][..]),
-        ("dws", &["--version"][..]),
-    ];
-
-    tools
-        .into_iter()
-        .map(|(bin, args)| {
-            match Command::new(bin)
-                .env("PATH", &augmented_path)
-                .args(args)
-                .output()
-            {
-                Ok(out) => {
-                    let text = String::from_utf8_lossy(&out.stdout).trim().to_owned();
-                    let first_line = text
-                        .lines()
-                        .next()
-                        .unwrap_or("installed")
-                        .chars()
-                        .take(80)
-                        .collect();
-                    ToolProbe {
-                        binary: bin.to_owned(),
-                        installed: true,
-                        version_or_note: first_line,
-                    }
-                }
-                Err(_) => ToolProbe {
-                    binary: bin.to_owned(),
-                    installed: false,
-                    version_or_note: "not found in PATH".to_owned(),
-                },
-            }
-        })
-        .collect()
 }

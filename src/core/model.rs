@@ -236,6 +236,28 @@ pub struct Trigger {
     pub meta: BTreeMap<String, serde_json::Value>,
 }
 
+impl Trigger {
+    /// Only the Web composer binds a checkout. Other adapters also use "repo"
+    /// metadata for context, and replies can belong to non-Web threads.
+    pub(crate) fn web_repo(&self) -> Option<&str> {
+        if self.source_id != "web-workspace" {
+            return None;
+        }
+        self.meta
+            .get("repo")
+            .and_then(|value| value.as_str())
+            .filter(|repo| !repo.trim().is_empty())
+            .or_else(|| {
+                self.thread_key
+                    .strip_prefix("web:repo:")?
+                    .split_once(':')
+                    .map(|(repo, _)| repo)
+            })
+            .map(str::trim)
+            .filter(|repo| !repo.is_empty())
+    }
+}
+
 /// Ordered stream of Triggers belonging to one conversation or PR/Issue.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Thread {
@@ -372,7 +394,7 @@ pub struct TicketSummary {
 }
 
 /// Structured report status emitted by a Worker Assignment.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, clap::ValueEnum)]
 #[serde(rename_all = "lowercase")]
 pub enum ReportStatus {
     Progress,

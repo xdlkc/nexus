@@ -9,8 +9,47 @@ use crate::core::engine::Engine;
 use crate::core::model::{AssignmentStatus, EffectKind, ReportStatus};
 use crate::infra::budgets::{BUDGET_HOLD, Launch, LaunchKind, Reservation};
 use crate::infra::store::SqliteStore;
-use crate::router::llm::LlmClient;
+use crate::router::llm::{LlmClient, MissingApiKey};
+use crate::workers::driver::UnavailableCli;
 use std::collections::BTreeSet;
+
+/// Older versions dropped exhausted launches without recording the outcome.
+/// Only repair pending Web assignments with no durable launch or delivery.
+/// Never start a second worker automatically on a preserved worktree.
+pub(super) fn recover_unscheduled_web_assignments(engine: &mut Engine, now: &str) -> bool {
+    let scheduled: BTreeSet<_> = engine
+        .state
+        .effects
+        .iter()
+        .filter_map(|effect| match &effect.kind {
+            EffectKind::LaunchAssignment { assignment_id, .. }
+            | EffectKind::DeliverInputs { assignment_id, .. } => Some(assignment_id),
+            _ => None,
+        })
+        .collect();
+    let stranded: Vec<_> = engine
+        .state
+        .tickets
+        .values()
+        .filter(|ticket| ticket.is_open() && ticket.mandate.source_id == "web-workspace")
+        .filter(|ticket| {
+            ticket.latest_assignment().is_some_and(|assignment| {
+                assignment.status == AssignmentStatus::Pending
+                    && assignment.latest_report.is_none()
+                    && !scheduled.contains(&assignment.id)
+            })
+        })
+        .map(|ticket| ticket.id.clone())
+        .collect();
+    for id in &stranded {
+        let _ = engine.record_worker_report(
+            id, ReportStatus::Blocked,
+            "服务重启时没有找到这次派工的调度记录。请检查执行步骤与工具链，确认旧进程已停止后补充续办以重试。",
+            None, None, None, now,
+        );
+    }
+    !stranded.is_empty()
+}
 
 // Called under the engine lock after rechecking ownership. A hold ends this
 // attempt without consuming unread inputs or scheduling issue verification.
@@ -89,6 +128,7 @@ impl<J, L: LlmClient> NexusRuntime<J, L> {
         mut ctx: WorkerLaunchContext,
         launch: Launch<'_>,
     ) -> anyhow::Result<WorkerRun> {
+        let mut native_failure = None;
         if ctx.target.harness == HarnessKind::PiNative {
             let failure = match run_pi_native_worker(
                 &self.llm,
@@ -132,7 +172,23 @@ impl<J, L: LlmClient> NexusRuntime<J, L> {
             {
                 return Ok(WorkerRun::FallbackHeld);
             }
+            native_failure = Some(failure);
         }
-        Ok(WorkerRun::Finished(run_cli_harness_worker(&ctx).await))
+        let result = run_cli_harness_worker(&ctx).await;
+        // An unavailable fallback does not make a temporary model failure permanent.
+        // Only include known configuration errors in the public report.
+        if !ctx.github_issue
+            && let Err(error) = &result
+            && error.is::<UnavailableCli>()
+            && let Some(native) = native_failure
+        {
+            if let Some(key) = native.downcast_ref::<MissingApiKey>() {
+                return Ok(WorkerRun::Finished(result.map_err(|err| {
+                    err.context(format!("缺少 {}，备用执行器也不可用", key.0))
+                })));
+            }
+            return Ok(WorkerRun::Finished(Err(native)));
+        }
+        Ok(WorkerRun::Finished(result))
     }
 }

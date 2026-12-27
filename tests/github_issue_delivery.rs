@@ -957,9 +957,10 @@ async fn pre_launch_follow_up_preserves_continuation_cap_and_broken_checkout_blo
         "nexus-issue-broken-checkout-{}",
         std::process::id()
     ));
-    let _ = std::fs::remove_dir_all(&scratch_bad);
-    std::fs::create_dir_all(&scratch_bad).unwrap();
-    let cfg_bad = NexusConfig::default_with_state_dir(scratch_bad.clone());
+    // Keep the same local gh stub for both the acknowledgement and the blocked
+    // report. Only remove the checkout mapping under test.
+    let mut cfg_bad = setup_issue_repo_and_mock_gh(&scratch_bad, false, false);
+    cfg_bad.repositories.clear();
     let store_bad = Arc::new(SqliteStore::open(&scratch_bad.join("nexus.db")).unwrap());
     let (mut engine_bad, bad_ticket_id) = accept_issue(&cfg_bad);
     let mut follow = engine_bad.state.triggers["issue-8"].clone();

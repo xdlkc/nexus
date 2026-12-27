@@ -27,6 +27,52 @@ export function latestAssignment(ticket: Ticket) {
   return ticket.assignments?.at(-1);
 }
 
+export type DerivedTicketStatus =
+  | 'needs_decision'
+  | 'blocked'
+  | 'ready_review'
+  | 'attention'
+  | 'running'
+  | 'queued'
+  | 'idle'
+  | 'completed'
+  | 'stopped'
+  | 'dropped';
+
+export function deriveTicketStatus(t: Ticket): DerivedTicketStatus {
+  if (!isTicketOpen(t)) {
+    const outcome = t.ended?.outcome || t.resolution || '';
+    if (t.ended?.by_person_stop || outcome === 'stopped') return 'stopped';
+    if (outcome === 'dropped') return 'dropped';
+    return 'completed';
+  }
+
+  if (t.delivery_error) return 'attention';
+
+  const lastAsg = t.assignments?.[t.assignments.length - 1];
+  const report = lastAsg?.latest_report;
+
+  if (report) {
+    if (report.question && report.question.trim()) return 'needs_decision';
+    if (report.status === 'ready') return 'ready_review';
+    if (report.status === 'blocked' || report.status === 'failed') {
+      const humanArrivedSince = (t.inputs || []).some(
+        (inp) => inp.from_person && inp.at > report.at
+      );
+      if (!humanArrivedSince) return 'blocked';
+    }
+  }
+
+  if (!lastAsg || lastAsg.status === 'pending') return 'queued';
+  if (lastAsg.status === 'ended' || report?.status === 'waiting') return 'idle';
+  return 'running';
+}
+
+export function isTicketActive(ticket: Ticket) {
+  const status = deriveTicketStatus(ticket);
+  return status === 'running' || status === 'queued';
+}
+
 export function filterTickets(tickets: Ticket[], { search, repo, status, harness }: TicketFilters): Ticket[] {
   const query = search.trim().toLowerCase();
   return tickets.filter((ticket) => {

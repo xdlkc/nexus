@@ -19,7 +19,8 @@ use crate::core::model::{
 };
 use crate::infra::budgets::{Launch, LaunchKind};
 use crate::infra::effects::{
-    mark_outbox_sent, pop_next_effect_at, record_effect_failure, retry_github_issue_eval,
+    mark_outbox_sent, pop_next_effect_at, record_effect_failure, record_launch_failure,
+    retry_github_issue_eval,
 };
 use crate::infra::shims::provision_agent_workspace_from_config;
 use crate::infra::store::SqliteStore;
@@ -107,7 +108,8 @@ where
         {
             let mut engine = engine.lock().unwrap();
             let now = chrono::Utc::now().to_rfc3339();
-            if engine.recover_interrupted_issue_assignments(&now) {
+            let stranded = launch::recover_unscheduled_web_assignments(&mut engine, &now);
+            if engine.recover_interrupted_issue_assignments(&now) || stranded {
                 store.save_engine_state(&engine.state, &now)?;
             }
         }
@@ -422,6 +424,11 @@ where
                         match state.tickets.get_mut(ticket_id) {
                             Some(ticket) if can_launch(ticket) => {
                                 let cfg = self.config.lock().unwrap();
+                                let web_repo = state
+                                    .triggers
+                                    .get(&ticket.origin_trigger_id)
+                                    .and_then(|trigger| trigger.web_repo())
+                                    .map(str::to_owned);
                                 if let Some((repo, _)) = ticket.github_issue() {
                                     ticket.repo = Some(repo.to_owned());
                                     if state.accept_mode == Some(AcceptMode::Auto)
@@ -436,6 +443,8 @@ where
                                     {
                                         assignment.target = target.clone();
                                     }
+                                } else if let Some(repo) = &web_repo {
+                                    ticket.repo = Some(repo.to_owned());
                                 } else if ticket.repo.is_none() {
                                     ticket.repo = infer_ticket_repo(ticket, &cfg);
                                 }
@@ -465,6 +474,8 @@ where
                                 // for the two roots that have no dependency edges.
                                 let required_repo = ticket.repo.as_ref().filter(|_| {
                                     github_issue.is_some()
+                                        || (web_repo.is_some()
+                                            && !eng.state.dependencies.contains_key(ticket_id))
                                         || ticket.team_dispatch_id.is_some()
                                         || ticket.plan_id.is_some()
                                         || ticket.approved_spec.is_some()
@@ -700,6 +711,16 @@ where
                         if let Some(repo) = &required_repo {
                             let problem = if valid_worktree {
                                 preflight_error
+                            } else if eng
+                                .state
+                                .triggers
+                                .get(&eng.state.tickets[ticket_id].origin_trigger_id)
+                                .and_then(|trigger| trigger.web_repo())
+                                .is_some()
+                            {
+                                Some(format!(
+                                    "无法为 {repo} 准备工作树 {branch}。请检查 repositories 本地 Git 映射和已有工作树，修复后回复重试或重新选择仓库。"
+                                ))
                             } else {
                                 Some(format!(
                                     "Cannot prepare `{branch}` for `{repo}`. Check the configured checkout and preserved worktree before retrying."
@@ -962,9 +983,26 @@ where
                         }
                         Err(e) => {
                             if still_current {
-                                record_effect_failure(&mut eng, eff, e.to_string());
+                                let permanent = e.is::<crate::workers::driver::UnavailableCli>();
+                                let reason = if permanent {
+                                    format!("{e:#}")
+                                } else {
+                                    format!(
+                                        "{} 执行异常，请查看执行步骤",
+                                        assign.target.harness.as_str()
+                                    )
+                                };
+                                record_launch_failure(
+                                    &mut eng,
+                                    eff,
+                                    reason,
+                                    permanent,
+                                    Some(&prompt_input_ids),
+                                    &done_at,
+                                    now_ms,
+                                );
                             }
-                            self.store.save_engine_state(&eng.state, now)?;
+                            self.store.save_engine_state(&eng.state, &done_at)?;
                         }
                     }
                 }
@@ -1161,24 +1199,18 @@ pub fn infer_ticket_repo(ticket: &crate::core::model::Ticket, cfg: &NexusConfig)
         .or_else(|| cfg.github.repos.first().cloned())
 }
 
-/// Automatically consolidates completed Ticket milestones, PR links, and active identity settings
+/// Automatically consolidates completed Ticket milestones and PR links
 /// into `<state_dir>/MEMORY.md` so persistent memory stays up to date after every task.
 pub fn consolidate_memory_file(cfg: &NexusConfig, state: &crate::core::engine::EngineState) {
     let mem_path = cfg.state_dir.join("MEMORY.md");
-    let existing = std::fs::read_to_string(&mem_path).unwrap_or_default();
+    let existing = match std::fs::read_to_string(&mem_path) {
+        Ok(content) => content,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => String::new(),
+        Err(_) => return, // Never replace unreadable custom notes.
+    };
     let mut updated = existing.clone();
-
     if updated.trim().is_empty() {
-        updated = format!(
-            "# Nexus Persistent Memory (MEMORY.md)\n\n\
-             - **User**: 张俊博 (`ou_d59820429ccf6256556f7b9ac0c26f0f`)\n\
-             - **Host GitHub Account**: `xdlkc`\n\
-             - **Nexus Isolated GitHub Account**: `{}` (`{}`)\n\
-             - **Default Repository**: `{}`\n",
-            cfg.github.bot_login,
-            cfg.agent_identity.git_user_email,
-            cfg.default_repo.as_deref().unwrap_or("xdlkc/nexus")
-        );
+        updated = "# Nexus Persistent Memory (MEMORY.md)\n".to_owned();
     }
 
     let section_header = "## 近期自动沉淀结论与工单交付记录 (Auto-Consolidated Milestones)";
@@ -1212,7 +1244,7 @@ pub fn consolidate_memory_file(cfg: &NexusConfig, state: &crate::core::engine::E
             .repo
             .as_deref()
             .or(cfg.default_repo.as_deref())
-            .unwrap_or("xdlkc/nexus");
+            .unwrap_or("未指定仓库");
         let summary_one_line = rep
             .summary
             .lines()
