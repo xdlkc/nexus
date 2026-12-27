@@ -110,6 +110,7 @@ flowchart TD
 4. **Dual-Mode Web Console (`127.0.0.1:3082`)**
    - Built with **React 19 + TypeScript + Vite + Tailwind CSS v4** (`web/`):
      - **Collaborative Workspace (`#workspace`, default)**: Slack-style channel view (`Inbox`, `General`, `Active`, per-repository `#repo` channels, per-source channels), status filters, inline engine/model/think picker (`POST /api/triggers`), and a slide-over Thread + Worker Trace Drawer.
+       Channel feeds show up to 40 threads per page. Search and status filters cover the whole channel. Clearing search returns to the previous page and scroll position.
      - **Control Plane Admin (`#admin`)**: Ticket dashboard with mid-flight hot-switching, live Worker Trace studio (`.nexus/traces/*.jsonl`), conversation stream, Dual-Engine Router & Jev tester, `MEMORY.md` editor, identity isolation matrix, and toolchain configuration.
 
 ---
