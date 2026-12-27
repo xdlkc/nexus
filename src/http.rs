@@ -1,6 +1,7 @@
 //! Local `axum` Management Console & Worker-Callback HTTP API (`127.0.0.1:3082`).
 
 mod approvals;
+mod briefing;
 mod changes;
 mod dependencies;
 mod lessons;
@@ -149,6 +150,7 @@ pub fn build_http_router(state: SharedAppState) -> Router {
         .route("/api/state", get(handle_get_state))
         .route("/api/tickets", get(handle_get_tickets))
         .route("/api/tickets/stop", post(handle_stop_ticket))
+        .route("/api/tickets/{id}/answer", post(briefing::answer))
         .route("/api/tickets/{id}/diff", get(changes::diff))
         .route("/api/tickets/{id}/rework", post(changes::rework))
         .route(
@@ -165,6 +167,10 @@ pub fn build_http_router(state: SharedAppState) -> Router {
         )
         .route("/api/tickets/{id}/dependencies", get(dependencies::get))
         .route("/api/team-dispatches", post(dependencies::dispatch))
+        .route(
+            "/api/team-dispatches/rehearsal",
+            get(dependencies::rehearsal),
+        )
         .route("/api/tickets/{id}/evidence", get(changes::evidence::read))
         .route(
             "/api/tickets/{id}/evidence/refresh",
@@ -258,6 +264,7 @@ struct OverviewQuery {
 #[derive(Serialize)]
 struct Overview {
     state: EngineState,
+    briefing: BTreeMap<String, crate::core::briefing::BriefItem>,
     config: NexusConfig,
     team_dispatch_presets: BTreeMap<&'static str, ExecutionTarget>,
     memory: String,
@@ -271,6 +278,11 @@ async fn handle_get_overview(
     let config = app.config.lock().unwrap().clone();
     // Infer presentation fields on a snapshot, never mutate live tickets on a GET.
     let mut state = app.engine.lock().unwrap().state.clone();
+    let briefing = state
+        .tickets
+        .values()
+        .filter_map(|ticket| Some((ticket.id.clone(), ticket.brief_item()?)))
+        .collect();
     for t in state.tickets.values_mut() {
         if t.repo.is_none() {
             t.repo = crate::runtime::infer_ticket_repo(t, &config);
@@ -300,6 +312,7 @@ async fn handle_get_overview(
     };
     Json(Overview {
         state,
+        briefing,
         team_dispatch_presets: dependencies::team_presets(&config),
         config,
         memory,

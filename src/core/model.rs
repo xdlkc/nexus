@@ -572,6 +572,11 @@ pub enum TicketInputKind {
     RouterNote {
         text: String,
     },
+    QuestionAnswer {
+        assignment_id: String,
+        question: String,
+        answer: String,
+    },
     PolicyChanged {
         old_version: String,
         new_version: String,
@@ -658,7 +663,7 @@ impl Ticket {
         }
         match &inp.kind {
             TicketInputKind::Handoff { .. } | TicketInputKind::PolicyChanged { .. } => false,
-            TicketInputKind::RouterNote { .. } => true,
+            TicketInputKind::RouterNote { .. } | TicketInputKind::QuestionAnswer { .. } => true,
             TicketInputKind::TriggerFanOut { thread_key, .. } => {
                 self.subscriptions.contains(thread_key)
             }
@@ -700,7 +705,11 @@ impl Ticket {
             .and_then(|a| a.latest_report.as_ref());
 
         if let Some(report) = latest_report {
-            if report.question.is_some() {
+            if report
+                .question
+                .as_ref()
+                .is_some_and(|q| !q.trim().is_empty())
+            {
                 return TicketStage::PersonAnswer;
             }
             if report.status == ReportStatus::Ready {

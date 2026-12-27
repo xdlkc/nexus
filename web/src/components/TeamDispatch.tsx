@@ -9,6 +9,7 @@ import type { NexusOverview, TeamTickets } from '../types/nexus';
 
 interface Props {
   repo: string;
+  initialTasks?: TeamTask[];
   overview: NexusOverview;
   autoRefresh: boolean;
   onRefresh: () => Promise<void>;
@@ -17,12 +18,12 @@ interface Props {
 
 const hints = ['例如，扩展数据库字段并补充迁移测试', '例如，更新客户端并兼容旧响应', '例如，验证新旧客户端都能读取迁移后的数据'];
 
-export function TeamDispatch({ repo, overview, autoRefresh, onRefresh, onOpen }: Props) {
+export function TeamDispatch({ repo, initialTasks, overview, autoRefresh, onRefresh, onOpen }: Props) {
   const presets = teamPresets(overview.team_dispatch_presets ?? {});
   const available = canDispatchTeam(overview.config, repo) && presets.length > 0;
   const newDraft = () => teamRoles.map(() => ({ brief: '', preset_id: presets[0]?.id ?? '' }));
-  const [draft, setDraft] = useState<TeamTask[]>(newDraft);
-  const [expanded, setExpanded] = useState(false);
+  const [draft, setDraft] = useState<TeamTask[]>(() => initialTasks ?? newDraft());
+  const [expanded, setExpanded] = useState(Boolean(initialTasks));
   const [preview, setPreview] = useState<TeamPreview | null>(null);
   const [pending, setPending] = useState(false);
   const [failure, setFailure] = useState('');

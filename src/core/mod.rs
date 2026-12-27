@@ -1,3 +1,4 @@
+pub mod briefing;
 pub mod dependencies;
 pub mod engine;
 pub mod gate;

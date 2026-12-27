@@ -52,6 +52,9 @@ export interface TicketInputKind {
   thread_key?: string;
   text_preview?: string;
   text?: string;
+  assignment_id?: string;
+  question?: string;
+  answer?: string;
   previous_assignment_id?: string;
   previous_target?: ExecutionTarget;
   previous_summary?: string;
@@ -239,6 +242,7 @@ export interface TeamTickets {
 }
 
 export interface NexusOverview {
+  briefing?: Record<string, import('../api/briefing').BriefItem>;
   team_dispatch_presets?: Record<string, ExecutionTarget>;
   state: {
     accept_mode?: AcceptMode | null;

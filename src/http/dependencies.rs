@@ -1,9 +1,9 @@
 //! Ticket dependency views, child creation, and atomic Web team dispatch.
 use super::{AxumPath, Json, SharedAppState, State, StatusCode, write_failure};
 use crate::config::NexusConfig;
-use crate::core::dependencies::{ChildError, TeamDispatch, TeamDispatchRequest};
+use crate::core::dependencies::{ChildError, TeamDispatch, TeamDispatchRequest, TeamTask};
 use crate::core::engine::Engine;
-use crate::core::model::{ExecutionTarget, TaskKind};
+use crate::core::model::{ExecutionTarget, ReportStatus, TaskKind};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
@@ -193,4 +193,65 @@ pub(super) async fn get(
             "children": children,
         })),
     )
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum SamplePr {
+    Open,
+    Merged,
+    Closed,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Rehearsal {
+    first: SamplePr,
+    second: SamplePr,
+}
+
+/// A disposable engine exercises the real merge gate. No SharedAppState, user
+/// text, repository, adapter, clock, persistence or effect runner is involved.
+pub(super) async fn rehearsal(
+    axum::extract::Query(sample): axum::extract::Query<Rehearsal>,
+) -> Result<Json<Value>, Reply> {
+    let mut demo = Engine::new("rehearsal");
+    let task = |name: &str| TeamTask {
+        brief: name.into(),
+        preset_id: "quick_code".into(),
+    };
+    let request = TeamDispatchRequest {
+        repo: "sample/export".into(),
+        request_id: "demo".into(),
+        specialists: [task("A"), task("B")],
+        integration: task("Integration"),
+    };
+    demo.stage_team_dispatch(
+        request,
+        std::array::from_fn(|_| TaskKind::QuickCode.default_target()),
+        "demo",
+    )
+    .map_err(reject)?;
+    let team = demo.state.team_dispatches["demo"].clone();
+    for (i, status) in [sample.first, sample.second].into_iter().enumerate() {
+        let key = format!("github:pr:sample/export#{}", i + 1);
+        demo.record_worker_report(
+            &team.specialist_ids[i],
+            ReportStatus::Ready,
+            "demo",
+            None,
+            Some(key.clone()),
+            None,
+            "demo",
+        )
+        .map_err(|e| reject(ChildError::Acceptance(e)))?;
+        match status {
+            SamplePr::Open => {}
+            SamplePr::Merged => demo.thread_closed(&key, "merged", "demo"),
+            SamplePr::Closed => demo.thread_closed(&key, "closed", "demo"),
+        }
+    }
+    Ok(Json(
+        json!({"progress": demo.state.dependency_progress(&team.integration_id)}),
+    ))
 }
