@@ -110,6 +110,7 @@ flowchart TD
 4. **Dual-Mode Web Console (`127.0.0.1:3082`)**
    - Built with **React 19 + TypeScript + Vite + Tailwind CSS v4** (`web/`):
      - **工作台** (`#workspace`) opens the briefing. The sidebar groups workspace views, collaboration channels and message sources. Choose an engine, model and reasoning effort in the task composer (`POST /api/triggers`). Open a topic for discussion, execution steps and changes.
+       Line review comments and child ticket drafts stay with their ticket when you visit **设置与治理** and return in the same tab. If the diff revision changes, select an added line again before sending your review. To clear a child ticket draft, choose **放弃草稿** in its form.
      - **工单与轨迹** (`#admin`) opens ticket management with model switching, execution traces (`.nexus/traces/*.jsonl`), message history and routing signals. Open **设置与治理** for budgets, identity, repositories and models. Admin also includes memory, repository lessons and toolchain checks.
 
 ---

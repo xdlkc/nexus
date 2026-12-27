@@ -451,6 +451,81 @@ class Workbench:
         self.assertTrue(attempts[0]["idempotency_key"])
         self.assertEqual(attempts[0], attempts[1])
 
+    def test_79_ticket_drafts_survive_settings(self):
+        if not self.mobile:
+            self.page.set_viewport_size(dict(width=1280, height=768))
+        self.tickets = {key: ticket(key, "ready") for key in ["tkt-1", "tkt-2"]}
+        self.diff_lines = 2
+        self.start()
+        thread = self.page.locator('aside[aria-label="话题详情"]')
+        review = thread.get_by_label("逐行修改意见")
+        child = thread.get_by_label("子工单任务")
+        row = thread.get_by_title("添加修改意见 · chart.ts:6")
+        discuss = thread.get_by_role("button", name=re.compile("讨论"))
+        close = button(thread, "关闭话题")
+        changes = button(thread, "变更")
+        send = button(thread, "发回修改")
+
+        def open_changes(key):
+            item = self.page.locator(".brief-row").filter(has_text="任务 " + key)
+            button(item, "查看变更").click()
+            expect(row).to_be_visible()
+
+        def visit_settings():
+            close.click()
+            self.settings()
+            self.page.go_back()
+
+        open_changes("tkt-1")
+        row.click()
+        review.fill("请调整折线图颜色")
+        discuss.click()
+        button(thread, "新建子工单").click()
+        child.fill("补上图表测试")
+        thread.get_by_role("checkbox").check()
+
+        visit_settings()
+        open_changes("tkt-1")
+        row.click()
+        expect(review).to_have_value("请调整折线图颜色")
+        discuss.click()
+        expect(child).to_have_value("补上图表测试")
+        expect(thread.get_by_role("checkbox")).to_be_checked()
+        close.click()
+
+        open_changes("tkt-2")
+        expect(review).to_have_count(0)
+        discuss.click()
+        button(thread, "新建子工单").click()
+        expect(child).to_have_value("")
+        expect(thread.get_by_role("checkbox")).not_to_be_checked()
+
+        self.revision = "rev-2"
+        visit_settings()
+        open_changes("tkt-1")
+        expect(review).to_have_value("请调整折线图颜色")
+        expect(thread.get_by_text(re.compile("原位置已失效"))).to_be_visible()
+        expect(send).to_be_disabled()
+        discuss.click()
+        expect(child).to_have_value("补上图表测试")
+        button(thread, "放弃草稿").click()
+        button(thread, "新建子工单").click()
+        expect(child).to_have_value("")
+        expect(thread.get_by_role("checkbox")).not_to_be_checked()
+
+        changes.click()
+        expect(review).to_have_value("请调整折线图颜色")
+        row.click()
+        expect(send).to_be_enabled()
+        self.assertEqual(self.posts, [])
+        send.click()
+        expect(review).to_have_count(0)
+        self.assertEqual(len(self.posts), 1)
+        path, payload = self.posts[0]
+        self.assertEqual(path, "/api/tickets/tkt-1/rework")
+        self.assertEqual(payload["revision"], "rev-2")
+        self.assertEqual(payload["new_line"], 6)
+
     def test_50_aside_replace_and_resume(self):
         self.start()
         self.tool("只问一下")
