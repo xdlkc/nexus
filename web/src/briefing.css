@@ -149,10 +149,12 @@
   .demo-stages .stage { border-left: 0; }
 }
 
-/* Fit six shortcuts in two rows, with pairs on narrow screens. */
+/* Two rows of three, with four in the first row when all seven tools are available. */
 @container (width >= 960px) {
   .launchers .tools:has(> :nth-child(5):last-child) button { gap: 10px; padding-inline: 12px; }
-  .launchers .tools:has(> :nth-child(6)) { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .launchers .tools:has(> :nth-child(6)) { grid-template-columns: repeat(12, minmax(0, 1fr)); }
+  .launchers .tools:has(> :nth-child(6)) button { grid-column: span 4; padding-block: 12px; }
+  .launchers .tools:has(> :nth-child(7)) button:nth-child(-n+4) { grid-column: span 3; }
 }
 @container (width < 960px) {
   .launchers .tools button:last-child:nth-child(odd) { grid-column: 1 / -1; }

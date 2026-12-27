@@ -1,5 +1,5 @@
 import { lazy, Suspense } from 'react';
-import { CalendarClock, ChevronRight, ClipboardCheck, GitFork, ImagePlus, ListChecks, LockKeyhole, MessagesSquare, X } from 'lucide-react';
+import { CalendarClock, ChevronRight, ClipboardCheck, Columns2, GitFork, ImagePlus, ListChecks, LockKeyhole, MessagesSquare, X } from 'lucide-react';
 import { type BriefRow, when } from '../api/briefing';
 import { example, passages, type AsideTarget } from '../api/aside';
 import type { TeamTask } from '../api/dependencies';
@@ -10,12 +10,14 @@ import { TeamRehearsal } from './TeamRehearsal';
 
 const FeedbackDialog = lazy(() => import('./FeedbackDialog'));
 const Signup = lazy(() => import('../signup/Organizer'));
+const Comparisons = lazy(() => import('./comparisons'));
 const VisualReview = lazy(() => import('./VisualReview'));
 const RetestDialog = lazy(() => import('./RetestDrafts'));
 
 export type Tool =
   | { kind: 'feedback'; initial?: BriefRow }
   | { kind: 'signup' }
+  | { kind: 'compare'; prompt?: string }
   | { kind: 'visual'; initial?: BriefRow }
   | { kind: 'retest'; target?: Target }
   | { kind: 'rehearsal' }
@@ -46,6 +48,7 @@ export function Tools({ overview, onPlans, onAsk, onTool, compact }: ToolsProps 
     }] : []),
     { id: 'ask', title: '只问一下', icon: LockKeyhole, tone: 'private', hint: '试试旁问，保留原话题',
       open: () => onAsk({ row: example, passage: passages(example)[0] }) },
+    { id: 'compare', title: '双版对照', icon: Columns2, tone: 'sandbox', hint: '并排试用，点着改', open: () => onTool({ kind: 'compare' }) },
     ...(feedback ? [{
       id: 'feedback', title: '反馈回访', icon: MessagesSquare, tone: 'waiting',
       hint: feedback.pending ? feedback.pending + ' 条反馈待跟进' : '跟到对方确认解决',
@@ -80,8 +83,9 @@ export function PlanReminder({ overview, onPlans }: Pick<ToolsProps, 'overview' 
   </div>;
 }
 
-export function ToolDialog({ tool, rows, onOpen, onRefresh, onUse, ...props }: ToolsProps & {
+export function ToolDialog({ tool, rows, onOpen, onRefresh, onUse, onPrepare, ...props }: ToolsProps & {
   tool: Tool; rows: BriefRow[]; onOpen: (key: string) => void;
+  onPrepare: (draft: string) => void;
   onRefresh: () => Promise<void>; onUse: (repo: string, tasks: TeamTask[]) => void;
 }) {
   const close = () => props.onTool(null);
@@ -98,6 +102,7 @@ export function ToolDialog({ tool, rows, onOpen, onRefresh, onUse, ...props }: T
     {tool.kind === 'signup' && <Signup onClose={close} />}
     {tool.kind === 'visual' && <VisualReview initial={tool.initial} rows={rows} onClose={close}
       onRefresh={onRefresh} onThread={key => { close(); onOpen(key); }} />}
+    {tool.kind === 'compare' && <Comparisons prompt={tool.prompt} onClose={close} onPrepare={onPrepare} />}
     {tool.kind === 'retest' && props.overview.retest && <RetestDialog index={props.overview.retest}
       target={tool.target} onRefresh={onRefresh} onClose={close} />}
   </Suspense>;

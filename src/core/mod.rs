@@ -1,4 +1,5 @@
 pub mod briefing;
+pub(crate) mod comparisons;
 pub mod dependencies;
 pub mod engine;
 pub(crate) mod feedback;

@@ -4,6 +4,7 @@ mod approvals;
 mod aside;
 mod briefing;
 mod changes;
+mod comparisons;
 mod dependencies;
 mod feedback;
 mod identity;
@@ -159,6 +160,7 @@ pub fn build_http_router(state: SharedAppState) -> Router {
         .route("/assets/{*path}", get(handle_web_asset))
         .route("/api/overview", get(handle_get_overview))
         .merge(signup::management())
+        .merge(comparisons::routes())
         .route("/api/toolchain", get(handle_toolchain))
         .route("/api/feedback", get(feedback::list).post(feedback::create))
         .route("/api/feedback/rehearsal", post(feedback::rehearse))

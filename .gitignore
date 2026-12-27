@@ -9,5 +9,5 @@
 .env
 .env.*
 !.env.example
-web/node_modules/
+web/node_modules
 __pycache__/
