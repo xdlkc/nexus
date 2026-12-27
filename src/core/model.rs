@@ -243,9 +243,16 @@ impl Trigger {
         if self.source_id != "web-workspace" {
             return None;
         }
-        self.meta.get("repo")
+        self.meta
+            .get("repo")
             .and_then(|value| value.as_str())
-            .or_else(|| self.thread_key.strip_prefix("web:repo:")?.split_once(':').map(|(repo, _)| repo))
+            .filter(|repo| !repo.trim().is_empty())
+            .or_else(|| {
+                self.thread_key
+                    .strip_prefix("web:repo:")?
+                    .split_once(':')
+                    .map(|(repo, _)| repo)
+            })
             .map(str::trim)
             .filter(|repo| !repo.is_empty())
     }

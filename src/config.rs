@@ -15,8 +15,8 @@ use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
 mod toolchain;
-pub use toolchain::{ToolProbe, ToolStatus, probe_environment};
 pub(crate) use toolchain::ProbeCache;
+pub use toolchain::{ToolProbe, ToolStatus, probe_environment};
 
 /// Isolated Agent identity and CLI workspace configuration (`<state_dir>/agent-home/`).
 /// Ensures Nexus (and all its Workers) operate under their own dedicated Git, GitHub (`gh`),
@@ -220,20 +220,34 @@ impl NexusConfig {
 
     /// Synchronizes `self.repositories` local checkout paths from `self.github.repos`.
     pub fn sync_local_repositories(&mut self) {
-        let Ok(cwd) = std::env::current_dir() else { return };
+        let Ok(cwd) = std::env::current_dir() else {
+            return;
+        };
         let Some(base) = cwd.parent() else { return };
         for repo in &self.github.repos {
             let short = repo.rsplit('/').next().unwrap_or(repo);
             // Guessing from a local basename is ambiguous across owners.
-            if self.github.repos.iter().chain(self.repositories.keys()).any(|other| {
-                other != repo && other.contains('/') && other.rsplit('/').next() == Some(short)
-            }) {
+            if self
+                .github
+                .repos
+                .iter()
+                .chain(self.repositories.keys())
+                .any(|other| {
+                    other != repo && other.contains('/') && other.rsplit('/').next() == Some(short)
+                })
+            {
                 continue;
             }
             let candidate = base.join(short);
             if candidate.join(".git").exists() {
-                let checkout = self.repositories.entry(repo.clone()).or_insert(candidate).clone();
-                self.repositories.entry(short.to_owned()).or_insert(checkout);
+                let checkout = self
+                    .repositories
+                    .entry(repo.clone())
+                    .or_insert(candidate)
+                    .clone();
+                self.repositories
+                    .entry(short.to_owned())
+                    .or_insert(checkout);
             }
         }
     }

@@ -144,6 +144,24 @@ pub fn router_tool_specs() -> Vec<LlmToolSpec> {
     ]
 }
 
+// A classifier may try to attach a new Web request to an existing ticket
+// based on its text. That must not redirect the input to another checkout.
+fn attachment_changes_repo(engine: &Engine, trigger_id: &str, ticket_id: Option<&str>) -> bool {
+    let Some(repo) = engine
+        .state
+        .triggers
+        .get(trigger_id)
+        .and_then(Trigger::web_repo)
+    else {
+        return false;
+    };
+    ticket_id
+        .and_then(|id| engine.state.tickets.get(id))
+        .filter(|ticket| ticket.is_open())
+        .and_then(|ticket| ticket.repo.as_deref())
+        != Some(repo)
+}
+
 /// Evaluates a candidate Thread batch through the Dual-Engine Router (Tier-1 `Jev` -> Tier-2 `LLM` with Auto-Batching).
 pub async fn evaluate_thread_batch<J, L>(
     engine: &mut Engine,
@@ -282,7 +300,25 @@ where
             execution_target,
             ..
         } => match action {
-            RouteAction::NewTicket => {
+            RouteAction::AttachTicket
+                if !attachment_changes_repo(
+                    engine,
+                    &last_trigger.id,
+                    target_ticket_id.as_deref(),
+                ) =>
+            {
+                let tid = target_ticket_id
+                    .or_else(|| open_tickets.first().map(|t| t.id.clone()))
+                    .ok_or_else(|| anyhow::anyhow!("No open ticket available for AttachTicket"))?;
+                engine
+                    .attach_trigger_to_ticket(&last_trigger.id, &tid, now)
+                    .map_err(|e| anyhow::anyhow!(e))?;
+                Ok(EvalSummary::FastDispatchedByJev {
+                    action: RouteAction::AttachTicket,
+                    ticket_id: Some(tid),
+                })
+            }
+            RouteAction::NewTicket | RouteAction::AttachTicket => {
                 let title: String = last_trigger
                     .text
                     .lines()
@@ -306,18 +342,6 @@ where
                 Ok(EvalSummary::FastDispatchedByJev {
                     action: RouteAction::NewTicket,
                     ticket_id: Some(ticket_id),
-                })
-            }
-            RouteAction::AttachTicket => {
-                let tid = target_ticket_id
-                    .or_else(|| open_tickets.first().map(|t| t.id.clone()))
-                    .ok_or_else(|| anyhow::anyhow!("No open ticket available for AttachTicket"))?;
-                engine
-                    .attach_trigger_to_ticket(&last_trigger.id, &tid, now)
-                    .map_err(|e| anyhow::anyhow!(e))?;
-                Ok(EvalSummary::FastDispatchedByJev {
-                    action: RouteAction::AttachTicket,
-                    ticket_id: Some(tid),
                 })
             }
             RouteAction::StopTicket => {
@@ -470,13 +494,34 @@ Your responsibility is to route candidate Trigger events without executing code 
                         .get("trigger_id")
                         .and_then(|v| v.as_str())
                         .unwrap_or_else(|| &triggers.last().unwrap().id);
+                    let ticket_id = tc.arguments.get("ticket_id").and_then(|v| v.as_str());
                     match action {
-                        "accept" => {
+                        "attach" if !attachment_changes_repo(engine, trig_id, ticket_id) => {
+                            let tid = ticket_id.unwrap_or("");
+                            match engine.attach_trigger_to_ticket(trig_id, tid, now) {
+                                Ok(()) => {
+                                    decided = true;
+                                    routed_tickets.push(tid.to_owned());
+                                    serde_json::json!({ "ok": true, "attached_to": tid })
+                                        .to_string()
+                                }
+                                Err(e) => serde_json::json!({ "error": e }).to_string(),
+                            }
+                        }
+                        "accept" | "attach" => {
                             let title = tc
                                 .arguments
                                 .get("title")
                                 .and_then(|v| v.as_str())
-                                .unwrap_or("Accepted task");
+                                .map(str::to_owned)
+                                .or_else(|| {
+                                    triggers
+                                        .iter()
+                                        .find(|t| t.id == trig_id && t.web_repo().is_some())
+                                        .and_then(|t| t.text.lines().next())
+                                        .map(|line| line.chars().take(72).collect())
+                                })
+                                .unwrap_or_else(|| "Accepted task".to_owned());
                             let repo = tc
                                 .arguments
                                 .get("repo")
@@ -527,28 +572,8 @@ Your responsibility is to route candidate Trigger events without executing code 
                                 Err(e) => serde_json::json!({ "error": e }).to_string(),
                             }
                         }
-                        "attach" => {
-                            let tid = tc
-                                .arguments
-                                .get("ticket_id")
-                                .and_then(|v| v.as_str())
-                                .unwrap_or("");
-                            match engine.attach_trigger_to_ticket(trig_id, tid, now) {
-                                Ok(()) => {
-                                    decided = true;
-                                    routed_tickets.push(tid.to_owned());
-                                    serde_json::json!({ "ok": true, "attached_to": tid })
-                                        .to_string()
-                                }
-                                Err(e) => serde_json::json!({ "error": e }).to_string(),
-                            }
-                        }
                         "stop" => {
-                            let tid = tc
-                                .arguments
-                                .get("ticket_id")
-                                .and_then(|v| v.as_str())
-                                .unwrap_or("");
+                            let tid = ticket_id.unwrap_or("");
                             let reason = tc
                                 .arguments
                                 .get("reason")
