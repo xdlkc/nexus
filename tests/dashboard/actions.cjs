@@ -101,3 +101,20 @@ test('embedded blocked briefing resumes only the selected assignment revision', 
   await fields['answer-submit'].onclick();
   assert.deepEqual(calls,[['/api/tickets/ticket/follow-up',{revision:'current',answer:'请重试'}]]);
 });
+
+test('embedded briefing keeps completed deliveries distinct from open review reports', () => {
+  const { context } = dashboard(() => assert.fail('briefing rendering is local'));
+  const fields = {};
+  context.document.getElementById = id => fields[id] ||= {};
+  context.document.createElement = () => ({ dataset: {}, querySelector: () => ({}) });
+  const rows = [];
+  fields['brief-list'] = { replaceChildren: (...children) => rows.push(...children) };
+  const ticket = { title: '交付', assignments: [{ latest_report: { status: 'ready', summary: '完成' } }] };
+  context.renderBriefing({
+    state: { tickets: { open: ticket, done: { ...ticket, ended: { outcome: 'completed' } } } },
+    briefing: { open: { kind: 'review', revision: 'one' }, done: { kind: 'completed', revision: 'two' } },
+  });
+  assert.equal(rows.length, 2);
+  assert.match(rows.find(row => row.dataset.kind === 'review').innerHTML, /待验收 · open/);
+  assert.match(rows.find(row => row.dataset.kind === 'completed').innerHTML, /已交付 · done/);
+});

@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { ArrowRight, CalendarDays, CheckCheck, ChevronRight, CircleAlert, CircleCheck, ClipboardCheck, FileDiff, GitMerge, GitPullRequest, GitPullRequestClosed, ImagePlus, Inbox, ListChecks, Mail, MessageCircleQuestion, MessageSquare, PackageCheck, Send, X } from 'lucide-react';
-import { answerQuestion, briefQueue, followUp, fillOption, questionOptions, unreadDeliveries, type BriefRow } from '../api/briefing';
+import { answerQuestion, asideOption, briefQueue, followUp, fillOption, questionOptions, unreadDeliveries, type BriefRow } from '../api/briefing';
 import { example, isCurrent } from '../api/aside';
 import { AskButton } from './Aside';
 import type { TeamTask } from '../api/dependencies';
@@ -164,15 +164,17 @@ interface AnswerProps {
   row: BriefRow;
   current?: BriefRow;
   initialText?: string;
+  carried?: string;
   onClose: (text: string) => void;
   onSuccess: () => void;
   onRefresh: () => Promise<void>;
 }
 
-export function AnswerDialog({ row, current, initialText, onClose, onSuccess, onRefresh }: AnswerProps) {
+export function AnswerDialog({ row, current, initialText, carried, onClose, onSuccess, onRefresh }: AnswerProps) {
   const dialog = useRef<HTMLDialogElement>(null);
   const input = useRef<HTMLTextAreaElement>(null);
   const [text, setText] = useState(initialText ?? '');
+  const [alternatives, setAlternatives] = useState<ReturnType<typeof asideOption> | null>(null);
   const [simulated, setSimulated] = useState(false);
   const [failure, setFailure] = useState('');
   const [sending, setSending] = useState(false);
@@ -189,8 +191,17 @@ export function AnswerDialog({ row, current, initialText, onClose, onSuccess, on
     return () => el.close();
   }, []);
 
+  function choose(option: string) {
+    const next = carried ? asideOption(text, options, option, carried) : null;
+    setAlternatives(next && next.replace !== next.keep ? next : null);
+    if (!next?.unresolved) {
+      setText(next?.replace ?? fillOption(text, options, option));
+      input.current?.focus();
+    }
+  }
+
   async function send() {
-    if (stale || sending || !text.trim()) return;
+    if (stale || sending || alternatives?.unresolved || !text.trim()) return;
     if ([...text.trim()].length > 4000) {
       setFailure('请将回复缩短到 4000 字以内');
       return;
@@ -232,16 +243,30 @@ export function AnswerDialog({ row, current, initialText, onClose, onSuccess, on
             {options.map(option => (
               <button key={option} type="button" disabled={sending || stale} aria-pressed={text.startsWith(option)}
                 className={action + ' max-w-full border border-indigo-400/30 text-left aria-pressed:bg-indigo-500/20 aria-pressed:text-indigo-100'}
-                onClick={() => { setText(fillOption(text, options, option)); input.current?.focus(); }}>
+                onClick={() => choose(option)}>
                 <span className="break-words">{option}</span>
               </button>
             ))}
           </div>
         )}
-        <textarea ref={input} rows={3} aria-label="给当前工单的答复" aria-describedby="answer-question" readOnly={stale || sending} value={text} onChange={e => setText(e.target.value)}
+        {alternatives && <div className="mb-2 text-xs text-slate-300" role="group" aria-label="处理带回内容">
+          <p>{alternatives.unresolved ? `准备改选「${alternatives.replace}」。带回的文字已改写，请选择如何处理。` : '请核对旧决定与新选项是否冲突。'}</p>
+          {(['replace', 'keep'] as const).map(key => <button key={key} type="button"
+            className={action + ' aria-pressed:bg-selected aria-pressed:text-accent'} disabled={stale || sending}
+            aria-pressed={!alternatives.unresolved && text === alternatives[key]}
+            onClick={() => { setText(alternatives[key]); setAlternatives({ ...alternatives, unresolved: false }); }}>
+            {key === 'replace' ? '替换带回内容' : '保留为补充'}
+          </button>)}
+        </div>}
+        <textarea ref={input} rows={3} aria-label="给当前工单的答复" aria-describedby="answer-question" readOnly={stale || sending} value={text}
+          onChange={e => { setText(e.target.value); setAlternatives(null); }}
           placeholder={options.length ? '选一项后补充，或直接写下你的决定' : '写下你的决定'}
           className="w-full rounded-xl border border-slate-700 bg-field p-3 text-sm focus:border-indigo-400 focus:outline-none" />
         {fromAside && <p className="mt-1 text-xs leading-5 text-teal-200">只带回输入框里的文字，旁问对话不会提交。</p>}
+        {fromAside && text.trim() && !alternatives?.unresolved && <div className="mt-2 text-sm">
+          <h3 className="text-xs text-slate-400">最终预览</h3>
+          <p className="max-h-32 overflow-auto whitespace-pre-wrap break-words">{text.trim()}</p>
+        </div>}
         {follow && row.ticket?.ended && <p className="mt-1 text-xs leading-5 text-amber-200">确认后将重新打开已结束的工单，执行者可能修改文件。</p>}
         <p className="mt-1 text-xs leading-5 text-slate-400">{demo ? '模拟确认不会触发真实任务。' :
           '仅续办此工单。后续结果仍按原渠道投递。发布审批需要单独确认。'}</p>
@@ -250,7 +275,7 @@ export function AnswerDialog({ row, current, initialText, onClose, onSuccess, on
         </p>}
         <div className="mt-4 flex justify-end gap-2">
           <button type="button" disabled={sending} className={action} onClick={close}>{fromAside ? '返回旁问' : '取消'}</button>
-          <button type="button" disabled={stale || sending || !text.trim()} onClick={() => void send()} className={primary}>
+          <button type="button" disabled={stale || sending || alternatives?.unresolved || !text.trim()} onClick={() => void send()} className={primary}>
             <Send className="size-3.5" /> {sending ? '提交中…' : demo ? '模拟确认答复' : follow ? '确认补充并续办' : '确认答复并继续'}
           </button>
         </div>

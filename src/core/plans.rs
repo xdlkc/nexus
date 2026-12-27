@@ -39,6 +39,8 @@ pub(crate) struct Item {
 pub(crate) struct Plan {
     pub id: String,
     pub title: String,
+    #[serde(default)]
+    pub archived: bool,
     pub source: String,
     pub items: Vec<Item>,
     pub revision: u32,
@@ -55,6 +57,14 @@ pub(crate) struct Selection {
 #[derive(Debug, Deserialize, Serialize)]
 #[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
 pub(crate) enum Change {
+    Rename {
+        revision: u32,
+        title: String,
+    },
+    Archive {
+        revision: u32,
+        archived: bool,
+    },
     Edit {
         revision: u32,
         index: usize,
@@ -67,6 +77,17 @@ pub(crate) enum Change {
         target: ExecutionTarget,
         items: Vec<Selection>,
     },
+}
+
+impl Change {
+    pub fn revision(&self) -> u32 {
+        match self {
+            Self::Rename { revision, .. }
+            | Self::Archive { revision, .. }
+            | Self::Edit { revision, .. }
+            | Self::Dispatch { revision, .. } => *revision,
+        }
+    }
 }
 
 fn valid_text(value: &str, limit: usize) -> bool {
@@ -120,11 +141,20 @@ impl Plan {
         Some(Self {
             id,
             title: title.trim().to_owned(),
+            archived: false,
             source,
             items,
             revision: 1,
             updated_at: now.into(),
         })
+    }
+
+    pub fn rename(&mut self, title: &str) -> Result<(), &'static str> {
+        if !valid_text(title, 80) || title.trim() == self.title {
+            return Err("请填写新的托付名称，限 1 到 80 字");
+        }
+        self.title = title.trim().to_owned();
+        Ok(())
     }
 
     pub fn open_items(&self) -> impl Iterator<Item = &Entry> {

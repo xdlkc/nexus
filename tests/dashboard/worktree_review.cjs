@@ -20,7 +20,7 @@ const { outputText } = ts.transpileModule(readFileSync(filename, 'utf8'), {
 const loadReview = compileFunction(outputText, ['exports', 'require'], { filename });
 
 // Render the real drawer component with a fixed poll result and no HTTP server.
-async function render(diff, ticketFields = {}) {
+async function render(diff, ticketFields = {}, draft = null) {
   const api = await changes;
   const component = {};
   loadReview(component, name => {
@@ -39,7 +39,7 @@ async function render(diff, ticketFields = {}) {
       assignments: [{ id: diff.assignment_id, status: 'running' }],
       follows: [], ...ticketFields,
     },
-    autoRefresh: false,
+    autoRefresh: false, editor: { ...component.emptyReview, draft },
   }));
 }
 
@@ -171,4 +171,24 @@ test('a retry after an unconfirmed result reuses the exact review request', asyn
   await assert.rejects(sendForRework('tkt-1', diff, draft), /connection interrupted/);
   assert.equal(await sendForRework('tkt-1', diff, draft), null);
   assert.equal(requests[0], requests[1]);
+});
+
+test('restored review keeps the comment but requires a new anchor on revision or assignment changes', async () => {
+  const api = await changes;
+  const draft = { ...api.selectAddition(diff, file.path, 19, null), comment: '请调整折线图颜色' };
+  const restored = await render(diff, {}, draft);
+  assert.match(restored, /请调整折线图颜色/);
+  assert.match(restored, /aria-pressed="true"/);
+  assert.doesNotMatch(restored, /原位置已失效/);
+  for (const [next, ticket] of [
+    [{ ...diff, revision: 'r2' }, {}],
+    [{ ...diff, assignment_id: 'other' }, {}],
+    [diff, { assignments: [{ id: 'newer' }] }],
+  ]) {
+    const stale = await render(next, ticket, draft);
+    assert.match(stale, /请调整折线图颜色/);
+    assert.match(stale, /原位置已失效/);
+    assert.doesNotMatch(stale, /aria-pressed="true"/);
+    assert.match(stale, /title="Send for Rework"[^>]*disabled/);
+  }
 });

@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { ArrowUpToLine, CalendarDays, Plus, RotateCcw, Trash2 } from 'lucide-react';
-import { editItem, localDay, mergePrevious, planId, preparePlan, sameEntry, sampleSource, savePlan, splitItems, type Draft, type Entry, type Plan } from '../api/plans';
+import { briefError, editItem, localDay, managePlan, mergePrevious, planId, preparePlan, sameEntry, sampleSource, savePlan, splitItems, type Draft, type Entry, type Plan } from '../api/plans';
 
 export const primary = 'inline-flex min-h-10 items-center justify-center gap-2 rounded-lg bg-indigo-200 px-4 text-sm font-semibold text-slate-950 hover:bg-indigo-100';
 export const action = 'inline-flex min-h-10 items-center justify-center gap-1.5 rounded-lg px-2.5 text-[13px] font-medium text-slate-200 hover:bg-slate-800 hover:text-white';
@@ -52,7 +52,13 @@ export function CreatePlan({ initial, onDirty, onSave }: FormProps & { initial: 
   }
   return <form onSubmit={e => {
     e.preventDefault();
-    onSave(() => savePlan(preparePlan(id, name, source, items)), '已保存到本机工作台，没有派发工单。');
+    const invalid = e.currentTarget.querySelector<HTMLTextAreaElement>('textarea[aria-invalid="true"]');
+    if (invalid) {
+      invalid.focus({ preventScroll: true });
+      invalid.scrollIntoView({ block: 'center' });
+      return;
+    }
+    onSave(() => savePlan(preparePlan(id, name, source, items)), '已保存 ' + items.length + ' 件托付，没有派发工单。');
   }} className="space-y-4">
     <div className="grid items-start gap-4 md:grid-cols-[0.85fr_1.25fr] md:gap-6">
       <div className="space-y-3 md:sticky md:top-0">
@@ -82,6 +88,7 @@ export function CreatePlan({ initial, onDirty, onSave }: FormProps & { initial: 
         {items.length === 8 && <p className={small}>已到 8 件上限，余下原话都留在最后一件，请核对。</p>}
         {items.map((item, i) => {
           const label = '第 ' + (i + 1) + ' 件';
+          const error = briefError(item.brief, i);
           return <div key={i} className={panel + ' !py-2'}>
             <div className="flex items-center gap-1">
               <span className="font-mono text-xs font-semibold text-indigo-300">0{i + 1}</span>
@@ -92,7 +99,9 @@ export function CreatePlan({ initial, onDirty, onSave }: FormProps & { initial: 
                 disabled={items.length === 1} onClick={() => change(items.filter((_, n) => n !== i))}><Trash2 className="size-4" /></button>
             </div>
             <textarea className={input + ' mb-1.5 resize-y'} rows={item.brief.length > 20 ? 2 : 1} aria-label={label}
+              aria-invalid={!!error} aria-describedby={error ? 'brief-error-' + i : undefined}
               value={item.brief} onChange={e => update(i, { brief: e.target.value })} />
+            {error && <p id={'brief-error-' + i} className="mb-1 text-sm text-rose-200">{error}</p>}
             <Calendar label={label} value={item.revisit_on} onChange={revisit_on => update(i, { revisit_on })} />
           </div>;
         })}
@@ -102,6 +111,22 @@ export function CreatePlan({ initial, onDirty, onSave }: FormProps & { initial: 
       <p className={small}>保存到当前 Nexus 实例，所有控制台使用者可见。不会派工。</p>
       <button type="submit" className={primary} disabled={items.length < 2}>保存这 {items.length} 件</button>
     </div>
+  </form>;
+}
+
+export function RenamePlan({ plan, onDirty, onSave, stale }: FormProps & { plan: Plan }) {
+  const [title, setTitle] = useState(plan.title);
+  return <form className="space-y-4" onSubmit={e => {
+    e.preventDefault();
+    onSave(() => managePlan(plan, { action: 'rename', title }), '已更新托付名称。');
+  }}>
+    <label className="block text-sm font-semibold">托付名称
+      <input autoFocus className={input + ' mt-2'} value={title} onChange={e => {
+        setTitle(e.target.value);
+        onDirty(e.target.value !== plan.title);
+      }} />
+    </label>
+    <button type="submit" className={primary} disabled={stale || title.trim() === plan.title}>保存名称</button>
   </form>;
 }
 

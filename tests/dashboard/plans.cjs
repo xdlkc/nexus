@@ -167,3 +167,41 @@ test('pending, running and halted tickets are distinct from a personal completio
   assert.equal(api.ticketStatus({ended:{by_person_stop:true}}),'已停止');
   assert.equal(api.ticketStatus(undefined),'等待同步');
 });
+
+test('plan management binds name and archive changes to a revision and checks the entire receipt', async t => {
+  const plan = { ...saved(), archived: false };
+  plan.items[0].ticket_id = 'tkt-1';
+  plan.items[1].history.push({ ...plan.items[1].current, note: '先前进展' });
+  let result = { ...plan, title: '周五演示', revision: 2 };
+  const requests = [];
+  t.mock.method(globalThis, 'fetch', async (path, opts) => {
+    assert.equal(path, '/api/plans/' + plan.id);
+    requests.push(JSON.parse(opts.body));
+    return Response.json({ ok: true, plan: result });
+  });
+  for (const title of ['  ', '文'.repeat(81)]) await assert.rejects(api.managePlan(plan, { action: 'rename', title }), /名称/);
+  const renamed = await api.managePlan(plan, { action: 'rename', title: ' 周五演示 ' });
+  const archive = { action: 'archive', archived: true };
+  result = { ...result, revision: 3, archived: true };
+  assert.deepEqual(await api.managePlan(renamed, archive), result);
+  assert.deepEqual(requests, [{ action: 'rename', title: '周五演示', revision: 1 }, { ...archive, revision: 2 }]);
+  result = structuredClone(result);
+  result.items[1].history[0].note = '被覆盖';
+  await assert.rejects(api.managePlan(renamed, archive), /回执/);
+  result = { ...renamed, revision: 3 };
+  await assert.rejects(api.managePlan(renamed, archive), /回执/);
+});
+
+test('invalid plan entries report their one-based positions and trimmed Unicode counts', () => {
+  const items = api.splitItems('一，二，三，四，五，六，七，八');
+  items[7].brief = ' ' + '文'.repeat(1020) + ' ';
+  items[5].brief = '  ';
+  const errors = items.map((item, i) => api.briefError(item.brief, i)).filter(Boolean);
+  assert.equal(errors.length, 2);
+  assert.match(errors[0], /第 6 件.*0 字.*1 到 1000/);
+  assert.match(errors[1], /第 8 件.*1020 字.*1 到 1000/);
+  assert.throws(() => api.preparePlan('id', '标题', '原话', items), /第 6 件/);
+  items[5].brief = '🍊'.repeat(1000);
+  assert.throws(() => api.preparePlan('id', '标题', '原话', items), /第 8 件.*1020/);
+  assert.equal(items[7].brief.trim().length, 1020);
+});
