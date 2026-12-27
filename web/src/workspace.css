@@ -87,7 +87,7 @@
   .mobile-nav [aria-current], .mobile-nav > :active { color: var(--color-accent); }
 }
 @container (width < 800px) {
-  .toolbar .toggle-sync, .toolbar .search-box kbd, .breadcrumb span, .breadcrumb > svg { display: none; }
+  .workspace:not(.admin) .toolbar .toggle-sync, .toolbar .search-box kbd, .breadcrumb span, .breadcrumb > svg { display: none; }
   .toolbar .find { display: inline-flex; margin-left: auto; }
   .toolbar .search-box { display: none; }
   .toolbar.searching .search-box { display: flex; width: auto; flex: 1; }
@@ -182,7 +182,7 @@
 }
 @media (width < 1024px) {
   .admin .toolbar .breadcrumb { display: none; }
-  .admin .toolbar .toggle-sync { display: inline-flex; padding-inline: 6px; }
+  .admin .toolbar .toggle-sync { padding-inline: 6px; }
 }
 @media (width < 640px) {
   .admin-body { padding-block: 20px; }

@@ -110,6 +110,7 @@ flowchart TD
    - 基于 **React 19 + TypeScript + Vite + Tailwind CSS v4**（`web/`）构建：
      - **协同工作台（`#workspace`，默认入口）**：Slack 风格多频道协同界面，包含左侧频道栏（收件箱、通用频道、活跃工单、按仓库 `#repo` 频道、按来源通道筛选）、状态过滤、内联 `Harness / Model / Think` 调度输入框（通过 `POST /api/triggers` 投递）与右侧滑出式话题详情 + Worker 执行轨迹抽屉。
      - **控制面后台（`#admin`）**：活跃工单与运行中热切换（`Harness × Provider × Model × ThinkEffort`）、Worker 内部轨迹分析器（`.nexus/traces/*.jsonl`）、群聊上下文与回复流、双引擎路由与 `Jev` 实时测试器、`MEMORY.md` 在线编辑器、独立身份对比矩阵及工具链配置。
+     - **后台同步控制**可在手机和桌面的工具栏中暂停或恢复自动同步，也可用旁边的刷新按钮立即同步。
 
 ---
 
