@@ -1,5 +1,5 @@
 use super::{AxumPath, Engine, Json, SharedAppState, State, StatusCode, write_failure};
-use crate::core::briefing::AnswerError;
+use crate::core::briefing::{AnswerError, ReplyKind};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -15,10 +15,27 @@ pub(super) async fn answer(
     AxumPath(id): AxumPath<String>,
     Json(request): Json<Answer>,
 ) -> (StatusCode, Json<Value>) {
+    confirm(&app, &id, &request, ReplyKind::Answer)
+}
+
+pub(super) async fn follow_up(
+    State(app): State<SharedAppState>,
+    AxumPath(id): AxumPath<String>,
+    Json(request): Json<Answer>,
+) -> (StatusCode, Json<Value>) {
+    confirm(&app, &id, &request, ReplyKind::FollowUp)
+}
+
+fn confirm(
+    app: &SharedAppState,
+    id: &str,
+    request: &Answer,
+    kind: ReplyKind,
+) -> (StatusCode, Json<Value>) {
     let now = chrono::Utc::now().to_rfc3339();
     let mut engine = app.engine.lock().unwrap();
     let mut staged = Engine::from_state(engine.state.clone());
-    match staged.answer_question(&id, &request.revision, &request.answer, &now) {
+    match staged.reply_to_brief(id, &request.revision, kind, &request.answer, &now) {
         Err(error) => {
             let status = match error {
                 AnswerError::NotFound => StatusCode::NOT_FOUND,

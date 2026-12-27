@@ -32,6 +32,8 @@ import {
 import { briefRows, loadRead, readKey, setRead, type BriefRow } from '../api/briefing';
 import type { TeamTask } from '../api/dependencies';
 import { Briefing, AnswerDialog } from './Briefing';
+import { AsideDialog, AskButton, type AsideDraft } from './Aside';
+import { example, type AsideTarget } from '../api/aside';
 import { sendWorkspaceMessage } from '../api/client';
 import { approvalStatus, getApprovals } from '../api/approvals';
 import { matchesTraceKind, traceStepKey } from '../api/traceStream';
@@ -139,7 +141,8 @@ export const SlackWorkspace: React.FC<SlackWorkspaceProps> = ({
 }) => {
   const [channel, setChannel] = useState<ChannelSelection>({ kind: overview?.briefing ? 'briefing' : 'general' });
   const [read, setReadState] = useState(loadRead);
-  const [answering, setAnswering] = useState<BriefRow | null>(null);
+  const [answering, setAnswering] = useState<{ row: BriefRow; draft?: AsideDraft } | null>(null);
+  const [asking, setAsking] = useState<AsideTarget | null>(null);
   useEffect(() => {
     const sync = (e: StorageEvent) => {
       if (e.key === readKey || e.key === null) setReadState(loadRead());
@@ -305,6 +308,12 @@ export const SlackWorkspace: React.FC<SlackWorkspaceProps> = ({
       }
 
       for (const input of ticket.inputs || []) {
+        if (input.kind.type === 'router_note' && input.id.startsWith('follow-up:') && input.kind.text) {
+          timeline.push({
+            id: input.id, role: 'user', at: input.at, author: '工作台用户', sourceLabel: '定向补充',
+            text: input.kind.text,
+          });
+        }
         if (input.kind.type !== 'question_answer') continue;
         timeline.push({
           id: input.id, role: 'user', at: input.at, author: '工作台用户', sourceLabel: '定向答复',
@@ -364,8 +373,10 @@ export const SlackWorkspace: React.FC<SlackWorkspaceProps> = ({
         .slice(-1)[0]?.body;
 
       const lastInput = ticket.inputs?.at(-1);
-      const queuedAnswer = lastInput?.kind.type === 'question_answer' && !lastInput.read_by_worker
-        ? `已答复，等待处理：${lastInput.kind.answer}` : undefined;
+      const queuedAnswer = !lastInput || lastInput.read_by_worker ? undefined
+        : lastInput.kind.type === 'question_answer' ? `已答复，等待处理：${lastInput.kind.answer}`
+        : lastInput.kind.type === 'router_note' && lastInput.id.startsWith('follow-up:')
+          ? `已补充，等待处理：${lastInput.kind.text}` : undefined;
       const latestReply =
         latestReport?.summary?.trim() ||
         queuedAnswer ||
@@ -611,6 +622,7 @@ export const SlackWorkspace: React.FC<SlackWorkspaceProps> = ({
     () => allThreads.find((c) => c.key === activeThreadKey || c.threadKey === activeThreadKey) || null,
     [allThreads, activeThreadKey]
   );
+  const activeBrief = activeThread && rowsById.get(activeThread.key);
 
   const { data: threadTrace, loading: traceLoading, error: traceError, refresh: refreshTrace } = useWorkerTrace(
     activeThread?.ticket?.id ?? null,
@@ -783,7 +795,7 @@ export const SlackWorkspace: React.FC<SlackWorkspaceProps> = ({
       case 'briefing':
         return {
           title: '交接简报',
-          subtitle: '待答、阻塞和交付 · 已读仅存此浏览器',
+          subtitle: '选中一句可先旁问 · 已读仅存此浏览器',
           icon: <ListChecks className="size-4 text-indigo-300" />,
           repoUrl: null,
         };
@@ -1197,7 +1209,7 @@ export const SlackWorkspace: React.FC<SlackWorkspaceProps> = ({
               active={stats.activeCount} emptyWorkspace={!allThreads.length}
               onNavigate={kind => { setChannel({ kind }); setStatusFilter('all'); setSearchQuery(''); }}
               onOpen={(id, tab) => { setActiveThreadKey(id); setDrawerTab(tab); }}
-              onRead={markRead} onAnswer={setAnswering}
+              onRead={markRead} onAnswer={row => setAnswering({ row })} onAsk={setAsking}
               onUse={(repo, initialTasks) => {
                 setActiveThreadKey(null);
                 setChannel({ kind: 'repo', repo, initialTasks });
@@ -1328,7 +1340,7 @@ export const SlackWorkspace: React.FC<SlackWorkspaceProps> = ({
                             </div>
 
                             {c.latestReply ? (
-                              <p className="text-[13px] text-slate-200 leading-relaxed whitespace-pre-wrap break-words">
+                              <p data-aside-source="summary" className="text-[13px] text-slate-200 leading-relaxed whitespace-pre-wrap break-words">
                                 {c.latestReply}
                               </p>
                             ) : (
@@ -1348,12 +1360,12 @@ export const SlackWorkspace: React.FC<SlackWorkspaceProps> = ({
                               <AlertCircle className="w-4 h-4 shrink-0" />
                               需要你拍板决定
                             </div>
-                            <p className="text-xs text-amber-100 whitespace-pre-wrap leading-relaxed">
+                            <p data-aside-source="question" className="text-xs text-amber-100 whitespace-pre-wrap leading-relaxed">
                               {c.question}
                             </p>
                             <button
                               type="button"
-                              onClick={() => row?.can_answer ? setAnswering(row) : openThread(c, 'thread', true)}
+                              onClick={() => row?.can_answer ? setAnswering({ row }) : openThread(c, 'thread', true)}
                               className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-amber-500 hover:bg-amber-400 text-slate-950 text-xs font-semibold transition cursor-pointer"
                             >
                               <MessageSquare className="w-3.5 h-3.5" />
@@ -1400,6 +1412,7 @@ export const SlackWorkspace: React.FC<SlackWorkspaceProps> = ({
                                   <ExternalLink className="w-2.5 h-2.5" />
                                 </a>
                               )}
+                              <AskButton row={row} onAsk={setAsking} />
                               {row && (
                                 <button type="button" onClick={() => markRead([row], !row.read)}
                                   className="rounded-lg px-2.5 py-1 text-[11px] text-slate-300 hover:bg-slate-800">
@@ -1637,12 +1650,20 @@ export const SlackWorkspace: React.FC<SlackWorkspaceProps> = ({
         </div>
       </div>
 
+      {asking && overview && (
+        <AsideDialog target={asking} current={rowsById.get(asking.row.key)}
+          config={overview.config.router_llm} onRefresh={onRefresh}
+          onClose={() => setAsking(null)}
+          onDraft={draft => setAnswering({ row: asking.row, draft })} />
+      )}
       {answering && (
-        <AnswerDialog row={answering} current={rowsById.get(answering.key)?.revision}
-          onClose={() => setAnswering(null)} onRefresh={onRefresh}
+        <AnswerDialog row={answering.row} current={rowsById.get(answering.row.key)}
+          initialText={answering.draft?.initialText}
+          onClose={text => { answering.draft?.onReturn(text); setAnswering(null); }} onRefresh={onRefresh}
           onSuccess={() => {
-            onNotify(`答复已交给 ${answering.key}，已排队续办`);
+            if (answering.row !== example) onNotify(`回复已交给 ${answering.row.key}，已排队续办`);
             setAnswering(null);
+            setAsking(null);
           }}
         />
       )}
@@ -1785,7 +1806,9 @@ export const SlackWorkspace: React.FC<SlackWorkspaceProps> = ({
                     </div>
 
                     {item.text && (
-                      <p className="text-xs text-slate-200 leading-relaxed whitespace-pre-wrap break-words">
+                      <p data-aside-source={activeBrief && item.text.trim() === activeBrief.summary ? 'summary'
+                        : activeBrief && item.text.trim() === activeBrief.question ? 'question' : undefined}
+                        className="text-xs text-slate-200 leading-relaxed whitespace-pre-wrap break-words">
                         {item.text}
                       </p>
                     )}
@@ -1793,7 +1816,7 @@ export const SlackWorkspace: React.FC<SlackWorkspaceProps> = ({
                     {item.question && (
                       <div className="mt-2 p-2.5 rounded-lg bg-amber-500/10 border border-amber-500/35 text-xs text-amber-200 whitespace-pre-wrap">
                         <span className="font-semibold text-amber-300">❓ 提问等待回复：</span>
-                        {item.question}
+                        <span data-aside-source="question">{item.question}</span>
                       </div>
                     )}
 
@@ -1816,7 +1839,8 @@ export const SlackWorkspace: React.FC<SlackWorkspaceProps> = ({
 
               {/* Thread Reply Input */}
               <div className="p-3.5 border-t border-slate-800/90 bg-[#0c101a] space-y-2">
-                <div className="text-[11px] text-slate-400 flex items-center justify-between">
+                <div className="text-[11px] text-slate-400 flex flex-wrap items-center justify-between">
+                  {activeBrief && <AskButton row={activeBrief} onAsk={setAsking} />}
                   <span>
                     {activeThread.ticket
                       ? overview?.state.dependencies?.[activeThread.ticket.id]

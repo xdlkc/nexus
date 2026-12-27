@@ -1,6 +1,7 @@
 //! Local `axum` Management Console & Worker-Callback HTTP API (`127.0.0.1:3082`).
 
 mod approvals;
+mod aside;
 mod briefing;
 mod changes;
 mod dependencies;
@@ -151,6 +152,8 @@ pub fn build_http_router(state: SharedAppState) -> Router {
         .route("/api/tickets", get(handle_get_tickets))
         .route("/api/tickets/stop", post(handle_stop_ticket))
         .route("/api/tickets/{id}/answer", post(briefing::answer))
+        .route("/api/tickets/{id}/aside", post(aside::ask))
+        .route("/api/tickets/{id}/follow-up", post(briefing::follow_up))
         .route("/api/tickets/{id}/diff", get(changes::diff))
         .route("/api/tickets/{id}/rework", post(changes::rework))
         .route(
@@ -281,7 +284,11 @@ async fn handle_get_overview(
     let briefing = state
         .tickets
         .values()
-        .filter_map(|ticket| Some((ticket.id.clone(), ticket.brief_item()?)))
+        .filter_map(|ticket| {
+            let mut item = ticket.brief_item()?;
+            item.can_follow_up &= ticket.mandate.policy_version == state.policy_version;
+            Some((ticket.id.clone(), item))
+        })
         .collect();
     for t in state.tickets.values_mut() {
         if t.repo.is_none() {
