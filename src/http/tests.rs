@@ -22,6 +22,7 @@ async fn polling_does_not_rewrite_memory_or_run_probes() {
     std::fs::write(&memory, "my notes").unwrap();
 
     let Json(overview) = handle_get_overview(
+        Extension(ProbeCache::default()),
         State(test_app(dir.clone())),
         Query(OverviewQuery {
             toolchain: Some(false),

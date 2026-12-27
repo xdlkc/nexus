@@ -7,7 +7,8 @@ use std::path::Path;
 use std::process::Stdio;
 use std::time::Duration;
 use tokio::io::AsyncReadExt;
-use tokio::process::{Child, Command};
+use tokio::process::Command;
+use crate::infra::process::ProcessGroup;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "profile", rename_all = "kebab-case", deny_unknown_fields)]
@@ -310,20 +311,6 @@ async fn run_command(
         )),
         Ok(Ok(status)) if !status.success() => Err(format!("Command failed ({status}). {remedy}")),
         Ok(Ok(_)) => Ok("Command succeeded.".into()),
-    }
-}
-
-/// Cargo and npm can spawn helpers which would otherwise outlive the slot on
-/// timeout or cancellation. Tokio kills and reaps the direct child on drop.
-struct ProcessGroup(Child);
-
-impl Drop for ProcessGroup {
-    fn drop(&mut self) {
-        if let Some(pid) = self.0.id() {
-            // SAFETY: process_group(0) creates a private group led by this child.
-            // Its positive PID cannot be reused while the child is unreaped.
-            unsafe { libc::killpg(pid as libc::pid_t, libc::SIGKILL) };
-        }
     }
 }
 

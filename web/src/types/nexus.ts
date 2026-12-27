@@ -232,6 +232,7 @@ export interface NexusConfig {
 }
 
 export interface ToolProbe {
+  status?: 'ready' | 'missing' | 'failed' | 'timeout';
   binary: string;
   installed: boolean;
   version_or_note: string;

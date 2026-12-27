@@ -818,6 +818,7 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
         <div class="card">
           <div class="card-header">
             <h2 class="card-title">宿主机 CLI 工具链与凭据隔离垫片探针</h2>
+            <button class="btn" id="toolchain-probe" onclick="probeTools(true)">重新探测工具</button>
           </div>
           <table>
             <thead>
@@ -1023,7 +1024,7 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
       if (tabId === 'trajectory') fetchWorkerTrace();
       if (tabId === 'toolchain') {
         probeIdentityStatus();
-        fetchOverview();
+        probeTools(false);
       }
     }
 
@@ -1132,9 +1133,8 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
       overviewRequest?.abort();
       const controller = new AbortController();
       overviewRequest = controller;
-      const tools = document.getElementById('tab-toolchain').classList.contains('active');
       try {
-        const res = await fetch('/api/overview?toolchain=' + tools, { signal: controller.signal });
+        const res = await fetch('/api/overview?toolchain=false', { signal: controller.signal });
         if (!res.ok) throw new Error('HTTP ' + res.status);
         const data = await res.json();
         if (controller.signal.aborted) return;
@@ -1489,14 +1489,29 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
         document.getElementById('cfg-router-think').value = rllm.think_effort || 'medium';
       }
 
-      // Render Toolchain
-      const toolsBody = document.getElementById('toolchain-tbody');
-      const tools = data.toolchain || [];
-      toolsBody.innerHTML = tools.map(tl => `<tr>
-        <td><code>${escapeHtml(tl.binary)}</code></td>
-        <td>${tl.installed ? '<span class="badge badge-green">已安装</span>' : '<span class="badge badge-amber">未检测到</span>'}</td>
-        <td><code>${escapeHtml(tl.version_or_note)}</code></td>
-      </tr>`).join('');
+    }
+
+    async function probeTools(refresh) {
+      const button = document.getElementById('toolchain-probe');
+      if (button.disabled) return;
+      button.disabled = true;
+      const tbody = document.getElementById('toolchain-tbody');
+      tbody.innerHTML = '<tr><td colspan="3">正在探测工具…</td></tr>';
+      try {
+        const res = await fetch('/api/toolchain?refresh=' + refresh);
+        if (!res.ok) throw Error('HTTP ' + res.status);
+        const labels = {ready:'已就绪', missing:'未安装', failed:'探测失败', timeout:'探测超时'};
+        tbody.innerHTML = (await res.json()).map(tl => {
+          const status = tl.status || (tl.installed ? 'ready' : 'missing');
+          return `<tr><td><code>${escapeHtml(tl.binary)}</code></td>
+            <td><span class="badge ${status === 'ready' ? 'badge-green' : 'badge-amber'}">${labels[status]}</span></td>
+            <td><code>${escapeHtml(tl.version_or_note)}</code></td></tr>`;
+        }).join('');
+      } catch (error) {
+        tbody.innerHTML = '<tr><td colspan="3">工具探测失败。' + escapeHtml(error.message) + '</td></tr>';
+      } finally {
+        button.disabled = false;
+      }
     }
 
     async function postAction(url, payload) {

@@ -2,12 +2,19 @@ import type {
   AcceptMode,
   IdentityStatusResponse,
   NexusOverview,
+  ToolProbe,
   WorkerModelsResponse,
   WorkerTraceResponse,
 } from '../types/nexus';
 
 export async function getOverview(includeTools: boolean, signal: AbortSignal): Promise<NexusOverview> {
   const res = await fetch(`/api/overview?toolchain=${includeTools}`, { signal });
+  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  return res.json();
+}
+
+export async function getToolchain(refresh: boolean, signal: AbortSignal): Promise<ToolProbe[]> {
+  const res = await fetch(`/api/toolchain?refresh=${refresh}`, { signal });
   if (!res.ok) throw new Error(`HTTP ${res.status}`);
   return res.json();
 }

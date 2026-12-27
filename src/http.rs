@@ -10,7 +10,7 @@ mod plans;
 mod retest;
 mod stream;
 
-use crate::config::{AgentIdentityConfig, NexusConfig, ToolProbe, probe_environment};
+use crate::config::{AgentIdentityConfig, NexusConfig, ProbeCache, ToolProbe};
 use crate::core::engine::{Engine, EngineState};
 use crate::core::gate::{evaluate_gate_strength, parse_inline_target_directive};
 use crate::core::model::{
@@ -28,7 +28,7 @@ use crate::workers::driver::{
 };
 use crate::workers::preflight::WorkspaceProfile;
 use axum::{
-    Json, Router,
+    Extension, Json, Router,
     extract::{Path as AxumPath, Query, State},
     http::{StatusCode, header},
     response::{Html, IntoResponse, Response},
@@ -150,6 +150,7 @@ pub fn build_http_router(state: SharedAppState) -> Router {
         .route("/", get(handle_dashboard))
         .route("/assets/{*path}", get(handle_web_asset))
         .route("/api/overview", get(handle_get_overview))
+        .route("/api/toolchain", get(handle_toolchain))
         .route("/api/plans", get(plans::list).post(plans::create))
         .route("/api/plans/{id}", get(plans::read).post(plans::change))
         .route("/api/retest", get(retest::list))
@@ -229,6 +230,7 @@ pub fn build_http_router(state: SharedAppState) -> Router {
             get(budgets::get).post(budgets::update),
         )
         .route("/api/budgets/usage", get(budgets::usage))
+        .layer(Extension(ProbeCache::default()))
         .with_state(state)
 }
 
@@ -287,7 +289,21 @@ struct Overview {
     toolchain: Vec<ToolProbe>,
 }
 
+#[derive(Deserialize)]
+struct ToolQuery {
+    #[serde(default)]
+    refresh: bool,
+}
+
+async fn handle_toolchain(
+    Extension(probes): Extension<ProbeCache>,
+    Query(query): Query<ToolQuery>,
+) -> Json<Vec<ToolProbe>> {
+    Json(probes.get(query.refresh).await)
+}
+
 async fn handle_get_overview(
+    Extension(probes): Extension<ProbeCache>,
     State(app): State<SharedAppState>,
     Query(query): Query<OverviewQuery>,
 ) -> Json<Overview> {
@@ -328,9 +344,7 @@ async fn handle_get_overview(
     }
     let memory = std::fs::read_to_string(config.state_dir.join("MEMORY.md")).unwrap_or_default();
     let toolchain = if query.toolchain.unwrap_or(true) {
-        tokio::task::spawn_blocking(probe_environment)
-            .await
-            .unwrap_or_default()
+        probes.get(false).await
     } else {
         Vec::new()
     };

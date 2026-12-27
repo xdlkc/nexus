@@ -49,6 +49,7 @@ import type {
 } from './types/nexus';
 import { BudgetGovernor } from './components/BudgetGovernor';
 import { StepTimelineItem } from './components/StepBadge';
+import { Toolchain } from './components/Toolchain';
 import { IdentityMatrix } from './components/IdentityMatrix';
 import { RepoLessons } from './components/RepoLessons';
 import { WorkspaceProfiles } from './components/WorkspaceProfiles';
@@ -96,10 +97,8 @@ export default function App() {
   const [toast, setToast] = useState<string | null>(null);
   const toastTimer = useRef<number | undefined>(undefined);
   const [pending, setPending] = useState<Set<string>>(new Set());
-  const inspectTools = viewMode === 'admin' && activeTab === 'toolchain';
   const readOverview = useCallback(
-    (_key: string, signal: AbortSignal) => getOverview(inspectTools, signal),
-    [inspectTools],
+    (_key: string, signal: AbortSignal) => getOverview(false, signal), [],
   );
   const { data: overview, error: overviewError, refresh: loadOverview } = usePolling(
     'overview', readOverview, autoRefresh,
@@ -1546,39 +1545,7 @@ export default function App() {
                 onRefresh={loadIdentity}
               />
 
-              <div className="rounded-2xl border border-slate-800/90 bg-panel overflow-x-auto">
-                <div className="p-4 border-b border-slate-800 font-semibold text-sm text-white">
-                  宿主机 CLI 工具链安装探针
-                </div>
-                <table className="w-full text-left border-collapse text-xs">
-                  <thead>
-                    <tr className="border-b border-slate-800 bg-panel/70 text-xs text-slate-400 uppercase">
-                      <th className="py-3 px-4">CLI 二进制</th>
-                      <th className="py-3 px-4">状态</th>
-                      <th className="py-3 px-4">探测版本详情</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-slate-800/60">
-                    {(overview?.toolchain || []).map((tl) => (
-                      <tr key={tl.binary}>
-                        <td className="py-3 px-4 font-mono text-indigo-300">{tl.binary}</td>
-                        <td className="py-3 px-4">
-                          {tl.installed ? (
-                            <span className="px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-300 border border-emerald-500/30 text-xs">
-                              已就绪
-                            </span>
-                          ) : (
-                            <span className="px-2 py-0.5 rounded-full bg-amber-500/15 text-amber-300 border border-amber-500/30 text-xs">
-                              未安装
-                            </span>
-                          )}
-                        </td>
-                        <td className="py-3 px-4 font-mono text-slate-300">{tl.version_or_note}</td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
+              <Toolchain />
             </div>
           )}
         </main>
