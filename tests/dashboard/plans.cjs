@@ -53,11 +53,17 @@ test('plan limits accept Unicode but reject blank entries, invalid days and over
   const make = items => api.preparePlan(req.id, req.title, req.source, items);
   assert.throws(() => make(req.items.slice(1,2)),/2 到 8/);
   assert.throws(() => make(Array(9).fill(req.items[0])),/2 到 8/);
-  for (const brief of ['  ', '🌟'.repeat(1001)]) assert.throws(() => make([...req.items, {brief,revisit_on:null}]),/1000/);
+  for (const [brief, length] of [['  ', 0], ['🌟'.repeat(1001), 1001], ['汉'.repeat(1020), 1020]]) {
+    const error = `当前 ${length} 字，请填写 1 到 1000 字。`;
+    assert.equal(api.itemBriefError(brief), error);
+    assert.throws(() => make([...req.items, {brief,revisit_on:null}]), { message: error });
+  }
   for (const day of ['2027-02-29','2027-2-01','0000-01-01','junk']) {
     assert.throws(() => make([{brief:'test',revisit_on:day},...req.items]), /日期/);
   }
-  assert.equal(make([{brief:'🌟'.repeat(1000),revisit_on:'2028-02-29'},...req.items]).items.length,4);
+  const brief = '🌟'.repeat(1000);
+  assert.equal(api.itemBriefError(` ${brief} `), undefined);
+  assert.deepEqual(make([{brief:` ${brief} `,revisit_on:'2028-02-29'},...req.items]).items[0], {brief,revisit_on:'2028-02-29'});
 });
 
 test('save retries the same id, preserves the original, and rejects incorrect receipts', async t => {

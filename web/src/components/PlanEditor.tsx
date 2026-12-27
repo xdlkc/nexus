@@ -1,6 +1,7 @@
-import { useState } from 'react';
+import { useId, useState, type FormEvent } from 'react';
+import { flushSync } from 'react-dom';
 import { ArrowUpToLine, CalendarDays, Plus, RotateCcw, Trash2 } from 'lucide-react';
-import { editItem, localDay, mergePrevious, planId, preparePlan, sameEntry, sampleSource, savePlan, splitItems, type Draft, type Entry, type Plan } from '../api/plans';
+import { editItem, itemBriefError, localDay, mergePrevious, planId, preparePlan, sameEntry, sampleSource, savePlan, splitItems, type Draft, type Entry, type Plan } from '../api/plans';
 
 export const primary = 'inline-flex min-h-10 items-center justify-center gap-2 rounded-lg bg-indigo-200 px-4 text-sm font-semibold text-slate-950 hover:bg-indigo-100';
 export const action = 'inline-flex min-h-10 items-center justify-center gap-1.5 rounded-lg px-2.5 text-[13px] font-medium text-slate-200 hover:bg-slate-800 hover:text-white';
@@ -32,6 +33,8 @@ export function CreatePlan({ initial, onDirty, onSave }: FormProps & { initial: 
   const [source, setSource] = useState(initial || sampleSource);
   const [title, setTitle] = useState<string | null>(null);
   const [custom, setCustom] = useState<Draft[] | null>(null);
+  const [showItemErrors, setShowItemErrors] = useState(false);
+  const itemId = useId();
   const items = custom ?? splitItems(source);
   const name = title ?? (source === sampleSource ? '周五产品演示' : [...(items[0]?.brief || '')].slice(0, 28).join(''));
   function change(next: Draft[]) {
@@ -48,12 +51,22 @@ export function CreatePlan({ initial, onDirty, onSave }: FormProps & { initial: 
     setCustom(null);
     if (!custom) setTitle(null);
     setSource(text);
+    setShowItemErrors(false);
     onDirty(!!custom);
   }
-  return <form onSubmit={e => {
+  function submit(e: FormEvent<HTMLFormElement>) {
     e.preventDefault();
+    if (items.some(item => itemBriefError(item.brief))) {
+      // Attach the error description before moving keyboard focus.
+      flushSync(() => setShowItemErrors(true));
+      const field = e.currentTarget.querySelector<HTMLTextAreaElement>('textarea[aria-invalid="true"]');
+      field?.focus({ preventScroll: true });
+      field?.scrollIntoView({ block: 'center', inline: 'nearest' });
+      return;
+    }
     onSave(() => savePlan(preparePlan(id, name, source, items)), '已保存到本机工作台，没有派发工单。');
-  }} className="space-y-4">
+  }
+  return <form onSubmit={submit} className="space-y-4">
     <div className="grid items-start gap-4 md:grid-cols-[0.85fr_1.25fr] md:gap-6">
       <div className="space-y-3 md:sticky md:top-0">
         <div className="flex items-center justify-between">
@@ -82,6 +95,8 @@ export function CreatePlan({ initial, onDirty, onSave }: FormProps & { initial: 
         {items.length === 8 && <p className={small}>已到 8 件上限，余下原话都留在最后一件，请核对。</p>}
         {items.map((item, i) => {
           const label = '第 ' + (i + 1) + ' 件';
+          const error = showItemErrors ? itemBriefError(item.brief) : undefined;
+          const errorId = `${itemId}-${i}-error`;
           return <div key={i} className={panel + ' !py-2'}>
             <div className="flex items-center gap-1">
               <span className="font-mono text-xs font-semibold text-indigo-300">0{i + 1}</span>
@@ -91,8 +106,10 @@ export function CreatePlan({ initial, onDirty, onSave }: FormProps & { initial: 
               <button type="button" className={action + ' text-slate-400 hover:text-rose-300'} aria-label={'移除' + label}
                 disabled={items.length === 1} onClick={() => change(items.filter((_, n) => n !== i))}><Trash2 className="size-4" /></button>
             </div>
-            <textarea className={input + ' mb-1.5 resize-y'} rows={item.brief.length > 20 ? 2 : 1} aria-label={label}
-              value={item.brief} onChange={e => update(i, { brief: e.target.value })} />
+            <textarea className={input + ' mb-1.5 resize-y aria-invalid:border-rose-400 aria-invalid:focus:ring-2 aria-invalid:focus:ring-rose-300'}
+              rows={item.brief.length > 20 ? 2 : 1} aria-label={label} aria-invalid={error ? true : undefined}
+              aria-describedby={error ? errorId : undefined} value={item.brief} onChange={e => update(i, { brief: e.target.value })} />
+            {error && <p id={errorId} className="mb-1.5 text-xs leading-5 text-rose-200">{error}</p>}
             <Calendar label={label} value={item.revisit_on} onChange={revisit_on => update(i, { revisit_on })} />
           </div>;
         })}

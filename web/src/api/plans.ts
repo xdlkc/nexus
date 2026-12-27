@@ -78,9 +78,14 @@ export function planId() {
   return [...crypto.getRandomValues(new Uint8Array(16))].map(n => n.toString(16).padStart(2, '0')).join('');
 }
 
+export function itemBriefError(brief: string) {
+  const length = [...brief.trim()].length;
+  if (length < 1 || length > 1000) return `当前 ${length} 字，请填写 1 到 1000 字。`;
+}
+
 function checkItem(item: Draft) {
-  const length = [...item.brief.trim()].length;
-  if (!length || length > 1000) throw new Error('每件事项请填写 1 到 1000 字');
+  const error = itemBriefError(item.brief);
+  if (error) throw new Error(error);
   const day = item.revisit_on;
   if (day !== null && (!/^(?!0000)\d{4}-\d\d-\d\d$/.test(day) || !Number.isFinite(Date.parse(day)) ||
       new Date(day).toISOString().slice(0, 10) !== day)) throw new Error('请核对跟进日期');
