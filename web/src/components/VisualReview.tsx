@@ -281,30 +281,54 @@ export default function VisualReview({ initial, rows, onClose, onRefresh, onThre
   </dialog>;
 }
 
+function revealCursor(viewport: HTMLDivElement | null, cursor: SVGSVGElement | null) {
+  if (!viewport || !cursor) return;
+  const frame = viewport.getBoundingClientRect();
+  const bounds = cursor.getBoundingClientRect();
+  const left = frame.left + viewport.clientLeft;
+  const top = frame.top + viewport.clientTop;
+  const nearest = (start: number, end: number, visibleStart: number, visibleEnd: number) =>
+    start < visibleStart ? Math.floor(start - visibleStart) : Math.max(0, Math.ceil(end - visibleEnd));
+  // Scroll only the canvas viewport so the editor retains its position.
+  viewport.scrollBy(nearest(bounds.left, bounds.right, left, left + viewport.clientWidth),
+    nearest(bounds.top, bounds.bottom, top, top + viewport.clientHeight));
+}
+
 function Board({ picture: { canvas }, pins, active, moving, readOnly, onPoint, onSelect }: {
   picture: Picture; pins: Pin[]; active: number; moving: boolean; readOnly: boolean;
   onPoint: (x: number, y: number) => void; onSelect: (index: number) => void;
 }) {
   const [zoom, setZoom] = useState(1);
   const [size, setSize] = useState({ width: 0, height: 0 });
+  const [cursor, setCursor] = useState<{ x: number; y: number } | null>(null);
   const viewport = useRef<HTMLDivElement>(null);
+  const canvasButton = useRef<HTMLButtonElement>(null);
+  const zoomButton = useRef<HTMLButtonElement>(null);
+  const crosshair = useRef<SVGSVGElement>(null);
   useLayoutEffect(() => {
+    canvasButton.current?.replaceChildren(canvas);
     setZoom(1);
+    setCursor(null);
     viewport.current?.scrollTo(0, 0);
     const observer = new ResizeObserver(([entry]) => setSize(entry.contentRect));
     observer.observe(canvas);
     return () => observer.disconnect();
   }, [canvas]);
+  useLayoutEffect(() => {
+    revealCursor(viewport.current, crosshair.current);
+  }, [cursor, zoom, size, readOnly]);
   const positions = markers(canvas, pins, size, 14);
-  const [cursor, setCursor] = useState<{ x: number; y: number } | null>(null);
+  const center = { x: Math.floor(canvas.width / 2), y: Math.floor(canvas.height / 2) };
   const style = ({ x, y }: { x: number; y: number }) => ({
     left: `${100 * (x + .5) / canvas.width}%`, top: `${100 * (y + .5) / canvas.height}%`,
   });
-  return <div className="rounded-xl border border-slate-700 bg-field">
+  return <div className="rounded-xl border border-slate-700 bg-field" onBlur={e => {
+    if (e.relatedTarget !== canvasButton.current && e.relatedTarget !== zoomButton.current) setCursor(null);
+  }}>
     <div className="flex items-center gap-2 px-3 pt-1 text-xs text-slate-300">
       <span className="font-mono">{canvas.width} × {canvas.height}</span>
       <span className="text-rose-200">{pins.length} / {maxPins} 处</span>
-      <button type="button" aria-pressed={zoom > 1} className="ml-auto min-h-9 px-2 text-indigo-200" onClick={() => setZoom(zoom === 1 ? 2 : 1)}>
+      <button ref={zoomButton} type="button" aria-pressed={zoom > 1} className="ml-auto min-h-9 px-2 text-indigo-200" onClick={() => setZoom(zoom === 1 ? 2 : 1)}>
         {zoom === 1 ? '放大 2×' : '适应宽度'}
       </button>
     </div>
@@ -312,26 +336,31 @@ function Board({ picture: { canvas }, pins, active, moving, readOnly, onPoint, o
       <div style={{ width: `${zoom * 100}%` }} className="relative">
         <button type="button" aria-label="截图画布，方向键定位，回车标记" aria-disabled={readOnly}
           className={`block w-full rounded-lg [&>canvas]:block [&>canvas]:w-full [&>canvas]:rounded-lg ${readOnly ? '' : 'cursor-crosshair'}`}
-          ref={node => { if (node && node.firstChild !== canvas) node.replaceChildren(canvas); }}
-          onBlur={() => setCursor(null)}
+          ref={canvasButton}
+          onFocus={e => {
+            if (!readOnly && e.currentTarget.matches(':focus-visible')) setCursor(pos => pos ?? center);
+          }}
           onKeyDown={e => {
             if (readOnly || !e.key.startsWith('Arrow')) return;
             e.preventDefault();
-            const pos = cursor ?? { x: Math.floor(canvas.width / 2), y: Math.floor(canvas.height / 2) };
             const dx = e.key === 'ArrowLeft' ? -1 : e.key === 'ArrowRight' ? 1 : 0;
             const dy = e.key === 'ArrowUp' ? -1 : e.key === 'ArrowDown' ? 1 : 0;
             const step = e.shiftKey ? 1 : Math.max(1, Math.round(canvas.width / 40));
-            setCursor({ x: Math.min(canvas.width - 1, Math.max(0, pos.x + dx * step)),
-              y: Math.min(canvas.height - 1, Math.max(0, pos.y + dy * step)) });
+            setCursor(pos => {
+              const { x, y } = pos ?? center;
+              return { x: Math.min(canvas.width - 1, Math.max(0, x + dx * step)),
+                y: Math.min(canvas.height - 1, Math.max(0, y + dy * step)) };
+            });
           }}
           onClick={e => {
             if (readOnly) return;
-            const pos = e.detail ? pixel(canvas, canvas.getBoundingClientRect(), e.clientX, e.clientY)
-              : cursor ?? { x: Math.floor(canvas.width / 2), y: Math.floor(canvas.height / 2) };
+            const pos = e.detail ? pixel(canvas, canvas.getBoundingClientRect(), e.clientX, e.clientY) : cursor ?? center;
+            if (!e.detail) revealCursor(viewport.current, crosshair.current);
             if (pos) onPoint(pos.x, pos.y);
-            setCursor(null);
+            setCursor(e.detail ? null : pos);
           }} />
-        {cursor && <Crosshair style={style(cursor)} className="pointer-events-none absolute z-10 size-6 -translate-x-1/2 -translate-y-1/2 text-rose-600 drop-shadow-md" />}
+        {!readOnly && cursor && <Crosshair ref={crosshair} aria-hidden style={style(cursor)}
+          className="pointer-events-none absolute z-10 size-6 -translate-x-1/2 -translate-y-1/2 text-rose-600 drop-shadow-md" />}
         <svg aria-hidden className="pointer-events-none absolute inset-0 size-full overflow-visible">
           {positions.map(({ dot, badge }, i) => <g key={i}>
             <line x1={dot.x} y1={dot.y} x2={badge.x} y2={badge.y} stroke="white" strokeWidth="4" />
