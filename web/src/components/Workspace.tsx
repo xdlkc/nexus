@@ -1,3 +1,4 @@
+import { githubRepositoryLink } from '../api/settings';
 import { deriveTicketStatus, isTicketOpen, type DerivedTicketStatus } from '../ticketViews';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
@@ -833,6 +834,7 @@ export const Workspace: React.FC<WorkspaceProps> = ({
   const botName = overview.config.feishu.bot_name || '奈克斯';
   const brief = channel.kind === 'briefing';
   const name = channelName(channel);
+  const repoLink = channel.kind === 'repo' ? githubRepositoryLink(channel.repo, overview.config.repositories) : null;
   const openTeamDraft = (repo: string, initialTasks: TeamTask[]) => {
     setDraftVersion(version => version + 1);
     navigate({ kind: 'repo', repo, initialTasks });
@@ -1268,7 +1270,7 @@ export const Workspace: React.FC<WorkspaceProps> = ({
         </header>
         {!brief && <div className="channel-header">
           <h1>{name}</h1>
-          {channel.kind === 'repo' && <a className="action" target="_blank" rel="noreferrer" href={'https://github.com/' + channel.repo}>GitHub <ExternalLink /></a>}
+          {repoLink && <a className="action" target="_blank" rel="noreferrer" href={repoLink}>GitHub <ExternalLink /></a>}
           <div className="channel-filters" role="group" aria-label="话题筛选">
             {([{ id: 'all', label: '全部' }, { id: 'running', label: '进行中' }, { id: 'ready', label: '待验收' },
               { id: 'blocked', label: '待拍板' }] as const).map(filter =>

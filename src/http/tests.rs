@@ -154,3 +154,81 @@ async fn settings_merge_independent_tabs_and_reject_stale_same_field_writes() {
     assert_eq!(reply["config"]["default_repo"], "sample/red");
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+#[tokio::test]
+async fn settings_validate_atomically_normalize_github_urls_and_keep_aliases() {
+    let dir = std::env::temp_dir().join(format!("nexus-validation-{}", std::process::id()));
+    let app = test_app(dir.clone());
+    let saved=save_settings(&app,json!({
+        "default_repo":" https://github.com/Acme/tool.git/ ",
+        "github_repos":["https://github.com/Acme/tool?tab=readme","Acme/tool","my_alias"],
+        "agent_identity":{"git_user_name":"Agent","git_user_email":" 123+bot@users.noreply.github.com "},
+    }),StatusCode::OK).await;
+    assert_eq!(saved["config"]["default_repo"], "Acme/tool");
+    assert_eq!(
+        saved["config"]["github"]["repos"],
+        json!(["Acme/tool", "my_alias"])
+    );
+    assert_eq!(
+        saved["config"]["agent_identity"]["git_user_email"],
+        "123+bot@users.noreply.github.com"
+    );
+    let file = dir.join("config.json");
+    let disk = std::fs::read(&file).unwrap();
+    for repo in [
+        "https://example.invalid/owner/demo",
+        "https://github.com/acme/demo/issues",
+        "../repo",
+        "x//y",
+        "owner/",
+        "https://github.com/only",
+        "a b",
+        "git@github.com:a/b",
+        "https://github.com.evil/a/b",
+    ] {
+        for (key, value) in [
+            ("default_repo", json!(repo)),
+            ("github_repos", json!(["x/y", repo])),
+        ] {
+            let result = save_settings(
+                &app,
+                json!({(key):value,"bot_name":"incorrect"}),
+                StatusCode::BAD_REQUEST,
+            )
+            .await;
+            assert_eq!(result["field"], key);
+        }
+    }
+    for email in [
+        "",
+        "qa-not-an-email",
+        "a@",
+        "a b@example.org",
+        "a@b@c",
+        "a@-test.org",
+        "a..b@dev.org",
+        "a@test..com",
+        "a@b\n[core]",
+    ] {
+        let result=save_settings(&app,json!({
+            "default_repo":"changed/repo","agent_identity":{"git_user_name":"Changed","git_user_email":email}
+        }),StatusCode::BAD_REQUEST).await;
+        assert_eq!(result["field"], "agent_identity.git_user_email");
+    }
+    save_settings(
+        &app,
+        json!({"edits":{"agent_identity.git_user_email":{
+            "before":"123+bot@users.noreply.github.com","after":"invalid"
+        }}}),
+        StatusCode::BAD_REQUEST,
+    )
+    .await;
+    assert_eq!(std::fs::read(&file).unwrap(), disk);
+    assert_eq!(
+        handle_get_config(State(app.clone())).await.0,
+        saved["config"]
+    );
+    let alias = save_settings(&app, json!({"default_repo":"my_alias"}), StatusCode::OK).await;
+    assert_eq!(alias["config"]["default_repo"], "my_alias");
+    std::fs::remove_dir_all(dir).unwrap();
+}

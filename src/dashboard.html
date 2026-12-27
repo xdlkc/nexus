@@ -643,12 +643,12 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
               <input type="text" id="cfg-chat-ids" />
             </div>
             <div class="form-group">
-              <label>绑定 GitHub 仓库 (`github.repos`，逗号分隔)</label>
-              <input type="text" id="cfg-github-repos" placeholder="xdlkc/nexus, xdlkc/clipboard-history" />
+              <label>GitHub 仓库（owner/repo 或 GitHub 仓库网址，逗号分隔）</label>
+              <input type="text" id="cfg-github-repos" placeholder="owner/repo, example/service" />
             </div>
             <div class="form-group">
-              <label>默认迭代仓库 (`default_repo`)</label>
-              <input type="text" id="cfg-default-repo" placeholder="xdlkc/nexus" />
+              <label>默认仓库（owner/repo、GitHub 仓库网址或本地别名）</label>
+              <input type="text" id="cfg-default-repo" placeholder="owner/repo" />
             </div>
             <div class="form-group">
               <label>允许的飞书用户 Open ID 白名单 (`allowed_actors`，逗号分隔)</label>
@@ -674,7 +674,7 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
             </div>
             <div class="form-group">
               <label>奈克斯 Git 提交邮箱 (`agent_identity.git_user_email`)</label>
-              <input type="text" id="cfg-git-user-email" placeholder="nexus-agent@users.noreply.github.com" />
+              <input type="email" required id="cfg-git-user-email" placeholder="nexus-agent@users.noreply.github.com" />
             </div>
             <div class="form-group">
               <label>奈克斯独立 GitHub 账号名 (`github.bot_login`)</label>
@@ -1525,6 +1525,16 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
           body: JSON.stringify(payload)
         });
         const data = await response.json().catch(() => null);
+        if (url === '/api/config' && !response.ok && data?.field) {
+          const id = {default_repo:'cfg-default-repo',github_repos:'cfg-github-repos','agent_identity.git_user_email':'cfg-git-user-email'}[data.field];
+          if (id) {
+            const input = document.getElementById(id);
+            input.setCustomValidity(data.error);
+            input.reportValidity();
+            input.addEventListener('input', () => input.setCustomValidity(''), { once:true });
+            return null;
+          }
+        }
         if (response.status === 409 && retry && payload.edits && data?.conflicts) {
           const fields = Object.keys(data.conflicts).join('、');
           if (!confirm('这些字段已被其他页面修改 ' + fields + '。确定使用本页的值，取消则保留草稿。')) return null;
@@ -1677,7 +1687,7 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
         allowed_actors: splitCsv(document.getElementById('cfg-allowed-actors').value),
         agent_identity: {
           git_user_name: document.getElementById('cfg-git-user-name').value.trim() || 'Nexus Agent (奈克斯)',
-          git_user_email: document.getElementById('cfg-git-user-email').value.trim() || 'nexus-agent@users.noreply.github.com',
+          git_user_email: document.getElementById('cfg-git-user-email').value.trim(),
           github_agent_token: document.getElementById('cfg-github-agent-token').value.trim() || null,
           isolate_gh_config: document.getElementById('cfg-isolate-gh-config').value === 'true',
           gws_account: document.getElementById('cfg-gws-account').value.trim() || null,
@@ -1707,6 +1717,8 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
 
     async function saveConfig() {
       if (!configBase) return showToast('请先加载当前配置');
+      const email = document.getElementById('cfg-git-user-email');
+      if (!email.reportValidity()) return;
       const draft = readSettings();
       const edits = {};
       const compare = (key, before, after) => {

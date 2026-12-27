@@ -35,3 +35,34 @@ test('a conflict preserves the draft and requires a decision before comparing ag
   assert.deepEqual(requests[2].default_repo,{before:'lab/other',after:'lab/mine'});
   assert.deepEqual(changes.default_repo,{before:'lab/old',after:'lab/mine'});
 });
+
+test('GitHub URLs normalize once and aliases only link to one known checkout', async () => {
+  const {normalizeRepository, githubRepositoryLink} = await settings;
+  for (const name of ['Lab/tool','https://github.com/Lab/tool',' https://github.com/Lab/tool.git/ ',
+    'https://github.com/Lab/tool?tab=readme','http://www.github.com/Lab/tool#top']) {
+    assert.equal(normalizeRepository(name),'Lab/tool');
+    assert.equal(githubRepositoryLink(name,{}),'https://github.com/Lab/tool');
+  }
+  assert.equal(normalizeRepository('my_alias'),'my_alias');
+  const repos = { local:'/checkout', 'Lab/tool':'/checkout' };
+  assert.equal(githubRepositoryLink('local',repos),'https://github.com/Lab/tool');
+  assert.equal(githubRepositoryLink('local',{...repos,'Other/tool':'/checkout'}),null);
+  assert.equal(githubRepositoryLink('other',repos),null);
+});
+
+test('invalid repository values and emails identify the input to correct before saving', async () => {
+  const {validateSettings,githubRepositoryLink} = await settings;
+  const email = '123+bot@users.noreply.github.com';
+  assert.equal(validateSettings(email,'',['my_alias','Lab/name']),null);
+  for (const value of ['https://example.invalid/owner/demo','https://github.com/org/repo/issues',
+    '../repo','x//y','owner/','https://github.com/only','a b','git@github.com:a/b','https://github.com.evil/a/b']) {
+    assert.equal(validateSettings(email,value,[]).name,'defaultRepo');
+    const issue = validateSettings(email,'Lab/name',['ok/name',value]);
+    assert.equal(issue.name,'githubRepos');
+    assert.match(issue.message,/第 2 项/);
+    assert.equal(githubRepositoryLink(value,{}),null);
+  }
+  for (const value of ['','qa-not-an-email','a@','a b@example.org','a@b@c','a@-test.org','a..b@dev.org','a@test..com','a@b\n[core]']) {
+    assert.equal(validateSettings(value,'Lab/tool',[]).name,'gitUserEmail');
+  }
+});

@@ -46,7 +46,7 @@ import type {
   ThinkEffort,
   Ticket,
 } from './types/nexus';
-import { configEdits, configFields, saveEdits } from './api/settings';
+import { configEdits, configFields, repoHint, saveEdits, validateSettings, type FieldIssue } from './api/settings';
 import { BudgetGovernor } from './components/BudgetGovernor';
 import { StepTimelineItem } from './components/StepBadge';
 import { Toolchain } from './components/Toolchain';
@@ -147,6 +147,7 @@ export default function App() {
 
   // System Config Form
   const configBase = useRef<NexusOverview['config'] | null>(null);
+  const [fieldIssue, setFieldIssue] = useState<FieldIssue | null>(null);
   const [cfgDirty, setCfgDirty] = useState(false);
   const [targetDirty, setTargetDirty] = useState(false);
   const [feishuProfile, setFeishuProfile] = useState('');
@@ -352,6 +353,15 @@ export default function App() {
     await loadOverview();
   };
 
+  useEffect(() => {
+    if (!fieldIssue || pending.has('保存配置')) return;
+    const input = document.querySelector<HTMLInputElement>(`input[name="${fieldIssue.name}"]`);
+    if (input && input.offsetParent) {
+      input.focus();
+      input.scrollIntoView({ block: 'center' });
+    }
+  }, [fieldIssue, settingsSection, pending]);
+
   const handleSaveConfig = async () => {
     if (!overview) return;
     const splitCsv = (s: string) =>
@@ -359,6 +369,12 @@ export default function App() {
         .split(',')
         .map((x) => x.trim())
         .filter(Boolean);
+    const issue = validateSettings(gitUserEmail, defaultRepo, splitCsv(githubRepos));
+    setFieldIssue(issue);
+    if (issue) {
+      location.hash = '#admin/settings/' + (issue.name === 'gitUserEmail' ? 'identity' : 'repos');
+      return;
+    }
     const jevEnabled = jevMode !== 'heuristic';
     if (!configBase.current) return;
     const edits = configEdits(configFields(configBase.current), {
@@ -1213,11 +1229,12 @@ export default function App() {
                         className="form-input"
                       />
                     </FormField>
-                    <FormField label="Git 提交邮箱">
+                    <FormField label="Git 提交邮箱" error={fieldIssue?.name === 'gitUserEmail' ? fieldIssue.message : undefined}>
                       <input
                         type="email" name="gitUserEmail" autoComplete="off" spellCheck={false}
                         value={gitUserEmail}
                         onChange={(e) => {
+                          if (fieldIssue?.name === 'gitUserEmail') setFieldIssue(null);
                           setGitUserEmail(e.target.value);
                           setCfgDirty(true);
                         }}
@@ -1255,22 +1272,24 @@ export default function App() {
                     GitHub 仓库、飞书与钉钉唤醒
                   </h3>
                   <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-                    <FormField label="GitHub 仓库（逗号分隔）">
+                    <FormField label="GitHub 仓库（逗号分隔）" error={fieldIssue?.name === 'githubRepos' ? fieldIssue.message : undefined} hint={repoHint}>
                       <input
                         type="text" name="githubRepos" autoComplete="off" spellCheck={false}
                         value={githubRepos}
                         onChange={(e) => {
+                          if (fieldIssue?.name === 'githubRepos') setFieldIssue(null);
                           setGithubRepos(e.target.value);
                           setCfgDirty(true);
                         }}
                         className="form-input"
                       />
                     </FormField>
-                    <FormField label="默认仓库">
+                    <FormField label="默认仓库" error={fieldIssue?.name === 'defaultRepo' ? fieldIssue.message : undefined} hint={repoHint}>
                       <input
                         type="text" name="defaultRepo" autoComplete="off" spellCheck={false}
                         value={defaultRepo}
                         onChange={(e) => {
+                          if (fieldIssue?.name === 'defaultRepo') setFieldIssue(null);
                           setDefaultRepo(e.target.value);
                           setCfgDirty(true);
                         }}
@@ -1794,13 +1813,17 @@ const KpiCard: React.FC<{
   </div>
 );
 
-const FormField: React.FC<{ label: string; children: React.ReactNode }> = ({ label, children }) => {
+const FormField: React.FC<{ label: string; children: React.ReactNode; hint?: string; error?: string }> = ({ label, children, hint, error }) => {
   const id = React.useId();
   return <div className="min-w-0 space-y-1.5">
     <label htmlFor={id} className="block text-xs font-medium text-slate-300">{label}</label>
     <div className="[&_.form-input]:w-full [&_.form-input]:px-3 [&_.form-input]:py-2 [&_.form-input]:rounded-xl [&_.form-input]:bg-field [&_.form-input]:border [&_.form-input]:border-slate-800 [&_.form-input]:text-xs [&_.form-input]:text-slate-100 [&_.form-input:focus]:border-indigo-500/60 [&_.form-input:focus]:outline-none">
-      {React.isValidElement<{ id?: string }>(children) ? React.cloneElement(children, { id }) : children}
+      {React.isValidElement<React.HTMLAttributes<HTMLElement>>(children) ? React.cloneElement(children, {
+        id, 'aria-invalid': error ? true : undefined, 'aria-describedby': error || hint ? id + '-detail' : undefined,
+      }) : children}
     </div>
+    {(error || hint) && <p role={error ? 'alert' : undefined} id={id + '-detail'}
+      className={error ? 'text-xs text-rose-300' : 'text-xs text-slate-400'}>{error || hint}</p>}
   </div>;
 };
 

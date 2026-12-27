@@ -72,3 +72,47 @@ export async function saveEdits(edits: Edits, confirm: (message: string) => bool
     return data.config;
   }
 }
+
+export const repoHint = '支持 owner/repo、GitHub 仓库网址或本地仓库别名';
+
+// Parse only repository roots. Preserve spelling and the case of checkout keys.
+export function normalizeRepository(input: string): string | null {
+  const raw = input.trim();
+  const url = /^https?:\/\/(?:www\.)?github\.com\/([^?#]+)(?:[?#].*)?$/i.exec(raw);
+  const name = url ? url[1].replace(/\/$/, '').replace(/\.git$/, '') : raw;
+  const parts = name.split('/');
+  if (parts.length > 2 || (url && parts.length !== 2)) return null;
+  return parts.every(part => /^[a-zA-Z0-9._-]+$/.test(part) && part !== '.' && part !== '..') ? name : null;
+}
+
+export function githubRepositoryLink(input: string, repositories: Record<string, string>): string | null {
+  let repo = normalizeRepository(input);
+  if (!repo) return null;
+  if (!repo.includes('/')) {
+    const checkout = repositories[repo];
+    if (!checkout) return null;
+    const matches = Object.keys(repositories).filter(key =>
+      repositories[key] === checkout && key.includes('/') && normalizeRepository(key) === key);
+    if (matches.length !== 1) return null;
+    repo = matches[0];
+  }
+  return `https://github.com/${repo}`;
+}
+
+export function validCommitEmail(input: string): boolean {
+  const email = input.trim();
+  const [local, host, extra] = email.split('@');
+  return email.length <= 254 && extra === undefined && !!host && local.length <= 64 &&
+    /^[a-zA-Z0-9.!#$%&'*+/=?^_`{|}~-]+$/.test(local) && local.split('.').every(Boolean) &&
+    host.split('.').every(label => label.length <= 63 && /^[a-zA-Z0-9-]+$/.test(label) &&
+      !label.startsWith('-') && !label.endsWith('-'));
+}
+
+export type FieldIssue = { name: 'gitUserEmail' | 'defaultRepo' | 'githubRepos'; message: string };
+
+export function validateSettings(email: string, repo: string, repos: string[]): FieldIssue | null {
+  if (!validCommitEmail(email)) return { name: 'gitUserEmail', message: '请输入有效的 Git 提交邮箱，例如 name@example.com' };
+  if (repo.trim() && !normalizeRepository(repo)) return { name: 'defaultRepo', message: `仓库格式无效。${repoHint}` };
+  const index = repos.findIndex(item => !normalizeRepository(item));
+  return index < 0 ? null : { name: 'githubRepos', message: `第 ${index + 1} 项格式无效。${repoHint}` };
+}

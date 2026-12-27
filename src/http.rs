@@ -558,13 +558,16 @@ async fn handle_update_config(
     Json(payload): Json<UpdateConfigPayload>,
 ) -> (StatusCode, Json<serde_json::Value>) {
     let mut current = app.config.lock().unwrap();
-    let payload = match payload.edits {
+    let mut payload = match payload.edits {
         Some(edits) => match settings::apply_edits(&current, edits) {
             Ok(patch) => patch,
             Err(error) => return error,
         },
         None => payload,
     };
+    if let Err(error) = settings::validate(&mut payload) {
+        return error;
+    }
     let mut cfg = current.clone();
     if let Some(name) = payload.bot_name
         && !name.is_empty()

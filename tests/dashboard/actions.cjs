@@ -76,7 +76,7 @@ test('embedded settings protect the original draft across polling and conflicts'
     return Response.json({ok:false,conflicts:{'agent_identity.git_user_name':'new'}}, {status:409});
   });
   const fields = {};
-  context.document.getElementById = id => fields[id] ||= {value:''};
+  context.document.getElementById = id => fields[id] ||= {value:'',reportValidity:()=>true};
   context.confirm = () => false;
   vm.runInContext("latestOverview={config:{}}; configBase=readSettings(); configDirty=true;", context);
   fields['cfg-git-user-name'].value = 'mine';
