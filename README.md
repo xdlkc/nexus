@@ -12,6 +12,8 @@ Nexus unifies messaging channels (Feishu, DingTalk, Telegram, Slack, WeChat), co
 
 Start the daemon from the repository root and open the [workspace](http://127.0.0.1:3082/). **交接简报** brings questions, blockers, pending reviews and recent results together. Choose **直接回答** to edit a proposed answer or write your own, then confirm to resume only that ticket. **只标已读** updates this browser's reading history without starting work.
 
+You can visit Settings and return to the workspace in the same tab. Reopen the new-task composer or return to a channel to find the draft text for its repository. If you were editing a plan item, its progress editor reopens with your edits. Sending or clearing a task and saving or discarding a plan edit clears the corresponding draft. Reloading the page starts with empty drafts.
+
 Use **拆开跟进** to split one request into 2–8 items. Set follow-up dates, record results, and reopen the plan next week with **打开托付**. No repository or model is required to keep a plan. With a configured repository, preview and dispatch selected items as independent tickets, then answer or resume just one. [Work plans and API (Chinese)](docs/010-work-plans.md)
 
 Select a passage in a question or report and choose **只问一下**. On a phone, tap **换一句** to pick the passage. Check the original request or the last confirmed reply locally. **问模型** sends limited report excerpts and your question to the configured router model, including the last model exchange on follow-up. Closing the panel discards the discussion in Nexus. **带回这一句** opens an editable draft. Only confirmation resumes the ticket, including a completed one, and subsequent results may reach its original channel. An empty briefing offers **试试「只问一下」** without a model or repository.

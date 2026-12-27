@@ -54,7 +54,8 @@ import { RepoLessons } from './components/RepoLessons';
 import { WorkspaceProfiles } from './components/WorkspaceProfiles';
 import { SearchableSelect } from './components/SearchableSelect';
 import { SignalInbox } from './components/SignalInbox';
-import { Workspace } from './components/Workspace';
+import { Workspace, type ComposerState } from './components/Workspace';
+import type { PlanProgressDraft } from './components/WorkPlans';
 import { Brand, Breadcrumb, Modal, NavItem, PageHeading } from './components/WorkspaceShell';
 import {
   DEFAULT_TICKET_FILTERS,
@@ -88,6 +89,9 @@ export default function App() {
   const currentTab = adminTabs.find(tab => tab.id === page) ?? adminTabs[0];
   const activeTab = currentTab.id;
   const settingsSection = settingsSections.find(item => item.id === section)?.id ?? 'budget';
+  // These drafts belong to the tab and outlive the workspace route.
+  const [composer, setComposer] = useState<ComposerState>({ repo: '', drafts: new Map(), sending: false });
+  const [planDraft, setPlanDraft] = useState<PlanProgressDraft | null>(null);
   const [identityStatus, setIdentityStatus] = useState<IdentityStatusResponse | null>(null);
   const [identityLoading, setIdentityLoading] = useState(false);
   const [identityError, setIdentityError] = useState<string | null>(null);
@@ -496,6 +500,10 @@ export default function App() {
       ) : viewMode === 'workspace' ? (
         <Workspace
           overview={overview}
+          composerState={composer}
+          setComposerState={setComposer}
+          planDraft={planDraft}
+          setPlanDraft={setPlanDraft}
           harnessCatalogs={harnessCatalogs}
           onRefresh={loadOverview}
           onOpenSwitchModal={openSwitchModal}
