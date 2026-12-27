@@ -26,9 +26,22 @@ pub fn pop_next_effect_at(engine: &mut Engine, now_ms: i64) -> Option<Effect> {
             return false;
         }
         match &effect.kind {
-            EffectKind::LaunchAssignment { ticket_id, .. }
-            | EffectKind::DeliverInputs { ticket_id, .. } => {
+            EffectKind::LaunchAssignment { ticket_id, .. } => {
                 engine.state.dependencies_satisfied(ticket_id)
+            }
+            EffectKind::DeliverInputs {
+                ticket_id,
+                assignment_id,
+                ..
+            } => {
+                engine.state.dependencies_satisfied(ticket_id)
+                    && !engine.state.effects.iter().any(|queued| {
+                        // The retry will pick up these inputs when building its prompt.
+                        queued.retry_after_ms.is_some()
+                            && matches!(&queued.kind, EffectKind::LaunchAssignment {
+                                ticket_id: retry_ticket, assignment_id: retry_assignment,
+                            } if retry_ticket == ticket_id && retry_assignment == assignment_id)
+                    })
             }
             EffectKind::RunEval { .. } | EffectKind::SendOutbox { .. } => true,
         }

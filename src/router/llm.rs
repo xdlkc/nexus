@@ -105,6 +105,10 @@ pub trait LlmClient: Send + Sync {
     ) -> impl std::future::Future<Output = anyhow::Result<LlmCompletionResponse>> + Send;
 }
 
+#[derive(Debug, thiserror::Error)]
+#[error("{0} is not configured")]
+pub struct MissingLlmApiKey(pub &'static str);
+
 /// Maps `ThinkEffort` to an Anthropic extended-thinking token budget.
 pub fn anthropic_thinking_budget(effort: ThinkEffort) -> Option<u32> {
     match effort {
@@ -289,7 +293,8 @@ impl HttpLlmClient {
     ) -> anyhow::Result<LlmCompletionResponse> {
         let api_key = override_api_key
             .or(self.anthropic_api_key.as_deref())
-            .ok_or_else(|| anyhow::anyhow!("ANTHROPIC_API_KEY is not configured"))?;
+            .filter(|key| !key.trim().is_empty())
+            .ok_or(MissingLlmApiKey("ANTHROPIC_API_KEY"))?;
 
         let mut system_prompts = Vec::new();
         let mut messages = Vec::new();
@@ -447,7 +452,8 @@ impl HttpLlmClient {
     ) -> anyhow::Result<LlmCompletionResponse> {
         let api_key = override_api_key
             .or(self.openai_api_key.as_deref())
-            .ok_or_else(|| anyhow::anyhow!("OPENAI_API_KEY is not configured"))?;
+            .filter(|key| !key.trim().is_empty())
+            .ok_or(MissingLlmApiKey("OPENAI_API_KEY"))?;
         let requires_reasoning_content = resolved
             .map(|r| r.requires_reasoning_content)
             .unwrap_or_else(|| req.provider == "hub" || req.model.contains("deepseek"));

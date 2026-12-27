@@ -114,6 +114,18 @@ impl Engine {
     ) {
         let key_str = key.into();
         if let Some(existing) = self.state.effects.iter_mut().find(|e| e.key == key_str) {
+            if matches!(
+                (&existing.kind, &kind),
+                (
+                    EffectKind::LaunchAssignment { assignment_id: previous, .. },
+                    EffectKind::LaunchAssignment { assignment_id: next, .. },
+                ) if previous != next
+            ) {
+                existing.attempts = 0;
+                existing.last_error = None;
+                existing.created_at = now.to_owned();
+                existing.retry_after_ms = None;
+            }
             if let (
                 EffectKind::DeliverInputs {
                     input_ids: existing_ids,

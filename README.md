@@ -110,6 +110,7 @@ flowchart TD
 4. **Dual-Mode Web Console (`127.0.0.1:3082`)**
    - Built with **React 19 + TypeScript + Vite + Tailwind CSS v4** (`web/`):
      - **Collaborative Workspace (`#workspace`, default)**: Slack-style channel view (`Inbox`, `General`, `Active`, per-repository `#repo` channels, per-source channels), status filters, inline engine/model/think picker (`POST /api/triggers`), and a slide-over Thread + Worker Trace Drawer.
+     - For workspace tickets, missing model credentials or an unavailable CLI are reported when no fallback can run. Temporary execution errors retry with backoff. If the retries end in failure, the briefing and topic show the outcome and release the ticket from the active count. After fixing the problem, open the topic and use **Switch model** to dispatch it again. You can keep the current model.
      - **Control Plane Admin (`#admin`)**: Ticket dashboard with mid-flight hot-switching, live Worker Trace studio (`.nexus/traces/*.jsonl`), conversation stream, Dual-Engine Router & Jev tester, `MEMORY.md` editor, identity isolation matrix, and toolchain configuration.
 
 ---
