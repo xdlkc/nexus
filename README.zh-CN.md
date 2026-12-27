@@ -152,6 +152,8 @@ GH_CONFIG_DIR="$PWD/.nexus/agent-home/gh" gh auth login -h github.com -p https -
 - `nexus status --api-url http://127.0.0.1:3082`：查询运行中守护进程的实时状态。
 - `nexus worker report|read|handback|switch-target`：供 Worker Harness 通过 `nexus-worker` 回调控制面。
 
+在 **模型与路由**（`#admin/settings/models`）中，聚焦选择控件后按 Enter 打开搜索框，用 ↑ 和 ↓ 切换高亮候选。辅助技术可识别高亮候选和当前值。按 Enter 确认，或按 Esc 取消并将焦点移回选择控件。
+
 ---
 
 ## 开发与测试

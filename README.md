@@ -153,6 +153,8 @@ Useful CLI subcommands:
 - `nexus status --api-url http://127.0.0.1:3082`: Query live state from a running daemon.
 - `nexus worker report|read|handback|switch-target`: Callback commands used by worker harnesses via `nexus-worker`.
 
+In **Models & Routing** (`#admin/settings/models`), press Enter on a selector to open its search box. Use ↑ and ↓ to move between candidates. Assistive technology can identify the highlighted candidate and the current value. Press Enter to confirm or Escape to cancel and return focus to the selector.
+
 ---
 
 ## Testing
