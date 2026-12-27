@@ -48,6 +48,7 @@ import { ApprovalInbox } from './ApprovalInbox';
 import { StepTimelineItem } from './StepBadge';
 import { TicketDependencies } from './TicketDependencies';
 import { WorktreeReview } from './WorktreeReview';
+import type { PlanProgressDraft } from './WorkPlans';
 
 const TeamDispatch = React.lazy(() => import('./TeamDispatch').then(module => ({ default: module.TeamDispatch })));
 const WorkPlans = React.lazy(() => import('./WorkPlans'));
@@ -107,8 +108,18 @@ interface ConversationThread {
   isOpen: boolean;
 }
 
+export interface ComposerState {
+  repo: string;
+  drafts: Map<string, string>;
+  sending: boolean;
+}
+
 interface WorkspaceProps {
   overview: NexusOverview;
+  composerState: ComposerState;
+  setComposerState: React.Dispatch<React.SetStateAction<ComposerState>>;
+  planDraft: PlanProgressDraft | null;
+  setPlanDraft: (draft: PlanProgressDraft | null) => void;
   harnessCatalogs: Record<string, HarnessCatalog>;
   onRefresh: () => Promise<void>;
   onOpenSwitchModal: (ticket: Ticket) => void;
@@ -121,6 +132,10 @@ interface WorkspaceProps {
 
 export const Workspace: React.FC<WorkspaceProps> = ({
   overview,
+  composerState,
+  setComposerState,
+  planDraft,
+  setPlanDraft,
   harnessCatalogs,
   onRefresh,
   onOpenSwitchModal,
@@ -164,11 +179,10 @@ export const Workspace: React.FC<WorkspaceProps> = ({
   const [expandedLongRoots, setExpandedLongRoots] = useState<Record<string, boolean>>({});
 
   // Main Composer state
-  const [composerText, setComposerText] = useState('');
-  const [plans, setPlans] = useState<{ source?: string; id?: string } | null>(null);
-  const [composerRepo, setComposerRepo] = useState(() => overview.config.default_repo || workspaceRepos(overview)[0]);
+  const [plans, setPlans] = useState<{ source?: string; id?: string; composerRepo?: string } | null>(
+    () => planDraft ? {} : null,
+  );
   const [composerError, setComposerError] = useState('');
-  const [composerSending, setComposerSending] = useState(false);
   const [showEnginePicker, setShowEnginePicker] = useState(false);
   const [overrideHarness, setOverrideHarness] = useState<string>('');
   const [overrideModel, setOverrideModel] = useState<string>('');
@@ -180,6 +194,7 @@ export const Workspace: React.FC<WorkspaceProps> = ({
   const [replyError, setReplyError] = useState<{ key: string; message: string } | null>(null);
   const [replySending, setReplySending] = useState(false);
 
+  const workspaceRef = useRef<HTMLDivElement>(null);
   const feedEndRef = useRef<HTMLDivElement>(null);
   const feedScrollRef = useRef<HTMLDivElement>(null);
   const threadEndRef = useRef<HTMLDivElement>(null);
@@ -187,6 +202,22 @@ export const Workspace: React.FC<WorkspaceProps> = ({
   const prevChannelSignatureRef = useRef<string>('');
 
   const configuredRepos = useMemo(() => workspaceRepos(overview), [overview]);
+  const composerRepo = channel.kind === 'repo' ? channel.repo :
+    configuredRepos.includes(composerState.repo) ? composerState.repo : overview.config.default_repo || configuredRepos[0];
+  const composerText = composerState.drafts.get(composerRepo) ?? '';
+  const composerSending = composerState.sending;
+
+  function updateComposer(repo: string, update: (text: string) => string) {
+    setComposerState(current => {
+      const previous = current.drafts.get(repo) ?? '';
+      const text = update(previous);
+      if (text === previous) return current;
+      const drafts = new Map(current.drafts);
+      if (text) drafts.set(repo, text);
+      else drafts.delete(repo);
+      return { ...current, drafts };
+    });
+  }
 
   function navigate(next: Channel) {
     selectChannel(next);
@@ -252,12 +283,9 @@ export const Workspace: React.FC<WorkspaceProps> = ({
   }, [overview]);
 
   useEffect(() => {
-    if (channel.kind === 'repo') {
-      setComposerRepo(channel.repo);
-    } else if (overview?.config?.default_repo && !configuredRepos.includes(composerRepo)) {
-      setComposerRepo(overview.config.default_repo);
-    }
-  }, [channel, overview?.config?.default_repo, configuredRepos, composerRepo]);
+    if (channel.kind !== 'repo') return;
+    setComposerState(current => current.repo === channel.repo ? current : { ...current, repo: channel.repo });
+  }, [channel, setComposerState]);
 
   // Build conversation threads from EngineState
   const allThreads = useMemo<ConversationThread[]>(() => {
@@ -748,10 +776,10 @@ export const Workspace: React.FC<WorkspaceProps> = ({
   const handleSendMainMessage = async () => {
     const trimmed = composerText.trim();
     if (!trimmed || composerSending) return;
+    const origin = location.hash;
     setComposerError('');
-    setComposerSending(true);
+    setComposerState(current => ({ ...current, sending: true }));
     try {
-      const targetRepo = channel.kind === 'repo' ? channel.repo : composerRepo;
       const inlineTarget = overrideHarness
         ? {
             harness: overrideHarness,
@@ -762,17 +790,19 @@ export const Workspace: React.FC<WorkspaceProps> = ({
 
       await sendWorkspaceMessage({
         text: trimmed,
-        repo: targetRepo,
+        repo: composerRepo,
         actorId: defaultActorId,
         inlineTarget,
       });
-      setComposerText((current) => current === composerText ? '' : current);
-      if (channel.kind === 'briefing') {
-        navigate({ kind: 'general' });
-      } else if (channel.kind === 'inbox' || (channel.kind === 'source' && channel.source !== 'web')) {
-        navigate({ kind: 'repo', repo: targetRepo });
+      updateComposer(composerRepo, current => current === composerText ? '' : current);
+      if (workspaceRef.current && location.hash === origin) {
+        if (channel.kind === 'briefing') {
+          navigate({ kind: 'general' });
+        } else if (channel.kind === 'inbox' || (channel.kind === 'source' && channel.source !== 'web')) {
+          navigate({ kind: 'repo', repo: composerRepo });
+        }
       }
-      onNotify(`已发送到 #${shortRepoName(targetRepo)}，奈克斯正在后台接单处理`);
+      onNotify(`已发送到 #${shortRepoName(composerRepo)}，奈克斯正在后台接单处理`);
       await onRefresh();
       requestAnimationFrame(() => {
         feedEndRef.current?.scrollIntoView({ behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'instant' : 'smooth' });
@@ -780,7 +810,7 @@ export const Workspace: React.FC<WorkspaceProps> = ({
     } catch (err) {
       setComposerError(`发送失败，${err instanceof Error ? err.message : '未知错误'}`);
     } finally {
-      setComposerSending(false);
+      setComposerState(current => ({ ...current, sending: false }));
     }
   };
 
@@ -859,7 +889,7 @@ export const Workspace: React.FC<WorkspaceProps> = ({
         { label: '整理今日进展', text: '帮我总结一下当前仓库最近的工单进展和待办事项。' },
       ].map(chip => (
         <button key={chip.label} type="button" onClick={() => {
-          setComposerText(prev => prev.trim() ? prev + '\n' + chip.text : chip.text);
+          updateComposer(composerRepo, prev => prev.trim() ? prev + '\n' + chip.text : chip.text);
           composerInput.current?.focus();
         }}>{chip.label}</button>
       ))}
@@ -924,7 +954,10 @@ export const Workspace: React.FC<WorkspaceProps> = ({
         ref={composerInput} rows={brief ? 5 : 2}
         aria-label="发送新任务"
         value={composerText}
-        onChange={(e) => setComposerText(e.target.value)}
+        onChange={e => {
+          const text = e.target.value;
+          updateComposer(composerRepo, () => text);
+        }}
         onKeyDown={(e) => {
           if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
             e.preventDefault();
@@ -939,8 +972,11 @@ export const Workspace: React.FC<WorkspaceProps> = ({
         <label>
           <GitBranch size={15} />
           <select aria-label="任务仓库" disabled={channel.kind === 'repo'}
-            value={channel.kind === 'repo' ? channel.repo : composerRepo}
-            onChange={e => setComposerRepo(e.target.value)}>
+            value={composerRepo}
+            onChange={e => {
+              const repo = e.target.value;
+              setComposerState(current => ({ ...current, repo }));
+            }}>
             {configuredRepos.map(repo => <option key={repo}>{repo}</option>)}
           </select>
         </label>
@@ -951,7 +987,7 @@ export const Workspace: React.FC<WorkspaceProps> = ({
         </button>
         {overview.plans && composerText.trim() && (
           <button type="button" className="action split-task" disabled={composerSending}
-            onClick={() => setPlans({ source: composerText })}><ListChecks />拆成多件</button>
+            onClick={() => setPlans({ source: composerText, composerRepo })}><ListChecks />拆成多件</button>
         )}
         <button type="button" className="primary" aria-label="发送给奈克斯" title="Enter 发送，Shift + Enter 换行"
           disabled={!composerText.trim() || composerSending} onClick={handleSendMainMessage}>
@@ -1237,7 +1273,7 @@ export const Workspace: React.FC<WorkspaceProps> = ({
   );
 
   return (
-    <div className="workspace">
+    <div className="workspace" ref={workspaceRef}>
       {!collapsed && <aside className="rail">{rail}</aside>}
       {mobileSidebarOpen && <Modal label="工作台导航" className="nav-sheet" onClose={() => setMobileSidebarOpen(false)}>
         <div className="rail">{rail}
@@ -1421,18 +1457,19 @@ export const Workspace: React.FC<WorkspaceProps> = ({
           <button type="button" className="icon-btn" aria-label="关闭新建任务" onClick={() => setNewTask(false)}><X /></button>
         </div>
         {composer}
-        <p className="px-5 pb-4 text-xs text-muted">Enter 发送，Shift + Enter 换行。关闭后在当前工作台保留草稿。</p>
+        <p className="px-5 pb-4 text-xs text-muted">Enter 发送，Shift + Enter 换行。当前标签页按仓库保留草稿。</p>
       </Modal>}
       {tool && <ToolDialog tool={tool} rows={rows} overview={overview} onPlans={setPlans} onAsk={setAsking}
         onTool={setTool} onUse={openTeamDraft} onRefresh={onRefresh}
         onOpen={id => { setDrawerTab('thread'); setActiveThreadKey(id); }} />}
-      {plans && overview && (
+      {plans && (
         <React.Suspense fallback={<p role="status">正在打开多件托付…</p>}>
-          <WorkPlans initial={plans} overview={overview} rows={rowsById} onRefresh={onRefresh}
+          <WorkPlans initial={plans} draft={planDraft} onDraft={setPlanDraft}
+            overview={overview} rows={rowsById} onRefresh={onRefresh}
             onClose={() => setPlans(null)}
             onSaved={source => {
-              if (source === plans.source && source === composerText) {
-                setComposerText('');
+              if (plans?.composerRepo && source === plans.source) {
+                updateComposer(plans.composerRepo, current => current === source ? '' : current);
                 setNewTask(false);
               }
             }}

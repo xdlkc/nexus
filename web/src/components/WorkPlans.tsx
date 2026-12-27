@@ -2,14 +2,24 @@ import { useEffect, useRef, useState } from 'react';
 import { ArrowLeft, ArrowRight, Check, ChevronRight, Copy, ListChecks, PencilLine, Plus, Send, Undo2, X } from 'lucide-react';
 import type { BriefRow } from '../api/briefing';
 import { canDispatchTeam, teamPresets } from '../api/dependencies';
-import { dispatchItems, editItem, lastDecision, listPlans, localDay, previewDispatch, progressText, readPlan,
-  ticketStatus, when, type Dispatch, type Plan, type PlanSummary } from '../api/plans';
+import { dispatchItems, editItem, lastDecision, listPlans, localDay, previewDispatch, progressText, readPlan, sameEntry,
+  ticketStatus, when, type Dispatch, type Entry, type Plan, type PlanSummary } from '../api/plans';
 import { usePolling } from '../api/usePolling';
 import type { NexusOverview } from '../types/nexus';
 import { action, CreatePlan, EditPlanItem, input, panel, primary, small } from './PlanEditor';
 
+export interface PlanProgressDraft {
+  plan: Plan;
+  index: number;
+  entry: Entry;
+  saving?: boolean;
+  error?: string;
+}
+
 interface Props {
   initial: { source?: string; id?: string };
+  draft: PlanProgressDraft | null;
+  onDraft: (draft: PlanProgressDraft | null) => void;
   overview: NexusOverview;
   rows: Map<string, BriefRow>;
   onClose: () => void;
@@ -19,25 +29,41 @@ interface Props {
   onAnswer: (row: BriefRow) => void;
 }
 
-type Page = 'new' | 'list' | 'view' | 'dispatch' | 'summary' | number;
+type Page = 'new' | 'list' | 'view' | 'dispatch' | 'summary';
 
-export default function WorkPlans({ initial, overview, rows, onClose, onSaved, onOpen, onAnswer, onRefresh }: Props) {
+export default function WorkPlans({ initial, draft, onDraft, overview, rows, onClose, onSaved, onOpen, onAnswer, onRefresh }: Props) {
   const dialog = useRef<HTMLDialogElement>(null);
   const body = useRef<HTMLDivElement>(null);
-  const [page, setPage] = useState<Page>(initial.source !== undefined ? 'new' : 'list');
+  const [view, setPage] = useState<Page>(initial.source !== undefined ? 'new' : 'list');
   const [source, setSource] = useState(initial.source ?? '');
-  const [plan, setPlan] = useState<Plan>();
-  const [busy, setBusy] = useState(false);
-  const [dirty, setDirty] = useState(false);
+  const [viewedPlan, setPlan] = useState<Plan>();
+  const [working, setBusy] = useState(false);
+  const [newPlanDirty, setDirty] = useState(false);
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
   const digest = overview.plans;
+  const page = draft ? 'edit' : view;
+  const plan = draft?.plan ?? viewedPlan;
+  const busy = working || draft?.saving;
+  const dirty = draft ? !sameEntry(draft.plan.items[draft.index].current, draft.entry) : newPlanDirty;
   const { data, error: listError, refresh } = usePolling(page === 'new' ? null : String(digest?.revision), loadList, false);
   const stale = plan && page !== 'list' && page !== 'new' && data?.some(p => p.id === plan.id && p.revision > plan.revision);
   const canLeave = () => !busy && (!dirty || window.confirm('还有未保存的修改，确定放弃吗？'));
-  const close = () => { if (canLeave()) onClose(); };
-  const go = (next: Page) => {
+  const close = () => {
     if (!canLeave()) return;
+    onDraft(null);
+    onClose();
+  };
+  const go = (next: Page | number) => {
+    if (!canLeave()) return;
+    if (typeof next === 'number') {
+      if (plan) onDraft({ plan, index: next, entry: plan.items[next].current });
+      return;
+    }
+    if (draft) {
+      setPlan(draft.plan);
+      onDraft(null);
+    }
     setPage(next);
     setDirty(false);
     setNotice('');
@@ -47,6 +73,7 @@ export default function WorkPlans({ initial, overview, rows, onClose, onSaved, o
 
   async function load(id: string) {
     if (!canLeave()) return;
+    onDraft(null);
     setBusy(true);
     setError('');
     try {
@@ -72,34 +99,40 @@ export default function WorkPlans({ initial, overview, rows, onClose, onSaved, o
     opened.current = true;
   }, []);
   const complete = plan?.items.every(item => item.current.done);
-  useEffect(() => { body.current?.scrollTo({ top: 0 }); }, [page, error, plan?.id, complete]);
+  const editIndex = draft?.index;
+  const shownError = draft ? draft.error : error;
+  useEffect(() => { body.current?.scrollTo({ top: 0 }); }, [page, editIndex, shownError, plan?.id, complete]);
   useEffect(() => {
     if (stale) body.current?.scrollTo({ top: 0 });
   }, [stale]);
 
   async function save(task: () => Promise<Plan>, message: string) {
     if (busy || stale) return;
-    setBusy(true);
+    if (draft) onDraft({ ...draft, saving: true, error: '' });
+    else setBusy(true);
     setError('');
     try {
       const saved = await task();
       if (page === 'new') onSaved(saved.source);
+      if (draft) onDraft(null);
       setPlan(saved);
       setNotice(message);
       setDirty(false);
       setPage('view');
       void onRefresh();
     } catch (e) {
-      setError(e instanceof Error ? e.message : '保存失败，请重试');
+      const message = e instanceof Error ? e.message : '保存失败，请重试';
+      if (draft) onDraft({ ...draft, saving: false, error: message });
+      else setError(message);
       void refresh();
       void onRefresh();
     } finally {
-      setBusy(false);
+      if (!draft) setBusy(false);
     }
   }
 
-  const title = typeof page === 'number' ? '改期与进展' :
-    { list: '多件托付', new: '一句话托付多件事', view: '多件托付', dispatch: '选择派发', summary: '进展清单' }[page];
+  const title = { list: '多件托付', new: '一句话托付多件事', view: '多件托付',
+    edit: '改期与进展', dispatch: '选择派发', summary: '进展清单' }[page];
   const back = page === 'view' || page === 'new' ? 'list' : 'view';
   const hasBack = page !== 'list' && (page !== 'new' || !!digest?.revision);
 
@@ -115,7 +148,7 @@ export default function WorkPlans({ initial, overview, rows, onClose, onSaved, o
         <button type="button" aria-label="关闭多件托付" disabled={busy} className={action + ' ml-auto'} onClick={close}><X className="size-5" /></button>
       </header>
       <div className="min-h-0 overflow-y-auto p-3 sm:p-5" ref={body}>
-        {error && <p role="alert" className="mb-3 text-sm text-rose-200">{error}</p>}
+        {shownError && <p role="alert" className="mb-3 text-sm text-rose-200">{shownError}</p>}
         {listError && page !== 'new' && <p role="alert" className="mb-3 text-sm text-amber-200">{listError} <button type="button" className={action} onClick={() => void refresh()}>重试</button></p>}
         {stale && plan && <div role="alert" className="mb-3 flex flex-wrap items-center justify-between gap-2 rounded-lg bg-amber-300/10 px-3 py-2 text-sm text-amber-100">
           托付已在别处更新。{dirty && '请先复制修改，再读取最新记录。'}
@@ -126,7 +159,8 @@ export default function WorkPlans({ initial, overview, rows, onClose, onSaved, o
           {page === 'new' && <CreatePlan initial={source} onDirty={setDirty} onSave={save} />}
           {plan && page === 'view' && <PlanView plan={plan} rows={rows} overview={overview} notice={notice}
             onOpen={onOpen} onAnswer={onAnswer} go={go} save={save} stale={!!stale} />}
-          {plan && typeof page === 'number' && <EditPlanItem plan={plan} index={page} onDirty={setDirty} onSave={save} stale={!!stale} />}
+          {draft && <EditPlanItem plan={draft.plan} index={draft.index} entry={draft.entry}
+            onChange={entry => onDraft({ ...draft, entry })} onSave={save} stale={!!stale} />}
           {plan && page === 'dispatch' && <DispatchPlan plan={plan} overview={overview} stale={!!stale}
             onSend={request => void save(() => dispatchItems(plan, request), '已为选中的 ' + request.items.length + ' 件事分别建单，执行进度见下方工单。')} />}
           {plan && page === 'summary' && <Progress plan={plan} overview={overview} rows={rows} stale={!!stale} />}
@@ -197,7 +231,7 @@ function availableRepos(overview: NexusOverview) {
 
 function PlanView({ plan, rows, overview, onOpen, onAnswer, go, save, notice, stale }:
   Pick<Props, 'overview' | 'rows' | 'onOpen' | 'onAnswer'> & {
-    plan: Plan; go: (next: Page) => void; notice: string; stale: boolean;
+    plan: Plan; go: (next: Page | number) => void; notice: string; stale: boolean;
     save: (task: () => Promise<Plan>, message: string) => void;
   }) {
   const done = plan.items.filter(item => item.current.done).length;

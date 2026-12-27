@@ -105,13 +105,12 @@ export function CreatePlan({ initial, onDirty, onSave }: FormProps & { initial: 
   </form>;
 }
 
-export function EditPlanItem({ plan, index, onDirty, onSave, stale }: FormProps & { plan: Plan; index: number }) {
+export function EditPlanItem({ plan, index, entry, onChange, onSave, stale }: Omit<FormProps, 'onDirty'> & {
+  plan: Plan; index: number; entry: Entry; onChange: (entry: Entry) => void;
+}) {
   const item = plan.items[index];
-  const [entry, setEntry] = useState(item.current);
   function update(patch: Partial<Entry>) {
-    const next = { ...entry, ...patch };
-    setEntry(next);
-    onDirty(!sameEntry(item.current, next));
+    onChange({ ...entry, ...patch });
   }
   return <form className="space-y-4" onSubmit={e => {
     e.preventDefault();
