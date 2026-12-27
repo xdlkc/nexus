@@ -205,24 +205,31 @@ mod tests {
                 &dir,
                 bin,
                 if bin == "lark-cli" {
-                    "/bin/sleep 10"
+                    "exec /bin/sleep 10"
                 } else {
                     "echo 'v1'"
                 },
             );
         }
+        // Real child processes share the host scheduler with the rest of the test suite.
         let cache = ProbeCache {
             path: dir.to_string_lossy().into_owned(),
-            deadline: Duration::from_millis(400),
-            latest: Default::default(),
+            ..ProbeCache::default()
         };
-        let (first, second) = tokio::join!(cache.get(false), cache.get(false));
-        assert_eq!(first[0].status, ToolStatus::Timeout);
-        assert!(!first[0].installed);
-        assert!(second[1..].iter().all(|p| p.status == ToolStatus::Ready));
+        let (first, second) = tokio::join!(cache.get(true), cache.get(true));
+        for probes in [&first, &second] {
+            assert_eq!(probes[0].status, ToolStatus::Timeout, "{:?}", probes[0]);
+            assert!(!probes[0].installed);
+            for probe in &probes[1..] {
+                assert_eq!(probe.status, ToolStatus::Ready, "{probe:?}");
+                assert!(probe.installed, "{probe:?}");
+                assert_eq!(probe.version_or_note, "v1", "{probe:?}");
+            }
+        }
         script(&dir, "lark-cli", "echo 'v2'");
         assert_eq!(cache.get(false).await[0].status, ToolStatus::Timeout);
         let refreshed = cache.get(true).await;
+        assert_eq!(refreshed[0].status, ToolStatus::Ready, "{:?}", refreshed[0]);
         assert_eq!(refreshed[0].version_or_note, "v2");
         for bin in TOOLS {
             assert_eq!(
@@ -230,7 +237,8 @@ mod tests {
                     .unwrap()
                     .lines()
                     .count(),
-                2
+                2,
+                "{bin}"
             );
         }
         fs::remove_dir_all(dir).unwrap();
