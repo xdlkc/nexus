@@ -109,3 +109,22 @@ test('briefing filters respect a deliberate empty selection and update all count
   ]);
   assert.equal(api.briefQueue(rows, 'DONE', null).current.items[0].key, 'done');
 });
+
+test('aside option replacement separates the carried decision from edits, including after returning', () => {
+  const options = ['A. 保留 24 小时', 'B. 退出后立即清理'];
+  const carried = '保留 24 小时，只允许原账号下载。';
+  const condition = '先通知用户';
+  const next = text => api.asideOption(text, options, options[1], carried);
+  assert.equal(next(carried).replace, options[1]);
+  const chosen = next(carried + '\n' + condition);
+  assert.equal(chosen.replace, options[1] + '\n' + condition);
+  assert.equal(chosen.keep, options[1] + '\n' + carried + '\n' + condition);
+  assert.equal(next(chosen.replace).replace, chosen.replace);
+  assert.equal(api.asideOption(chosen.replace, options, options[0], carried).replace, options[0] + '\n' + condition);
+  const edited = next('改成 48 小时');
+  assert.equal(edited.unresolved, true);
+  assert.equal(edited.keep, options[1] + '\n改成 48 小时');
+  const prior = options[0] + '\n' + carried;
+  assert.equal(api.asideOption(prior + '\n' + condition, options, options[1], prior).replace, options[1] + '\n' + condition);
+  assert.equal(api.asideOption(options[0] + '\n' + condition, options, options[1], '保留 24 小时').replace, options[1] + '\n' + condition);
+});

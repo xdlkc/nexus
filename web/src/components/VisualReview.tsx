@@ -4,7 +4,9 @@ import { ArrowRight, Check, Copy, Crosshair, Download, ImagePlus, MapPin, Send, 
 import type { BriefRow } from '../api/briefing';
 import { currentDelivery, markers, maxPins, pixel, reviewIssue, reviewMessage, submitReview, type Pin } from '../api/visualReview';
 import { downloadPicture, localPicture, sampleLabel, samplePicture, type Picture } from './visualImage';
+import { useDialogGuard } from './useDialogGuard';
 
+const samplePage = '导出记录 · 手机端';
 const button = 'inline-flex min-h-10 items-center justify-center gap-1.5 rounded-lg px-3 text-sm font-medium';
 const action = button + ' border border-slate-700 text-slate-200 hover:bg-slate-800';
 const primary = 'primary min-h-10';
@@ -30,7 +32,7 @@ export default function VisualReview({ initial, opener, rows, onClose, onRefresh
   const [choices] = useState(() => rows.filter(row => row.can_annotate));
   const [target, setTarget] = useState(initial);
   const [picture, setPicture] = useState<Picture | null>(() => initial ? null : samplePicture());
-  const [page, setPage] = useState(initial ? '' : '导出记录 · 手机端');
+  const [page, setPage] = useState(initial ? '' : samplePage);
   const [pins, setPins] = useState<Pin[]>([]);
   const [selected, setSelected] = useState(0);
   const [moving, setMoving] = useState(false);
@@ -56,9 +58,8 @@ export default function VisualReview({ initial, opener, rows, onClose, onRefresh
     setNotice('');
   }
 
-  function mayDiscard() {
-    return !busy && (sent || exported || !pins.length || window.confirm('这张图的批注还没有导出，放弃修改吗？'));
-  }
+  const dirty = !sent && !exported && (pins.length > 0 || page !== (sample ? samplePage : ''));
+  const mayDiscard = useDialogGuard(busy, dirty, '这张图的批注还没有导出，放弃修改吗？', onClose);
 
   function close() {
     if (mayDiscard()) onClose();

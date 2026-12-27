@@ -1,3 +1,4 @@
+import { watchHash } from './dialogNavigation';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { usePolling, useWorkerTrace } from './api/usePolling';
 import { matchesTraceKind, traceStepKey } from './api/traceStream';
@@ -56,6 +57,7 @@ import { WorkspaceProfiles } from './components/WorkspaceProfiles';
 import { SearchableSelect } from './components/SearchableSelect';
 import { SignalInbox } from './components/SignalInbox';
 import { Workspace } from './components/Workspace';
+import { taskReducer } from './workspaceState';
 import { Brand, Breadcrumb, Modal, NavItem, PageHeading } from './components/WorkspaceShell';
 import {
   DEFAULT_TICKET_FILTERS,
@@ -94,6 +96,9 @@ export default function App() {
   const [identityLoading, setIdentityLoading] = useState(false);
   const [identityError, setIdentityError] = useState<string | null>(null);
   const [autoRefresh, setAutoRefresh] = useState(true);
+  // Keep unsent tasks in this tab across workspace/admin unmounts.
+  const [taskDrafts, updateTasks] = React.useReducer(taskReducer, new Map());
+  const [taskRepo, setTaskRepo] = useState<string>();
   const [toast, setToast] = useState<string | null>(null);
   const toastTimer = useRef<number | undefined>(undefined);
   const [pending, setPending] = useState<Set<string>>(new Set());
@@ -272,14 +277,16 @@ export default function App() {
 
   useEffect(() => {
     const syncHash = () => {
+      if (viewMode === 'admin' && typeof history.state?.taskRepo === 'string') {
+        setTaskRepo(history.state.taskRepo);
+      }
       setHash(location.hash);
       setToast(null);
       setDrawerTicketId(null);
       setSwitchModalTicket(null);
     };
-    window.addEventListener('hashchange', syncHash);
-    return () => window.removeEventListener('hashchange', syncHash);
-  }, []);
+    return watchHash(window, syncHash);
+  }, [viewMode]);
 
   useEffect(() => {
     if (!cfgDirty && !memoryDirty) return;
@@ -524,6 +531,7 @@ export default function App() {
       ) : viewMode === 'workspace' ? (
         <Workspace
           overview={overview}
+          taskDrafts={taskDrafts} updateTasks={updateTasks} taskRepo={taskRepo} setTaskRepo={setTaskRepo}
           harnessCatalogs={harnessCatalogs}
           onRefresh={loadOverview}
           onOpenSwitchModal={openSwitchModal}
@@ -1789,7 +1797,7 @@ export default function App() {
 
       {/* TOAST */}
       {toast && (
-        <div role="status" className="pointer-events-none fixed max-w-[calc(100vw-2.5rem)] top-[var(--toolbar)] right-5 z-[60] px-4 py-2.5 rounded-xl bg-selected text-ink text-sm shadow-md border border-accent/30">
+        <div role="status" className="pointer-events-none fixed max-w-[calc(100vw-2.5rem)] [overflow-wrap:anywhere] top-[var(--toolbar)] right-5 z-[60] px-4 py-2.5 rounded-xl bg-selected text-ink text-sm shadow-md border border-accent/30">
           {toast}
         </div>
       )}

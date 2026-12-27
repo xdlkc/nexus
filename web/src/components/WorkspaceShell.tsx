@@ -6,7 +6,7 @@ import {
 } from 'lucide-react';
 import type { TeamTask } from '../api/dependencies';
 import type { NexusOverview } from '../types/nexus';
-import { useDialog } from './useDialog';
+import { useDialog } from './useDialog.ts';
 
 const sources = {
   feishu: { label: '飞书群聊', icon: MessageCircle },
@@ -92,10 +92,10 @@ export function NavItem({ icon: Icon, label, count, active, href, onClick, title
   icon: LucideIcon; label: string; count?: number; active?: boolean; href?: string; onClick?: (opener: HTMLElement) => void; title?: string;
 }) {
   const content = <>
-    <Icon aria-hidden="true" /><span className="truncate">{label}</span>
+    <Icon aria-hidden="true" /><span className={title ? 'min-w-0 [overflow-wrap:anywhere]' : 'truncate'}>{label}</span>
     {!!count && <span className="nav-count">{count}</span>}
   </>;
-  const props = { className: 'nav-item', title: title || label, 'aria-current': active ? 'page' as const : undefined };
+  const props = { className: 'nav-item', title: title || label, 'aria-label': title, 'aria-current': active ? 'page' as const : undefined };
   return href
     ? <a {...props} href={href} onClick={onClick && interceptNavigation(event => onClick(event.currentTarget))}>{content}</a>
     : <button {...props} type="button" onClick={onClick && (event => onClick(event.currentTarget))}>{content}</button>;
@@ -118,8 +118,8 @@ export function WorkspaceRail({ overview, channel, repos, unread, stats, threads
   function item(target: Channel, icon: LucideIcon, count?: number) {
     const label = channelName(target);
     const href = channelHash(target);
-    return <NavItem key={href} href={href} icon={icon} label={target.kind === 'repo' ? label.split('/').pop()! : label}
-      active={channelHash(channel) === href} title={label} count={count} onClick={() => onNavigate(target)} />;
+    return <NavItem key={href} href={href} icon={icon} label={label}
+      active={channelHash(channel) === href} title={target.kind === 'repo' ? label : undefined} count={count} onClick={() => onNavigate(target)} />;
   }
   return <>
     <div className="rail-heading">

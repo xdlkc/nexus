@@ -1,3 +1,4 @@
+import { watchHash } from '../dialogNavigation';
 import { githubRepositoryLink } from '../api/settings';
 import { deriveTicketStatus, isTicketOpen, type DerivedTicketStatus } from '../ticketViews';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
@@ -48,13 +49,13 @@ import type {
 } from '../types/nexus';
 import { ApprovalInbox } from './ApprovalInbox';
 import { StepTimelineItem } from './StepBadge';
-import { TicketDependencies } from './TicketDependencies';
-import { WorktreeReview } from './WorktreeReview';
+import { TicketDependencies, emptyChild } from './TicketDependencies';
+import { WorktreeReview, emptyReview } from './WorktreeReview';
+import { channelFilters, emptyTask, inInbox, matchesStatus, type StatusFilter, type TaskAction,
+  type TaskDraft, type TaskDrafts } from '../workspaceState';
 
 const TeamDispatch = React.lazy(() => import('./TeamDispatch').then(module => ({ default: module.TeamDispatch })));
 const WorkPlans = React.lazy(() => import('./WorkPlans'));
-
-type StatusFilter = 'all' | 'running' | 'ready' | 'blocked';
 
 interface ThreadTimelineEntry {
   id: string;
@@ -98,6 +99,10 @@ interface ConversationThread {
 }
 
 interface WorkspaceProps {
+  taskDrafts: TaskDrafts;
+  updateTasks: React.Dispatch<TaskAction>;
+  taskRepo?: string;
+  setTaskRepo: (repo: string) => void;
   overview: NexusOverview;
   harnessCatalogs: Record<string, HarnessCatalog>;
   onRefresh: () => Promise<void>;
@@ -109,7 +114,24 @@ interface WorkspaceProps {
   onToggleAutoRefresh: (next: boolean) => void;
 }
 
+// Tabs can unmount and refetch their data. Keep only the editor state here,
+// including in-flight requests so a remount cannot submit them twice.
+function useTicketEditor<T extends object>(ticketId: string | undefined, empty: T) {
+  const [byTicket, setByTicket] = useState(() => new Map<string, T>());
+  const update = React.useCallback((patch: Partial<T> | null) => {
+    if (!ticketId) return;
+    setByTicket(previous => {
+      const next = new Map(previous);
+      if (patch === null) next.delete(ticketId);
+      else next.set(ticketId, { ...(previous.get(ticketId) ?? empty), ...patch });
+      return next;
+    });
+  }, [ticketId, empty]);
+  return { editor: ticketId ? byTicket.get(ticketId) ?? empty : empty, update };
+}
+
 export const Workspace: React.FC<WorkspaceProps> = ({
+  taskDrafts, updateTasks, taskRepo, setTaskRepo,
   overview,
   harnessCatalogs,
   onRefresh,
@@ -154,19 +176,24 @@ export const Workspace: React.FC<WorkspaceProps> = ({
   const [expandedThinkingKeys, setExpandedThinkingKeys] = useState<Record<string, boolean>>({});
   const [expandedLongRoots, setExpandedLongRoots] = useState<Record<string, boolean>>({});
 
-  // Main Composer state
-  const [composerText, setComposerText] = useState('');
-  const [plans, setPlans] = useState<PlanRequest | null>(null);
+  const [plans, setPlans] = useState<(PlanRequest & {
+    origin?: { repo: string; snapshot: TaskDraft };
+  }) | null>(null);
   const [toolsOpener, setToolsOpener] = useState<HTMLButtonElement | null>(null);
   const newTaskButton = useRef<HTMLButtonElement>(null);
-  const unconfigured = !overview.config.github.repos.length && !Object.keys(overview.config.repositories).length;
-  const [composerRepo, setComposerRepo] = useState(() => unconfigured ? '' : overview.config.default_repo || workspaceRepos(overview)[0]);
-  const [composerError, setComposerError] = useState('');
-  const [composerSending, setComposerSending] = useState(false);
   const [showEnginePicker, setShowEnginePicker] = useState(false);
-  const [overrideHarness, setOverrideHarness] = useState<string>('');
-  const [overrideModel, setOverrideModel] = useState<string>('');
-  const [overrideThink, setOverrideThink] = useState<string>('');
+  const configuredRepos = useMemo(() => workspaceRepos(overview), [overview]);
+  const unconfigured = !overview.config.github.repos.length && !Object.keys(overview.config.repositories).length;
+  // Resolve the destination and the entire draft together, including the first
+  // render after history traversal, with no effect that can rebind the text.
+  const composerRepo = channel.kind === 'repo' ? channel.repo
+    : taskRepo !== undefined && (configuredRepos.includes(taskRepo) || (unconfigured && !taskRepo)) ? taskRepo
+    : unconfigured ? '' : overview.config.default_repo || configuredRepos[0];
+  const { draft, sending: composerSending, error: composerError } = taskDrafts.get(composerRepo) ?? emptyTask;
+  const { text: composerText, harness: overrideHarness, model: overrideModel, think: overrideThink } = draft;
+  const editTask = (patch: Partial<TaskDraft>) => updateTasks({ type: 'edit', repo: composerRepo, patch });
+  const displayedDraft = useRef(draft);
+  React.useLayoutEffect(() => { displayedDraft.current = draft; }, [draft]);
 
   // Thread Reply Composer state
   const [replyDrafts, setReplyDrafts] = useState<Record<string, string>>({});
@@ -180,9 +207,7 @@ export const Workspace: React.FC<WorkspaceProps> = ({
   const threadInputRef = useRef<HTMLTextAreaElement>(null);
   const prevChannelSignatureRef = useRef<string>('');
 
-  const configuredRepos = useMemo(() => workspaceRepos(overview), [overview]);
-
-  function navigate(next: Channel) {
+  function navigate(next: Channel, restoring = false) {
     selectChannel(next);
     setMobileSidebarOpen(false);
     setSearchQuery('');
@@ -193,6 +218,12 @@ export const Workspace: React.FC<WorkspaceProps> = ({
     setToolsOpener(null);
     setNewTask(false);
     feedScrollRef.current?.scrollTo(0, 0);
+    if (restoring) {
+      // Non-repository routes do not encode their chosen target in the URL.
+      const repo = history.state?.taskRepo;
+      if (typeof repo === 'string') setTaskRepo(repo);
+      return;
+    }
     const hash = channelHash(next);
     if (window.location.hash !== hash) history.pushState(null, '', hash);
   }
@@ -225,20 +256,9 @@ export const Workspace: React.FC<WorkspaceProps> = ({
     const restore = () => {
       if (location.hash.startsWith('#admin')) return;
       const next = readChannel(overview);
-      if (channelHash(channel) !== channelHash(next)) {
-        selectChannel(next);
-        setSearchQuery('');
-        setSearching(false);
-        setStatusFilter('all');
-        setActiveThreadKey(null);
-        setMobileSidebarOpen(false);
-        setTool(null);
-        setToolsOpener(null);
-        setNewTask(false);
-      }
+      if (channelHash(channel) !== channelHash(next)) navigate(next, true);
     };
-    window.addEventListener('hashchange', restore);
-    return () => window.removeEventListener('hashchange', restore);
+    return watchHash(window, restore);
   }, [overview, channel]);
 
   const defaultActorId = useMemo(() => {
@@ -247,13 +267,12 @@ export const Workspace: React.FC<WorkspaceProps> = ({
     return actors[0] || 'xdlkc';
   }, [overview]);
 
-  useEffect(() => {
-    if (channel.kind === 'repo') {
-      setComposerRepo(channel.repo);
-    } else if (!unconfigured && overview?.config?.default_repo && !configuredRepos.includes(composerRepo)) {
-      setComposerRepo(overview.config.default_repo);
+  React.useLayoutEffect(() => {
+    if (taskRepo !== composerRepo) setTaskRepo(composerRepo);
+    if (channel.kind !== 'repo' && history.state?.taskRepo !== composerRepo) {
+      history.replaceState({ ...history.state, taskRepo: composerRepo }, '');
     }
-  }, [channel, overview?.config?.default_repo, configuredRepos, composerRepo, unconfigured]);
+  }, [channel, composerRepo, taskRepo, setTaskRepo]);
 
   // Build conversation threads from EngineState
   const allThreads = useMemo<ConversationThread[]>(() => {
@@ -542,16 +561,11 @@ export const Workspace: React.FC<WorkspaceProps> = ({
     const repoInboxCounts: Record<string, number> = {};
 
     for (const c of allThreads) {
-      if (
-        c.derivedStatus === 'needs_decision' ||
-        c.derivedStatus === 'blocked' ||
-        c.derivedStatus === 'ready_review' ||
-        c.derivedStatus === 'attention'
-      ) {
+      if (inInbox(c.derivedStatus)) {
         inboxCount += 1;
         repoInboxCounts[c.repo] = (repoInboxCounts[c.repo] || 0) + 1;
       }
-      if (c.derivedStatus === 'running' || c.derivedStatus === 'queued') {
+      if (matchesStatus(c.derivedStatus, 'running')) {
         activeCount += 1;
         repoActiveCounts[c.repo] = (repoActiveCounts[c.repo] || 0) + 1;
       }
@@ -566,33 +580,16 @@ export const Workspace: React.FC<WorkspaceProps> = ({
     const q = searchQuery.trim().toLowerCase();
     const filtered = allThreads.filter((c) => {
       if (channel.kind === 'inbox') {
-        const needsAction =
-          c.derivedStatus === 'needs_decision' ||
-          c.derivedStatus === 'blocked' ||
-          c.derivedStatus === 'ready_review' ||
-          c.derivedStatus === 'attention';
-        if (!needsAction) return false;
+        if (!inInbox(c.derivedStatus)) return false;
       } else if (channel.kind === 'active') {
-        if (c.derivedStatus !== 'running' && c.derivedStatus !== 'queued') return false;
+        if (!matchesStatus(c.derivedStatus, 'running')) return false;
       } else if (channel.kind === 'repo') {
         if (c.repo !== channel.repo) return false;
       } else if (channel.kind === 'source') {
         if (c.sourceKind !== channel.source) return false;
       }
 
-      if (statusFilter === 'running') {
-        if (c.derivedStatus !== 'running' && c.derivedStatus !== 'queued') return false;
-      } else if (statusFilter === 'ready') {
-        if (c.derivedStatus !== 'ready_review' && c.derivedStatus !== 'completed') return false;
-      } else if (statusFilter === 'blocked') {
-        if (
-          c.derivedStatus !== 'needs_decision' &&
-          c.derivedStatus !== 'blocked' &&
-          c.derivedStatus !== 'attention'
-        ) {
-          return false;
-        }
-      }
+      if (!matchesStatus(c.derivedStatus, statusFilter)) return false;
 
       if (q) {
         const hay = [
@@ -665,6 +662,8 @@ export const Workspace: React.FC<WorkspaceProps> = ({
     [allThreads, activeThreadKey]
   );
   const activeBrief = activeThread && rowsById.get(activeThread.key);
+  const reviewEditor = useTicketEditor(activeThread?.ticket?.id, emptyReview);
+  const childEditor = useTicketEditor(activeThread?.ticket?.id, emptyChild);
 
   const { data: threadTrace, loading: traceLoading, error: traceError, refresh: refreshTrace } = useWorkerTrace(
     activeThread?.ticket?.id ?? null,
@@ -744,10 +743,11 @@ export const Workspace: React.FC<WorkspaceProps> = ({
   const handleSendMainMessage = async () => {
     const trimmed = composerText.trim();
     if (!trimmed || composerSending) return;
-    setComposerError('');
-    setComposerSending(true);
+    const targetRepo = composerRepo;
+    const origin = location.hash;
+    const finish = { type: 'finish', repo: targetRepo, snapshot: draft } as const;
+    updateTasks({ type: 'sending', repo: targetRepo });
     try {
-      const targetRepo = channel.kind === 'repo' ? channel.repo : composerRepo;
       const inlineTarget = overrideHarness
         ? {
             harness: overrideHarness,
@@ -762,22 +762,24 @@ export const Workspace: React.FC<WorkspaceProps> = ({
         actorId: defaultActorId,
         inlineTarget,
       });
-      setComposerText((current) => current === composerText ? '' : current);
+    } catch (err) {
+      updateTasks({ ...finish, error: `发送失败，${err instanceof Error ? err.message : '未知错误'}` });
+      return;
+    }
+    updateTasks(finish);
+    // A late receipt must not pull the user out of another channel or editor.
+    if (location.hash === origin && composerInput.current && displayedDraft.current === draft) {
       if (channel.kind === 'briefing') {
         navigate({ kind: 'general' });
       } else if (targetRepo && (channel.kind === 'inbox' || (channel.kind === 'source' && channel.source !== 'web'))) {
         navigate({ kind: 'repo', repo: targetRepo });
       }
-      onNotify(targetRepo ? `已发送到 #${targetRepo}，奈克斯正在后台接单处理` : '已发送，奈克斯正在后台接单处理');
-      await onRefresh();
       requestAnimationFrame(() => {
         feedEndRef.current?.scrollIntoView({ behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'instant' : 'smooth' });
       });
-    } catch (err) {
-      setComposerError(`发送失败，${err instanceof Error ? err.message : '未知错误'}`);
-    } finally {
-      setComposerSending(false);
     }
+    onNotify(targetRepo ? `已发送到 #${targetRepo}，奈克斯正在后台接单处理` : '已发送，奈克斯正在后台接单处理');
+    await onRefresh();
   };
 
   const handleSendThreadReply = async () => {
@@ -798,7 +800,7 @@ export const Workspace: React.FC<WorkspaceProps> = ({
         delete remaining[activeThread.key];
         return remaining;
       });
-      onNotify('回复已投递至当前话题，奈克斯会接着上下文继续处理');
+      onNotify(`回复已投递至 #${activeThread.repo} 的当前话题，奈克斯会接着上下文继续处理`);
       await onRefresh();
     } catch (err) {
       setReplyError({ key: activeThread.key, message: err instanceof Error ? err.message : '请稍后重试' });
@@ -871,7 +873,7 @@ export const Workspace: React.FC<WorkspaceProps> = ({
         { label: '整理今日进展', text: '帮我总结一下当前仓库最近的工单进展和待办事项。' },
       ].map(chip => (
         <button key={chip.label} type="button" onClick={() => {
-          setComposerText(prev => prev.trim() ? prev + '\n' + chip.text : chip.text);
+          editTask({ text: composerText.trim() ? composerText + '\n' + chip.text : chip.text });
           composerInput.current?.focus();
         }}>{chip.label}</button>
       ))}
@@ -885,10 +887,8 @@ export const Workspace: React.FC<WorkspaceProps> = ({
             aria-label="执行引擎" value={overrideHarness}
             onChange={(e) => {
               const nextH = e.target.value;
-              setOverrideHarness(nextH);
               const cat = harnessCatalogs[nextH];
-              setOverrideModel(cat?.default_model || '');
-              setOverrideThink(cat?.default_think_effort || '');
+              editTask({ harness: nextH, model: cat?.default_model || '', think: cat?.default_think_effort || '' });
             }}
             className="bg-field border border-slate-700 rounded-lg px-2 py-1 text-slate-200 focus:outline-none"
           >
@@ -905,7 +905,7 @@ export const Workspace: React.FC<WorkspaceProps> = ({
             <>
               <select
                 aria-label="执行模型" value={overrideModel}
-                onChange={(e) => setOverrideModel(e.target.value)}
+                onChange={(e) => editTask({ model: e.target.value })}
                 className="bg-field border border-slate-700 rounded-lg px-2 py-1 text-slate-200 max-w-[200px] focus:outline-none"
               >
                 <option value="">默认模型</option>
@@ -917,7 +917,7 @@ export const Workspace: React.FC<WorkspaceProps> = ({
               </select>
               <select
                 aria-label="推理深度" value={overrideThink}
-                onChange={(e) => setOverrideThink(e.target.value)}
+                onChange={(e) => editTask({ think: e.target.value })}
                 className="bg-field border border-slate-700 rounded-lg px-2 py-1 text-slate-200 focus:outline-none"
               >
                 <option value="">默认推理深度</option>
@@ -937,7 +937,7 @@ export const Workspace: React.FC<WorkspaceProps> = ({
         aria-label="发送新任务"
         data-dialog-fallback
         value={composerText}
-        onChange={(e) => setComposerText(e.target.value)}
+        onChange={(e) => editTask({ text: e.target.value })}
         onKeyDown={(e) => {
           if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
             e.preventDefault();
@@ -952,8 +952,8 @@ export const Workspace: React.FC<WorkspaceProps> = ({
         <label>
           <GitBranch size={15} />
           <select aria-label="任务仓库" disabled={channel.kind === 'repo'}
-            value={channel.kind === 'repo' ? channel.repo : composerRepo}
-            onChange={e => setComposerRepo(e.target.value)}>
+            value={composerRepo} onChange={e => setTaskRepo(e.target.value)}>
+            {composerRepo && !configuredRepos.includes(composerRepo) && <option>{composerRepo}</option>}
             {unconfigured && <option value="">未绑定仓库</option>}
             {configuredRepos.map(repo => <option key={repo}>{repo}</option>)}
           </select>
@@ -965,7 +965,9 @@ export const Workspace: React.FC<WorkspaceProps> = ({
         </button>
         {overview.plans && composerText.trim() && (
           <button type="button" className="action split-task" disabled={composerSending}
-            onClick={event => setPlans({ source: composerText, opener: event.currentTarget })}><ListChecks />拆成多件</button>
+            onClick={event => setPlans({
+              source: composerText, opener: event.currentTarget, origin: { repo: composerRepo, snapshot: draft },
+            })}><ListChecks />拆成多件</button>
         )}
         <button type="button" className="primary" aria-label="发送给奈克斯" title="Enter 发送，Shift + Enter 换行"
           disabled={!composerText.trim() || composerSending} onClick={handleSendMainMessage}>
@@ -1064,12 +1066,12 @@ export const Workspace: React.FC<WorkspaceProps> = ({
 
       {/* Drawer Body */}
       {drawerTab === 'changes' && activeThread.ticket ? (
-        <WorktreeReview key={activeThread.ticket.id} ticket={activeThread.ticket}
+        <WorktreeReview key={activeThread.ticket.id} ticket={activeThread.ticket} {...reviewEditor}
           autoRefresh={autoRefresh} onRefresh={onRefresh} onNotify={onNotify} />
       ) : drawerTab === 'thread' ? (
         <>
           {activeThread.ticket && overview && (
-            <TicketDependencies
+            <TicketDependencies {...childEditor}
               key={activeThread.ticket.id}
               ticketId={activeThread.ticket.id}
               tickets={overview.state.tickets}
@@ -1153,7 +1155,7 @@ export const Workspace: React.FC<WorkspaceProps> = ({
                   : '追加消息到当前话题上下文'}
               </span>
               <span className="font-mono text-slate-500">
-                #{shortRepoName(activeThread.repo)}
+                #{activeThread.repo}
               </span>
             </div>
             {replyError?.key === activeThread.key && <p className="mb-2 text-sm text-blocked" role="alert">回复失败，{replyError.message}</p>}
@@ -1293,8 +1295,7 @@ export const Workspace: React.FC<WorkspaceProps> = ({
           <h1>{name}</h1>
           {repoLink && <a className="action" target="_blank" rel="noreferrer" href={repoLink}>GitHub <ExternalLink /></a>}
           <div className="channel-filters" role="group" aria-label="话题筛选">
-            {([{ id: 'all', label: '全部' }, { id: 'running', label: '进行中' }, { id: 'ready', label: '待验收' },
-              { id: 'blocked', label: '待拍板' }] as const).map(filter =>
+            {channelFilters(channel.kind).map(filter =>
               <button type="button" key={filter.id} aria-pressed={statusFilter === filter.id} onClick={() => setStatusFilter(filter.id)}>{filter.label}</button>)}
           </div>
         </div>}
@@ -1313,7 +1314,7 @@ export const Workspace: React.FC<WorkspaceProps> = ({
         )}
 
         <div ref={feedScrollRef} tabIndex={0} aria-label={name} role="region" className={brief ? 'feed' : 'feed stream'}>
-          {channel.kind === 'inbox' && <>
+          {channel.kind === 'inbox' && statusFilter === 'all' && <>
             {approvals.loading && <p role="status" className="text-xs text-slate-400">正在同步发布审批…</p>}
             {approvals.error && <p role="alert" className="text-xs text-amber-300">发布审批同步失败。{approvals.error}</p>}
             <ApprovalInbox requests={approvals.data ?? []} onResolved={() => { void approvals.refresh(); void onRefresh(); }} />
@@ -1325,11 +1326,11 @@ export const Workspace: React.FC<WorkspaceProps> = ({
               onOpen={(id, tab) => { setActiveThreadKey(id); setDrawerTab(tab); }}
               onRead={markRead} onAnswer={(row, opener) => setAnswering({ row, opener })} onAsk={openAside} onUse={openTeamDraft}
             />
-          ) : visibleThreads.length === 0 && !(channel.kind === 'inbox' && (approvalRows.length || approvals.loading || approvals.error)) ? (
+          ) : visibleThreads.length === 0 && !(channel.kind === 'inbox' && statusFilter === 'all' && (approvalRows.length || approvals.loading || approvals.error)) ? (
             <div className="channel-empty">
               {channel.kind === 'inbox' ? <CheckCircle2 /> : <MessagesSquare />}
               <h2>{searchQuery || statusFilter !== 'all' ? '没有匹配的话题' : channel.kind === 'inbox' ? '待办已清空' : channel.kind === 'active' ? '暂无执行中的任务' : '还没有话题'}</h2>
-              <p>{searchQuery || statusFilter !== 'all' ? '换个关键词或切换筛选条件。' : channel.kind === 'inbox'
+              <p>{searchQuery ? '换个关键词或切换筛选条件。' : statusFilter !== 'all' ? '可切换到「全部」查看其他话题。' : channel.kind === 'inbox'
                 ? '需要审批、决定和验收的任务会出现在这里。' : '在下方发送任务，开启新的讨论。'}</p>
             </div>
           ) : (
@@ -1449,11 +1450,10 @@ export const Workspace: React.FC<WorkspaceProps> = ({
         <React.Suspense fallback={<p role="status">正在打开多件托付…</p>}>
           <WorkPlans initial={plans} overview={overview} rows={rowsById} onRefresh={onRefresh}
             onClose={() => setPlans(null)}
-            onSaved={source => {
-              if (source === plans.source && source === composerText) {
-                setComposerText('');
-                setNewTask(false);
-              }
+            onConverted={() => {
+              if (!plans.origin) return;
+              updateTasks({ type: 'finish', ...plans.origin });
+              if (plans.origin.snapshot === displayedDraft.current) setNewTask(false);
             }}
             onOpen={id => { setPlans(null); openToolThread(id); }}
             onAnswer={(row, opener) => setAnswering({ row, opener })} />
@@ -1467,7 +1467,7 @@ export const Workspace: React.FC<WorkspaceProps> = ({
       )}
       {answering && (
         <AnswerDialog row={answering.row} opener={answering.opener} current={rowsById.get(answering.row.key)}
-          initialText={answering.draft?.initialText}
+          initialText={answering.draft?.initialText} carried={answering.draft?.carried}
           onClose={text => { answering.draft?.onReturn(text); setAnswering(null); }} onRefresh={onRefresh}
           onSuccess={() => {
             if (answering.row !== example) onNotify(`回复已交给 ${answering.row.key}，已排队续办`);
@@ -1571,10 +1571,6 @@ function formatActorName(actorId: string, sourceKind: ConversationThread['source
     return `飞书成员 (${actorId.slice(0, 7)})`;
   }
   return actorId;
-}
-
-function shortRepoName(repo: string): string {
-  return repo.includes('/') ? repo.split('/').slice(-1)[0] : repo;
 }
 
 function inferRepoFromThreadKey(threadKey: string): string | null {

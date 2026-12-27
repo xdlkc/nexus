@@ -1,0 +1,69 @@
+import type { DerivedTicketStatus } from './ticketViews';
+import type { Channel } from './components/WorkspaceShell';
+
+export interface TaskDraft {
+  text: string;
+  harness: string;
+  model: string;
+  think: string;
+}
+
+interface TaskSlot {
+  draft: TaskDraft;
+  sending?: boolean;
+  error?: string;
+}
+
+export type TaskDrafts = Map<string, TaskSlot>;
+export const emptyTask: TaskSlot = { draft: { text: '', harness: '', model: '', think: '' } };
+export type TaskAction =
+  | { type: 'edit'; repo: string; patch: Partial<TaskDraft> }
+  | { type: 'sending'; repo: string }
+  | { type: 'finish'; repo: string; snapshot: TaskDraft; error?: string };
+
+// A submitted or split draft is an immutable snapshot. Even editing back to
+// identical text creates a new draft which an older receipt must not remove.
+export function taskReducer(drafts: TaskDrafts, action: TaskAction): TaskDrafts {
+  const { repo } = action;
+  const slot = drafts.get(repo) ?? emptyTask;
+  const next = new Map(drafts);
+  switch (action.type) {
+    case 'edit':
+      next.set(repo, { draft: { ...slot.draft, ...action.patch }, sending: slot.sending });
+      break;
+    case 'sending':
+      next.set(repo, { draft: slot.draft, sending: true });
+      break;
+    case 'finish':
+      if (slot.draft === action.snapshot && !action.error) next.delete(repo);
+      else next.set(repo, { draft: slot.draft, error: slot.draft === action.snapshot ? action.error : undefined });
+      break;
+  }
+  return next;
+}
+
+const filters = [
+  { id: 'all', label: '全部' },
+  { id: 'running', label: '进行中' },
+  { id: 'ready', label: '待验收' },
+  { id: 'blocked', label: '待拍板' },
+] as const;
+export type StatusFilter = typeof filters[number]['id'];
+
+export function channelFilters(kind: Channel['kind']) {
+  return filters.filter(({ id }) => kind === 'active' ? id === 'all' || id === 'running'
+    : kind !== 'inbox' || id !== 'running');
+}
+
+export function matchesStatus(status: DerivedTicketStatus, filter: StatusFilter) {
+  switch (filter) {
+    case 'all': return true;
+    case 'running': return status === 'running' || status === 'queued';
+    case 'ready': return status === 'ready_review';
+    case 'blocked': return status === 'needs_decision' || status === 'blocked' || status === 'attention';
+  }
+}
+
+export function inInbox(status: DerivedTicketStatus) {
+  return matchesStatus(status, 'ready') || matchesStatus(status, 'blocked');
+}

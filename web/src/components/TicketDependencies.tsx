@@ -1,4 +1,4 @@
-import { useRef, useState, type FormEvent } from 'react';
+import type { FormEvent } from 'react';
 import { ArrowUpRight, GitFork, Plus, RefreshCw, X } from 'lucide-react';
 import {
   createChildTicket,
@@ -10,7 +10,13 @@ import {
 import { usePolling } from '../api/usePolling';
 import type { Ticket } from '../types/nexus';
 
+export const emptyChild = {
+  editing: false, brief: '', selected: [] as string[], pending: false, failure: '', requestKey: '',
+};
+
 interface Props {
+  editor: typeof emptyChild;
+  update: (patch: Partial<typeof emptyChild> | null) => void;
   ticketId: string;
   tickets: Record<string, Ticket>;
   autoRefresh: boolean;
@@ -25,36 +31,25 @@ const statusColor = {
   failed: 'text-rose-300',
 };
 
-export function TicketDependencies({ ticketId, tickets, autoRefresh, onRefresh, onOpen, onNotify }: Props) {
+export function TicketDependencies({ editor, update, ticketId, tickets, autoRefresh, onRefresh, onOpen, onNotify }: Props) {
   const { data, error, refresh } = usePolling(ticketId, getTicketDependencies, autoRefresh);
-  const [editing, setEditing] = useState(false);
-  const [brief, setBrief] = useState('');
-  const [selected, setSelected] = useState<string[]>([]);
-  const [pending, setPending] = useState(false);
-  const [failure, setFailure] = useState('');
-  const requestKey = useRef<string | null>(null);
+  const { editing, brief, selected, pending, failure } = editor;
   const choices = editing && data ? prerequisiteChoices(data, tickets) : [];
 
   async function submit(event: FormEvent) {
     event.preventDefault();
     if (!data || pending) return;
-    setPending(true);
-    setFailure('');
     try {
-      // A lost response must be safe to retry with the same draft.
-      requestKey.current ??= crypto.randomUUID();
-      const id = await createChildTicket(data, tickets, brief, selected, requestKey.current);
-      requestKey.current = null;
-      setEditing(false);
-      setBrief('');
-      setSelected([]);
+      // Keep the same key across tabs and retries until this draft changes.
+      const requestKey = editor.requestKey || crypto.randomUUID();
+      update({ pending: true, failure: '', requestKey });
+      const id = await createChildTicket(data, tickets, brief, selected, requestKey);
+      update(null);
       onNotify(`已创建子工单 ${id}`);
       void refresh();
       void onRefresh();
     } catch (err) {
-      setFailure(err instanceof Error ? err.message : '创建子工单失败');
-    } finally {
-      setPending(false);
+      update({ pending: false, failure: err instanceof Error ? err.message : '创建子工单失败' });
     }
   }
 
@@ -95,7 +90,7 @@ export function TicketDependencies({ ticketId, tickets, autoRefresh, onRefresh, 
               type="button"
               aria-expanded={editing}
               disabled={pending}
-              onClick={() => setEditing(!editing)}
+              onClick={() => update({ editing: !editing })}
               className="inline-flex items-center gap-1 rounded-md bg-indigo-500/15 px-2 py-1 text-indigo-300 hover:bg-indigo-500/25"
             >
               {editing ? <X className="size-3" /> : <Plus className="size-3" />}
@@ -107,7 +102,7 @@ export function TicketDependencies({ ticketId, tickets, autoRefresh, onRefresh, 
       {error && <p role="alert" className="mt-1 text-rose-300">{error}</p>}
       {data && !data.repo && <p className="mt-1 text-slate-400">确定工单仓库后可创建子工单</p>}
       {editing && data?.repo && (
-        <form onSubmit={submit} onChange={() => { requestKey.current = null; setFailure(''); }}>
+        <form onSubmit={submit} onChange={() => update({ requestKey: '', failure: '' })}>
           <fieldset disabled={pending} className="mt-2 min-w-0 space-y-2 rounded-lg border border-slate-700 p-2">
             <p className="break-words text-slate-400">
               默认依赖 {ticketId}，沿用其执行模型。全部前置工单完成且 PR 合并后自动启动。
@@ -118,7 +113,7 @@ export function TicketDependencies({ ticketId, tickets, autoRefresh, onRefresh, 
               autoFocus
               rows={2}
               value={brief}
-              onChange={event => setBrief(event.target.value)}
+              onChange={event => update({ brief: event.target.value })}
               placeholder="描述子工单的目标和验收条件"
               className="block w-full resize-y rounded-md border border-slate-700 bg-field p-2 text-xs text-slate-100 focus:border-indigo-500 focus:outline-none"
             />
@@ -131,9 +126,9 @@ export function TicketDependencies({ ticketId, tickets, autoRefresh, onRefresh, 
                       <input
                         type="checkbox"
                         checked={selected.includes(ticket.id)}
-                        onChange={event => setSelected(event.target.checked
+                        onChange={event => update({ selected: event.target.checked
                           ? [...selected, ticket.id]
-                          : selected.filter(id => id !== ticket.id))}
+                          : selected.filter(id => id !== ticket.id) })}
                       />
                       <span className="truncate">{ticket.id} · {ticket.title}</span>
                     </label>

@@ -1,4 +1,4 @@
-import { memo, useCallback, useMemo, useRef, useState } from 'react';
+import { memo, useCallback, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { ChevronLeft, ChevronRight, GitBranch, RefreshCw, Send, X } from 'lucide-react';
 import {
   diffPages, getDiff, isCurrentAddition, selectAddition, sendForRework,
@@ -11,14 +11,18 @@ import type { Ticket } from '../types/nexus';
 import { CheckpointBar } from './CheckpointBar';
 import { EvidenceCard } from './EvidenceCard';
 
+export const emptyReview = { draft: null as ReviewDraft | null, sending: false, sendError: '' };
+
 interface ReviewProps {
+  editor: typeof emptyReview;
+  update: (patch: Partial<typeof emptyReview> | null) => void;
   ticket: Ticket;
   autoRefresh: boolean;
   onRefresh: () => Promise<void>;
   onNotify: (message: string) => void;
 }
 
-export function WorktreeReview({ ticket, autoRefresh, onRefresh, onNotify }: ReviewProps) {
+export function WorktreeReview({ editor: state, update, ticket, autoRefresh, onRefresh, onNotify }: ReviewProps) {
   const [view, setView] = useState<CheckpointView>(null);
   const isIssue = ticket.origin_thread_key?.startsWith('github:issue:');
   const compare = view === 'staged' ? view : view?.checkpoint.id;
@@ -31,61 +35,58 @@ export function WorktreeReview({ ticket, autoRefresh, onRefresh, onNotify }: Rev
   const comparison = history.data?.compare === compare ? history.data?.comparison : null;
   const preview = view ? comparison : diff;
   const loading = view ? !preview && !history.error : diffLoading;
-  const [draft, setDraft] = useState<ReviewDraft | null>(null);
-  const [sending, setSending] = useState(false);
-  const [sendError, setSendError] = useState('');
+  const { draft, sending, sendError } = state;
   const [page, setPage] = useState(0);
   const pages = useMemo(() => diffPages(preview?.files ?? []), [preview]);
   const index = Math.min(page, pages.length - 1);
   const editor = useRef<HTMLTextAreaElement>(null);
   const assignment = ticket.assignments.at(-1);
   const ownedPrs = ticket.follows?.filter(f => f.own && f.thread_key.startsWith('github:pr:'));
-  const readOnly = diff?.truncated
+  const wrongAssignment = diff && diff.assignment_id !== assignment?.id;
+  const readOnly = wrongAssignment
+    ? '派工已变化，请刷新变更后重新选行。'
+    : diff?.truncated
     ? '变更超出 128 KiB 预览上限，已截断。当前仅供审阅。'
     : !isIssue
     ? '仅 GitHub Issue 工单支持发回修改。'
     : ticket.ended?.by_person_stop || assignment?.interrupted_by_restart
     ? '执行已停止或中断，当前仅供审阅。'
     : '';
-  const current = !!draft && isCurrentAddition(diff, draft.anchor);
+  const current = !!draft && !wrongAssignment && isCurrentAddition(diff, draft.anchor);
   const canSend = current && !!draft?.comment.trim() && !readOnly && !error && !sending;
 
+  // Keep the memoized patch independent of each keystroke.
+  const latestDraft = useRef(draft);
+  useLayoutEffect(() => { latestDraft.current = draft; }, [draft]);
   const select = useCallback((path: string, line: number) => {
     if (!diff) return;
-    setSendError('');
-    setDraft(previous => selectAddition(diff, path, line, previous));
+    update({ draft: selectAddition(diff, path, line, latestDraft.current), sendError: '' });
     editor.current?.focus();
-  }, [diff]);
+  }, [diff, update]);
 
   // A finding can only seed a draft. The human still chooses an addition
   // for general concerns and explicitly submits through the normal rework API.
   const prefillFinding = useCallback((finding: ReviewFinding) => {
     if (!diff) return;
-    setSendError('');
-    if (typeof finding === 'string') {
-      setDraft({ anchor: null, comment: finding, request_id: '' });
-    } else {
-      const selected = selectAddition(diff, finding.path, finding.new_line, null);
-      setDraft({ ...selected, comment: finding.comment });
-    }
-  }, [diff]);
+    const next = typeof finding === 'string'
+      ? { anchor: null, comment: finding, request_id: '' }
+      : { ...selectAddition(diff, finding.path, finding.new_line, null), comment: finding.comment };
+    update({ draft: next, sendError: '' });
+  }, [diff, update]);
 
   async function submit() {
     if (!diff || !draft || !canSend) return;
-    setSending(true);
-    setSendError('');
+    update({ sending: true, sendError: '' });
     try {
       const remaining = await sendForRework(ticket.id, diff, draft);
-      setDraft(remaining);
+      update(remaining ? { draft: remaining, sending: false } : null);
       if (!remaining) {
         onNotify('修改意见已送回原工单，Agent 将在下一轮处理。');
         void onRefresh();
       }
       await refresh();
     } catch (err) {
-      setSendError(err instanceof Error ? err.message : '无法提交修改意见');
-    } finally {
-      setSending(false);
+      update({ sending: false, sendError: err instanceof Error ? err.message : '无法提交修改意见' });
     }
   }
 
@@ -152,7 +153,9 @@ export function WorktreeReview({ ticket, autoRefresh, onRefresh, onNotify }: Rev
       {!view && draft && (
         <div className="border-t border-slate-800 bg-rail p-3 space-y-2">
           <div className="flex items-center justify-between gap-2">
-            {current && draft.anchor ? (
+            {loading ? (
+              <p className="text-slate-400">正在核对原位置…</p>
+            ) : current && draft.anchor ? (
               <code className="truncate text-sky-300">{draft.anchor.path}:{draft.anchor.new_line}</code>
             ) : !draft.request_id ? (
               <p className="text-sky-300">请选择绿色新增行，再发回修改。</p>
@@ -160,13 +163,13 @@ export function WorktreeReview({ ticket, autoRefresh, onRefresh, onNotify }: Rev
               <p role="alert" className="text-amber-300">原位置已失效，草稿已保留。请重新选择新增行。</p>
             )}
             <button type="button" aria-label="取消修改意见" disabled={sending}
-              onClick={() => setDraft(null)} className="text-slate-400 hover:text-white cursor-pointer">
+              onClick={() => update(null)} className="text-slate-400 hover:text-white cursor-pointer">
               <X className="w-4 h-4" />
             </button>
           </div>
           <textarea ref={editor} autoFocus rows={3} maxLength={4000} disabled={sending}
             aria-label="逐行修改意见" placeholder="说明这一行需要如何修改…"
-            value={draft.comment} onChange={e => setDraft({ ...draft, comment: e.target.value })}
+            value={draft.comment} onChange={e => update({ draft: { ...draft, comment: e.target.value } })}
             className="w-full resize-none rounded-lg border border-slate-700 bg-field p-2.5 text-slate-100 focus:outline-none focus:border-sky-500" />
           {sendError && <p role="alert" className="text-rose-300">{sendError}</p>}
           <div className="flex items-center justify-between gap-2">

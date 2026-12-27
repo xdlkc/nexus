@@ -13,6 +13,9 @@ export interface PlanSummary extends PlanDigest {
   title: string;
   total: number;
   updated_at: string;
+  archived?: boolean;
+  sample?: boolean;
+  same_source?: boolean;
 }
 export interface Draft {
   brief: string;
@@ -33,6 +36,7 @@ export interface Plan {
   source: string;
   revision: number;
   updated_at: string;
+  archived?: boolean;
   items: PlanItem[];
 }
 
@@ -78,20 +82,30 @@ export function planId() {
   return [...crypto.getRandomValues(new Uint8Array(16))].map(n => n.toString(16).padStart(2, '0')).join('');
 }
 
-function checkItem(item: Draft) {
-  const length = [...item.brief.trim()].length;
-  if (!length || length > 1000) throw new Error('每件事项请填写 1 到 1000 字');
+export function briefError(brief: string, index?: number) {
+  const length = [...brief.trim()].length;
+  const label = index === undefined ? '事项' : '第 ' + (index + 1) + ' 件';
+  return length > 0 && length <= 1000 ? '' : label + '当前 ' + length + ' 字，请填写 1 到 1000 字';
+}
+
+function checkItem(item: Draft, index?: number) {
+  const error = briefError(item.brief, index);
+  if (error) throw new Error(error);
   const day = item.revisit_on;
   if (day !== null && (!/^(?!0000)\d{4}-\d\d-\d\d$/.test(day) || !Number.isFinite(Date.parse(day)) ||
       new Date(day).toISOString().slice(0, 10) !== day)) throw new Error('请核对跟进日期');
   return { brief: item.brief.trim(), revisit_on: day };
 }
 
+function checkedTitle(title: string) {
+  if (!title.trim() || [...title.trim()].length > 80 || title.includes('\0')) throw new Error('名称请填写 1 到 80 字');
+  return title.trim();
+}
+
 export function preparePlan(id: string, title: string, source: string, items: Draft[]) {
   if (!source.trim() || [...source].length > 4000) throw new Error('原话请填写 1 到 4000 字');
-  if (!title.trim() || [...title.trim()].length > 80) throw new Error('名称请填写 1 到 80 字');
   if (items.length < 2 || items.length > 8) throw new Error('每份托付可跟进 2 到 8 件事');
-  return { id, title: title.trim(), source, items: items.map(checkItem) };
+  return { id, title: checkedTitle(title), source, items: items.map(checkItem) };
 }
 
 export function previewDispatch(plan: Plan, selected: number[], repo: string, preset: { id: string; target: ExecutionTarget }) {
@@ -148,6 +162,21 @@ export async function savePlan(request: ReturnType<typeof preparePlan>) {
   const result = checkedPlan((await postAction(root, request)).plan, request.id, 1);
   if (result.title !== request.title || result.source !== request.source || result.items.length !== request.items.length ||
       result.items.some((item, i) => item.ticket_id || !sameDraft(item.current, request.items[i]))) throw new Error(unconfirmed);
+  return result;
+}
+
+export async function managePlan(plan: Plan, change: { action: 'rename'; title: string } | { action: 'archive'; archived: boolean }) {
+  const title = change.action === 'rename' ? checkedTitle(change.title) : plan.title;
+  const archived = change.action === 'archive' ? change.archived : !!plan.archived;
+  const request = change.action === 'rename' ? { action: change.action, title } : change;
+  const response = await postAction(url(plan.id), { ...request, revision: plan.revision });
+  const result = checkedPlan(response.plan, plan.id, plan.revision + 1);
+  if (result.title !== title || result.archived !== archived || result.source !== plan.source ||
+      result.items.length !== plan.items.length || result.items.some((item, i) => {
+        const prior = plan.items[i];
+        return item.ticket_id !== prior.ticket_id || !sameEntry(item.current, prior.current) ||
+          item.history.length !== prior.history.length || item.history.some((entry, n) => !sameEntry(entry, prior.history[n]));
+      })) throw new Error(unconfirmed);
   return result;
 }
 
