@@ -1,4 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { useDialog } from './useDialog';
 import { ArrowRight, Check, Copy, Crosshair, Download, ImagePlus, MapPin, Send, Trash2, X } from 'lucide-react';
 import type { BriefRow } from '../api/briefing';
 import { currentDelivery, markers, maxPins, pixel, reviewIssue, reviewMessage, submitReview, type Pin } from '../api/visualReview';
@@ -10,6 +11,7 @@ const primary = 'primary min-h-10';
 const field = 'min-h-10 w-full min-w-0 rounded-lg border border-slate-700 bg-field px-3 py-2 text-sm text-white focus:border-indigo-400 focus:outline-none';
 
 interface Props {
+  opener: HTMLElement;
   initial?: BriefRow;
   rows: BriefRow[];
   onClose: () => void;
@@ -17,8 +19,8 @@ interface Props {
   onThread: (key: string) => void;
 }
 
-export default function VisualReview({ initial, rows, onClose, onRefresh, onThread }: Props) {
-  const dialog = useRef<HTMLDialogElement>(null);
+export default function VisualReview({ initial, opener, rows, onClose, onRefresh, onThread }: Props) {
+  const dialog = useDialog(opener);
   const picker = useRef<HTMLInputElement>(null);
   const feedback = useRef<HTMLDivElement>(null);
   const editor = useRef<HTMLDivElement>(null);
@@ -45,11 +47,6 @@ export default function VisualReview({ initial, rows, onClose, onRefresh, onThre
   const review = { page, pins, width: picture?.canvas.width ?? 0, height: picture?.canvas.height ?? 0 };
   const issue = reviewIssue(review);
 
-  useEffect(() => {
-    const el = dialog.current!;
-    el.showModal();
-    return () => el.close();
-  }, []);
   useEffect(() => {
     if (sent || failure || notice) (failure ? error : feedback).current?.scrollIntoView({ block: 'nearest' });
   }, [failure, notice, sent]);
