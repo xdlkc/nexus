@@ -6,7 +6,7 @@ import { AskButton } from './Aside';
 import type { TeamTask } from '../api/dependencies';
 import { TeamRehearsal } from './TeamRehearsal';
 import { usePages } from './Pagination';
-import { PageHeading } from './WorkspaceShell';
+import { PageHeading, useModal } from './WorkspaceShell';
 import { PlanReminder, Tools, type ToolsProps } from './WorkspaceTools';
 
 const labels = {
@@ -174,7 +174,7 @@ interface AnswerProps {
 }
 
 export function AnswerDialog({ row, current, initialText, carried, onClose, onSuccess, onRefresh }: AnswerProps) {
-  const dialog = useRef<HTMLDialogElement>(null);
+  const dialog = useModal();
   const input = useRef<HTMLTextAreaElement>(null);
   const [text, setText] = useState(initialText ?? '');
   const [alternatives, setAlternatives] = useState<ReturnType<typeof asideOption> | null>(null);
@@ -188,10 +188,7 @@ export function AnswerDialog({ row, current, initialText, carried, onClose, onSu
   const options = questionOptions(row.question);
   const prompt = options.length ? row.question.split('\n').slice(0, -options.length).join('\n') : row.question;
   useEffect(() => {
-    const el = dialog.current!;
-    el.showModal();
     if (matchMedia('(pointer: fine)').matches) input.current?.focus();
-    return () => el.close();
   }, []);
 
   function choose(option: string) {

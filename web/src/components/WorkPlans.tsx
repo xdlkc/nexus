@@ -1,3 +1,4 @@
+import { useModal } from './WorkspaceShell';
 import { useEffect, useRef, useState } from 'react';
 import { ArrowLeft, ArrowRight, Check, ChevronRight, Copy, ListChecks, PencilLine, Plus, Send, Undo2, X } from 'lucide-react';
 import type { BriefRow } from '../api/briefing';
@@ -23,7 +24,7 @@ interface Props {
 type Page = 'new' | 'list' | 'view' | 'dispatch' | 'summary' | 'rename' | number;
 
 export default function WorkPlans({ initial, overview, rows, onClose, onConverted, onOpen, onAnswer, onRefresh }: Props) {
-  const dialog = useRef<HTMLDialogElement>(null);
+  const dialog = useModal();
   const body = useRef<HTMLDivElement>(null);
   const [page, setPage] = useState<Page>(initial.source !== undefined ? 'new' : 'list');
   const [source, setSource] = useState(initial.source ?? '');
@@ -64,11 +65,6 @@ export default function WorkPlans({ initial, overview, rows, onClose, onConverte
     }
   }
 
-  useEffect(() => {
-    const el = dialog.current!;
-    el.showModal();
-    return () => el.close();
-  }, []);
   const opened = useRef(false);
   useEffect(() => {
     if (!opened.current && initial.id) void load(initial.id);

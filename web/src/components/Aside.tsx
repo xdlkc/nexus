@@ -1,3 +1,4 @@
+import { useModal } from './WorkspaceShell';
 import { useEffect, useRef, useState } from 'react';
 import { ArrowRight, ChevronDown, LockKeyhole, Quote, Send, X } from 'lucide-react';
 import { askModel, example, isCurrent, lookup, lookups, passages, selectedPassage, type AsideTarget, type Passage, type Turn } from '../api/aside';
@@ -43,7 +44,7 @@ const primary = 'inline-flex min-h-10 items-center justify-center gap-1.5 rounde
 export function AsideDialog({ target, current, config, onClose, onDraft, onRefresh }: Props) {
   const { row } = target;
   const demo = row === example;
-  const dialog = useRef<HTMLDialogElement>(null);
+  const dialog = useModal();
   const end = useRef<HTMLDivElement>(null);
   const request = useRef<AbortController | null>(null);
   const [passage, setPassage] = useState(target.passage);
@@ -59,11 +60,7 @@ export function AsideDialog({ target, current, config, onClose, onDraft, onRefre
   const canBring = demo || row.can_answer || row.can_follow_up;
   const previous = turns.slice().reverse().find(turn => turn.model);
 
-  useEffect(() => {
-    const el = dialog.current!;
-    el.showModal();
-    return () => { request.current?.abort(); el.close(); };
-  }, []);
+  useEffect(() => () => request.current?.abort(), []);
 
   useEffect(() => {
     if (turns.length || pending) end.current?.scrollIntoView({ block: 'end' });

@@ -1,3 +1,4 @@
+import { useModal } from './WorkspaceShell';
 import { useEffect, useRef, useState } from 'react';
 import { ArrowRight, Check, ClipboardCheck, Copy, FilePenLine, GitMerge, Pause, Repeat2, X } from 'lucide-react';
 import { examples, fields, initialPattern, insertField, preview, readBook, repositories, saveDraft, saveFormat,
@@ -18,7 +19,7 @@ interface Props {
 }
 
 export default function RetestDialog({ index, target, onClose, onRefresh }: Props) {
-  const dialog = useRef<HTMLDialogElement>(null);
+  const dialog = useModal();
   const repos = repositories(index);
   const [repo, setRepo] = useState(target?.repo ?? repos[0] ?? '');
   const [busy, setBusy] = useState(false);
@@ -26,11 +27,6 @@ export default function RetestDialog({ index, target, onClose, onRefresh }: Prop
   const [reload, setReload] = useState(0);
   const mayLeave = () => !busy && (!repo || !dirty || window.confirm('还有未保存的修改，放弃这些文字吗？'));
 
-  useEffect(() => {
-    const el = dialog.current!;
-    el.showModal();
-    return () => el.close();
-  }, []);
 
   return (
     <dialog ref={dialog} aria-labelledby="retest-title" onCancel={e => { e.preventDefault(); if (mayLeave()) onClose(); }}
