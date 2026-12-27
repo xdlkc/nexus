@@ -243,34 +243,52 @@
    put the reply or review alongside the text it refers to. */
 .thread-heading, .thread-tabs { flex: none; }
 .thread-discussion, .thread-history, .review-side { display: contents; }
-.review-editor { order: 1; }
-@media (orientation: landscape) and (height <= 540px) {
-  .modal.thread { width: 100vw; overflow: clip; }
+/* In a stacked review the checkpoint controls and editor may scroll, but
+   neither can crowd out the selected line and its two neighbours. */
+.modal.thread:has(.review-panel), .thread > aside:has(.review-panel) { overflow: clip; }
+.review-side > div { overflow-y: auto; }
+.review-patch { min-height: min(156px, 40%); }
+.review-editor { order: 1; flex: none; max-height: 52%; }
+@media (height <= 720px) {
   .thread-heading { align-items: center; padding: 2px 12px; }
   .thread-heading > div > p { margin: 0; }
   .thread-heading > div > div > span { white-space: nowrap; }
   .thread-heading > div > div > span:nth-child(2) { overflow: hidden; text-overflow: ellipsis; }
   .thread .thread-tabs { padding-block: 2px; }
-  .thread-discussion, .thread .review-panel {
+  .thread-heading button, .thread-tabs button, .review-patch button { min-height: 44px; }
+  .thread-heading button { min-width: 44px; display: grid; place-items: center; }
+  .review-side > div { padding: 6px 8px; }
+  .review-editor textarea { display: block; height: clamp(60px, 11dvh, 90px); padding: 6px; }
+  .review-editor button { flex: none; min-height: 44px; min-width: 44px; justify-content: center; }
+}
+@media (orientation: landscape) and (height <= 540px) {
+  .modal.thread { width: 100vw; overflow: clip; }
+  .thread-discussion {
     display: grid; min-height: 0; flex: 1; grid-template-rows: minmax(0, 1fr);
     grid-template-columns: minmax(0, 1fr) minmax(215px, 40%);
   }
-  .thread-history, .thread-reply, .review-side, .review-patch { min-width: 0; overflow: auto; }
+  .thread-history, .thread-reply { min-width: 0; overflow: auto; }
   .thread-history { display: block; }
   .thread-history > section { max-height: none; overflow: visible; }
   .thread-history .thread-messages { overflow: visible; }
-  .thread-reply, .review-side { border-left: 1px solid var(--color-line); }
-  .thread-reply { padding: 6px; }
+  .thread-reply { border-left: 1px solid var(--color-line); padding: 6px; }
   .thread-reply textarea { max-height: 60px; }
   .thread-reply button { flex: none; }
-  .thread-heading button, .thread-tabs button, .review-patch button { min-height: 44px; }
-  .thread-heading button { min-width: 44px; display: grid; place-items: center; }
   .thread-steps { overflow: auto; }
   .thread-steps > div { flex: none; }
-  .review-patch { grid-area: 1 / 1; padding: 6px; }
-  .review-side { grid-area: 1 / 2; display: flex; flex-direction: column; }
-  .review-side > div { flex: none; padding: 6px 8px; }
+}
+@media (orientation: landscape) and (height <= 720px) {
+  .modal.thread:has(.review-panel) { width: 100vw; }
+  .thread .review-panel {
+    display: grid; grid-template-rows: minmax(0, 1fr);
+    grid-template-columns: minmax(0, 1fr) minmax(215px, 40%);
+  }
+  .review-patch { grid-area: 1 / 1; min-width: 0; padding: 6px; }
+  .review-side {
+    grid-area: 1 / 2; min-width: 0; overflow: auto; display: flex; flex-direction: column;
+    border-left: 1px solid var(--color-line);
+  }
+  .review-side > div { flex: none; max-height: none; overflow: visible; }
   .review-side .review-editor { order: -1; border-bottom: 1px solid var(--color-line); }
-  .review-editor textarea { display: block; height: clamp(54px, 19dvh, 90px); padding: 6px; }
-  .review-editor button { flex: none; min-height: 44px; min-width: 44px; justify-content: center; }
+  .review-editor textarea { height: clamp(54px, 19dvh, 90px); }
 }

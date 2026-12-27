@@ -1,7 +1,8 @@
 import { useModal } from './WorkspaceShell';
-import { useEffect, useRef, useState } from 'react';
+import { useDialogGuard } from './useDialogGuard';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { ArrowRight, Check, ClipboardCheck, Copy, FilePenLine, GitMerge, Pause, Repeat2, X } from 'lucide-react';
-import { examples, fields, initialPattern, insertField, preview, readBook, repositories, saveDraft, saveFormat,
+import { examples, fields, initialPattern, insertField, preview, readBook, repositories, retestEdits, saveDraft, saveFormat,
   type Draft, type RetestBook, type RetestIndex, type Target } from '../api/retest';
 import { usePolling } from '../api/usePolling';
 
@@ -25,8 +26,7 @@ export default function RetestDialog({ index, target, onClose, onRefresh }: Prop
   const [busy, setBusy] = useState(false);
   const [dirty, setDirty] = useState(false);
   const [reload, setReload] = useState(0);
-  const mayLeave = () => !busy && (!repo || !dirty || window.confirm('还有未保存的修改，放弃这些文字吗？'));
-
+  const mayLeave = useDialogGuard(busy, dirty, '还有未保存的修改，放弃这些文字吗？', onClose);
 
   return (
     <dialog ref={dialog} aria-labelledby="retest-title" onCancel={e => { e.preventDefault(); if (mayLeave()) onClose(); }}
@@ -101,13 +101,12 @@ function Book({ data, target, busy, setBusy, onDirty, onRefresh, status, onReloa
   const editor = useRef<HTMLTextAreaElement>(null);
   const parts = preview(pattern, sample);
   const enabled = !!format?.enabled;
-  const changed = pattern !== (format?.pattern ?? initialPattern);
-  const edited = !!draft && draft.body !== body;
+  const { changed, edited, dirty } = retestEdits(repo, format, pattern, draft, body);
   const pending = drafts.filter(d => !d.reviewed);
   const newerFormat = status && status.version > (format?.version ?? 0);
   const newerDraft = status && status.pending > pending.length;
   useEffect(() => { feedback.current?.scrollIntoView({ block: 'nearest' }); }, [notice, failure]);
-  useEffect(() => onDirty(changed || edited), [changed, edited, onDirty]);
+  useLayoutEffect(() => onDirty(dirty), [dirty, onDirty]);
 
   function resetNotice() {
     setFailure('');

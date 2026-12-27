@@ -3,7 +3,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { ArrowRight, Check, Copy, Crosshair, Download, ImagePlus, MapPin, Send, Trash2, X } from 'lucide-react';
 import type { BriefRow } from '../api/briefing';
 import { currentDelivery, markers, maxPins, pixel, reviewIssue, reviewMessage, submitReview, type Pin } from '../api/visualReview';
-import { downloadPicture, localPicture, sampleLabel, samplePicture, type Picture } from './visualImage';
+import { downloadPicture, localPicture, observeBoard, sampleLabel, samplePicture, type Picture } from './visualImage';
 import { useDialogGuard } from './useDialogGuard';
 
 const samplePage = '导出记录 · 手机端';
@@ -287,16 +287,15 @@ function Board({ picture: { canvas }, pins, active, moving, readOnly, onPoint, o
   const [cursor, setCursor] = useState<{ x: number; y: number } | null>(null);
   const zoomButton = useRef<HTMLButtonElement>(null);
   const viewport = useRef<HTMLDivElement>(null);
+  const crosshair = useRef<SVGSVGElement>(null);
   useLayoutEffect(() => {
     setZoom(1);
     setCursor(null);
-    viewport.current?.scrollTo(0, 0);
-    const observer = new ResizeObserver(([entry]) => setSize(entry.contentRect));
-    observer.observe(canvas);
-    return () => observer.disconnect();
+    const frame = viewport.current!;
+    frame.scrollTo(0, 0);
+    return observeBoard(canvas, frame, setSize, reveal);
   }, [canvas]);
   const positions = markers(canvas, pins, size, 14);
-  const crosshair = useRef<SVGSVGElement>(null);
   const center = { x: Math.floor(canvas.width / 2), y: Math.floor(canvas.height / 2) };
   function reveal() {
     crosshair.current?.scrollIntoView({ block: 'nearest', inline: 'nearest', behavior: 'instant' });

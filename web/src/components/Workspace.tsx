@@ -49,7 +49,7 @@ import { ApprovalInbox } from './ApprovalInbox';
 import { StepTimelineItem } from './StepBadge';
 import { TicketDependencies, emptyChild } from './TicketDependencies';
 import { WorktreeReview, emptyReview } from './WorktreeReview';
-import { channelFilters, inInbox, matchesStatus, type StatusFilter, type TaskDraft, type TaskStore } from '../workspaceState';
+import { channelFilters, createTicketStore, inInbox, matchesStatus, type StatusFilter, type TaskDraft, type TaskStore, type TicketStore } from '../workspaceState';
 
 const TeamDispatch = React.lazy(() => import('./TeamDispatch').then(module => ({ default: module.TeamDispatch })));
 const WorkPlans = React.lazy(() => import('./WorkPlans'));
@@ -97,6 +97,7 @@ interface ConversationThread {
 
 interface WorkspaceProps {
   tasks: TaskStore;
+  editors: ReturnType<typeof createTicketEditors>;
   taskRepo?: string;
   setTaskRepo: (repo: string) => void;
   overview: NexusOverview;
@@ -110,24 +111,20 @@ interface WorkspaceProps {
   onToggleAutoRefresh: (next: boolean) => void;
 }
 
-// Tabs can unmount and refetch their data. Keep only the editor state here,
-// including in-flight requests so a remount cannot submit them twice.
-function useTicketEditor<T extends object>(ticketId: string | undefined, empty: T) {
-  const [byTicket, setByTicket] = useState(() => new Map<string, T>());
+export function createTicketEditors() {
+  return { review: createTicketStore(emptyReview), child: createTicketStore(emptyChild) };
+}
+
+function useTicketEditor<T extends object>(store: TicketStore<T>, ticketId?: string) {
+  const editor = React.useSyncExternalStore(store.subscribe, () => store.get(ticketId));
   const update = React.useCallback((patch: Partial<T> | null) => {
-    if (!ticketId) return;
-    setByTicket(previous => {
-      const next = new Map(previous);
-      if (patch === null) next.delete(ticketId);
-      else next.set(ticketId, { ...(previous.get(ticketId) ?? empty), ...patch });
-      return next;
-    });
-  }, [ticketId, empty]);
-  return { editor: ticketId ? byTicket.get(ticketId) ?? empty : empty, update };
+    if (ticketId) store.update(ticketId, patch);
+  }, [store, ticketId]);
+  return { editor, update };
 }
 
 export const Workspace: React.FC<WorkspaceProps> = ({
-  tasks, taskRepo, setTaskRepo,
+  tasks, editors, taskRepo, setTaskRepo,
   overview,
   harnessCatalogs,
   onRefresh,
@@ -642,8 +639,8 @@ export const Workspace: React.FC<WorkspaceProps> = ({
     [allThreads, activeThreadKey]
   );
   const activeBrief = activeThread && rowsById.get(activeThread.key);
-  const reviewEditor = useTicketEditor(activeThread?.ticket?.id, emptyReview);
-  const childEditor = useTicketEditor(activeThread?.ticket?.id, emptyChild);
+  const reviewEditor = useTicketEditor(editors.review, activeThread?.ticket?.id);
+  const childEditor = useTicketEditor(editors.child, activeThread?.ticket?.id);
 
   const { data: threadTrace, loading: traceLoading, error: traceError, refresh: refreshTrace } = useWorkerTrace(
     activeThread?.ticket?.id ?? null,

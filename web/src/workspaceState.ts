@@ -87,6 +87,27 @@ export function createTaskStore() {
 }
 export type TaskStore = ReturnType<typeof createTaskStore>;
 
+// Each App owns one store per editor. A receipt can arrive while settings
+// is open, or while another ticket is being edited in a new workspace.
+export function createTicketStore<T extends object>(empty: T) {
+  const editors = new Map<string, T>();
+  const listeners = new Set<() => void>();
+  const get = (id?: string) => id ? editors.get(id) ?? empty : empty;
+  return {
+    get,
+    subscribe(listener: () => void) {
+      listeners.add(listener);
+      return () => { listeners.delete(listener); };
+    },
+    update(id: string, patch: Partial<T> | null) {
+      if (patch === null) editors.delete(id);
+      else editors.set(id, { ...get(id), ...patch });
+      listeners.forEach(listener => listener());
+    },
+  };
+}
+export type TicketStore<T extends object> = ReturnType<typeof createTicketStore<T>>;
+
 export function pageRange(total: number, page: number, newestLast = false) {
   const size = 25;
   const count = Math.max(1, Math.ceil(total / size));

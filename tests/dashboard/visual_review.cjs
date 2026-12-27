@@ -24,6 +24,33 @@ test('screen edges, touch scaling, scroll and zoom all map to source pixels', ()
   assert.equal(api.pixel(review, { ...rect, width: 0 }, 20, 30), null);
 });
 
+test('a height-only board resize reveals the cursor without rescaling image coordinates', t => {
+  const original = globalThis.ResizeObserver;
+  t.after(() => {
+    if (original) globalThis.ResizeObserver = original;
+    else delete globalThis.ResizeObserver;
+  });
+  const canvas = {}, viewport = {}, observed = new Set();
+  let notify, size, reveals = 0;
+  globalThis.ResizeObserver = class {
+    constructor(callback) { notify = callback; }
+    observe(node) { observed.add(node); }
+    disconnect() { observed.clear(); }
+  };
+  const disconnect = images.observeBoard(canvas, viewport, next => { size = next; }, () => reveals++);
+  assert.ok(observed.has(canvas) && observed.has(viewport));
+  const image = { target: canvas, contentRect: { width: 585, height: 1266 } };
+  const frame = { target: viewport, contentRect: { width: 617, height: 426 } };
+  notify([frame, image]);
+  assert.equal(size, image.contentRect);
+  const before = reveals;
+  notify([{ target: viewport, contentRect: { width: 617, height: 242 } }]);
+  assert.equal(reveals, before + 1);
+  assert.equal(size, image.contentRect);
+  disconnect();
+  assert.equal(observed.size, 0);
+});
+
 test('markers move labels away from the chosen pixel without changing the review', () => {
   const adjacent = [{ x: 189, y: 200 }, { x: 190, y: 200 }];
   const pins = [...review.pins, ...adjacent];

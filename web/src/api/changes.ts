@@ -84,14 +84,16 @@ export function selectAddition(
   };
 }
 
-export function isCurrentAddition(diff: DiffSnapshot | null, anchor: ReviewDraft['anchor']): boolean {
-  if (!diff || !anchor || diff.truncated || diff.revision !== anchor.revision ||
-      diff.assignment_id !== anchor.assignment_id) return false;
-
-  const file = diff.files.find(file => file.path === anchor.path);
+export function containsAddition(files: DiffFile[], anchor: NonNullable<ReviewDraft['anchor']>) {
+  const file = files.find(file => file.path === anchor.path);
   return !!file && !file.untracked && !file.binary && file.hunks.some(hunk =>
     hunk.lines.some(line => line.old_line === null && line.new_line === anchor.new_line)
   );
+}
+
+export function isCurrentAddition(diff: DiffSnapshot | null, anchor: ReviewDraft['anchor']): boolean {
+  return !!diff && !!anchor && !diff.truncated && diff.revision === anchor.revision &&
+    diff.assignment_id === anchor.assignment_id && containsAddition(diff.files, anchor);
 }
 
 // Keep the request ID on ambiguous network failures. A conflict needs an

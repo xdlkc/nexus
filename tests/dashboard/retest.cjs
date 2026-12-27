@@ -11,6 +11,33 @@ const draft = {
   format_version: 2, merged_at: '2026-12-27T01:00:00Z', reviewed: false,
 };
 
+test('retest history protects both editor tabs until their own changes are saved or reverted', async () => {
+  const { guardDialogNavigation, watchHash } = await import('../../web/src/dialogNavigation.ts');
+  const browser = new EventTarget();
+  browser.location = { href: '#workspace' };
+  browser.history = { pushState: (_, __, href) => { browser.location.href = href; } };
+  let closes = 0, navigations = 0;
+  let pattern = '更新 {{任务}}', body = '新稿', saved = format;
+  watchHash(browser, () => navigations++);
+  guardDialogNavigation(browser, () => !api.retestEdits(repo, saved, pattern, draft, body).dirty, () => closes++);
+  function leave(route) {
+    browser.location.href = route;
+    browser.dispatchEvent(new Event('hashchange'));
+    return [browser.location.href, closes, navigations];
+  }
+  assert.deepEqual(leave('#workspace/general'), ['#workspace', 0, 0]);
+  body = draft.body;
+  assert.deepEqual(leave('#admin/settings'), ['#workspace', 0, 0]);
+  body = '新稿';
+  saved = { ...format, pattern, version: 3, enabled: false };
+  assert.deepEqual(leave('#workspace/general'), ['#workspace', 0, 0]);
+  body = draft.body;
+  assert.deepEqual(leave('#admin/settings'), ['#admin/settings', 1, 1]);
+  assert.deepEqual(leave('#workspace'), ['#workspace', 1, 2]);
+  assert.equal(api.retestEdits(repo, null, api.initialPattern, undefined, '').dirty, false);
+  assert.equal(api.retestEdits('', null, pattern, draft, '示例演练').dirty, false);
+});
+
 test('previewing the next merge replaces all four fields without network or recursive substitution', t => {
   const fetch = t.mock.method(globalThis, 'fetch', () => assert.fail('preview must stay local'));
   const text = sample => api.preview('仅手机\n' + api.initialPattern, sample).map(p => p.text).join('');

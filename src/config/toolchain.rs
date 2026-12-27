@@ -179,10 +179,10 @@ mod tests {
         assert!(!broken.installed);
         assert_eq!(broken.version_or_note, "退出码 1");
         script(&dir, "dws", "echo 'SECRET'; exit 2");
-        assert_eq!(
-            probe("dws", path, DEADLINE).await.version_or_note,
-            "退出码 2"
-        );
+        let broken = probe("dws", path, DEADLINE).await;
+        assert_eq!(broken.status, ToolStatus::Failed);
+        assert!(!broken.installed);
+        assert_eq!(broken.version_or_note, "退出码 2");
         script(&dir, "dws", "exit 0");
         assert_eq!(
             probe("dws", path, DEADLINE).await.status,
@@ -196,43 +196,61 @@ mod tests {
         fs::remove_dir_all(dir).unwrap();
     }
 
-    #[tokio::test]
+    fn assert_batch(results: &[ToolProbe], slow: bool, version: &str) {
+        assert_eq!(results.len(), TOOLS.len());
+        for (probe, bin) in results.iter().zip(TOOLS) {
+            assert_eq!(probe.binary, bin);
+            if slow && bin == "lark-cli" {
+                assert_eq!(probe.status, ToolStatus::Timeout, "{probe:?}");
+                assert!(!probe.installed);
+            } else {
+                assert_eq!(probe.status, ToolStatus::Ready, "{probe:?}");
+                assert!(probe.installed);
+                assert_eq!(probe.version_or_note, version, "{bin}");
+            }
+        }
+    }
+
+    // Keep the I/O driver running during synchronous process launches, as in
+    // the daemon. Use its real per-tool deadline even under parallel test load.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn slow_tool_times_out_independently_and_refreshes_share_one_probe() {
         let dir = std::env::temp_dir().join(format!("nexus-probes-{}", std::process::id()));
         fs::create_dir(&dir).unwrap();
         for bin in TOOLS {
-            script(
-                &dir,
-                bin,
-                if bin == "lark-cli" {
-                    "/bin/sleep 10"
-                } else {
-                    "echo 'v1'"
-                },
-            );
+            script(&dir, bin, "echo 'v1'");
         }
         let cache = ProbeCache {
             path: dir.to_string_lossy().into_owned(),
-            deadline: Duration::from_millis(400),
-            latest: Default::default(),
+            ..ProbeCache::default()
         };
-        let (first, second) = tokio::join!(cache.get(false), cache.get(false));
-        assert_eq!(first[0].status, ToolStatus::Timeout);
-        assert!(!first[0].installed);
-        assert!(second[1..].iter().all(|p| p.status == ToolStatus::Ready));
-        script(&dir, "lark-cli", "echo 'v2'");
-        assert_eq!(cache.get(false).await[0].status, ToolStatus::Timeout);
-        let refreshed = cache.get(true).await;
-        assert_eq!(refreshed[0].version_or_note, "v2");
+        let assert_calls = |count| {
+            for bin in TOOLS {
+                let log = fs::read_to_string(dir.join(format!("{bin}.log"))).unwrap();
+                assert_eq!(log.lines().count(), count, "{bin}");
+            }
+        };
+        let (a, b) = tokio::join!(cache.get(false), cache.get(false));
+        assert_batch(&a, false, "v1");
+        assert_batch(&b, false, "v1");
+        assert_calls(1);
+
+        // Close stdout before sleeping. A version line and EOF alone cannot
+        // establish success. exec leaves just one process to time out and reap.
+        script(&dir, "lark-cli", "echo 'v1'; exec /bin/sleep 10 >&-");
+        let (a, b) = tokio::join!(cache.get(true), cache.get(true));
+        assert_batch(&a, true, "v1");
+        assert_batch(&b, true, "v1");
+        assert_calls(2);
+
         for bin in TOOLS {
-            assert_eq!(
-                fs::read_to_string(dir.join(format!("{bin}.log")))
-                    .unwrap()
-                    .lines()
-                    .count(),
-                2
-            );
+            script(&dir, bin, "echo 'v2'");
         }
+        assert_batch(&cache.get(false).await, true, "v1");
+        assert_calls(2);
+        assert_batch(&cache.get(true).await, false, "v2");
+        assert_batch(&cache.get(false).await, false, "v2");
+        assert_calls(3);
         fs::remove_dir_all(dir).unwrap();
     }
 }
