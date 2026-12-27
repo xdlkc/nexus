@@ -1,0 +1,172 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'">
+<title>本地预览</title>
+<style>
+  * { box-sizing: border-box }
+  html { background: #f5f7fc; color: #1c2840; scrollbar-width: thin }
+  body { max-width: 960px; margin: auto; padding: 18px 24px; overflow-wrap: anywhere;
+    font: 14px/1.5 Inter, -apple-system, "PingFang SC", "Microsoft YaHei", "Noto Sans CJK SC", sans-serif;
+    font-variant-numeric: tabular-nums }
+  svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width: 1.8;
+    stroke-linecap: round; stroke-linejoin: round; flex-shrink: 0 }
+  button { cursor: pointer; font: inherit; touch-action: manipulation }
+  header, .record, .message, .status, .action, .mark { display: flex; align-items: center }
+  header { gap: 10px; margin-bottom: 14px }
+  .mark { background: #445cc2; color: #fff; border-radius: 8px; width: 29px; height: 29px; justify-content: center; flex: none }
+  h1 { margin: 0; font-size: 18px; font-weight: 650; line-height: 1.4 }
+  .date { margin-left: auto; font-size: 13px; color: #52607a; white-space: nowrap }
+  #records { border-radius: 12px; border: 1px solid #dde3ef; background: white }
+  .record { gap: 12px; padding: 11px 16px; font-weight: 500 }
+  .record:not(:first-child) { border-top: 1px solid #e8ecf3 }
+  .name { flex: 1; min-width: 0 }
+  .time { color: #60718a; font-size: 12px; font-weight: 400; margin-top: 2px }
+  .status { gap: 5px; color: #116e57; font-size: 13px; flex: none }
+  .status svg { width: 15px; height: 15px }
+  .failed { color: #ba3742 }
+  .file { color: #5073d5; align-self: flex-start; margin-top: 4px; width: 26px; height: 29px; fill: #eff4ff; stroke-width: 1.45 }
+  .record:nth-last-child(2) .file { color: #218978; fill: #e8f8f4 }
+  .message { background: #fff1ef; color: #972d38; border-radius: 9px; gap: 10px; padding: 11px 14px;
+    margin-bottom: 14px; border: 1px solid #f6cfcd }
+  .message > svg { align-self: flex-start; color: #c93a42; margin-top: 2px }
+  .message strong { font-size: 14px; font-weight: 650 }
+  .copy { min-width: 0; flex: 1 }
+  .reason { font-size: 13px; margin-top: 2px; color: #824149; text-wrap: balance }
+  .message.large strong { font-size: 17px }
+  .large .reason, .large .action { font-size: 16px }
+  .action { max-width: 45%; padding: 6px 11px; gap: 5px; justify-content: center; min-height: 34px; color: #304ebe;
+    font-size: 14px; font-weight: 600; border: 0; border-radius: 7px; background: transparent }
+  .action svg { width: 15px; height: 15px }
+  .action:hover { background: #e4eaff }
+  .action.filled { color: white; background: #3e58bd }
+  .action.filled:hover { background: #324ba8 }
+  .action:disabled { opacity: .65; cursor: wait }
+  .inline { margin: -2px 16px 13px 54px; background: #fff5f3; padding: 10px 13px; border: 0 }
+  .below { flex-wrap: wrap; row-gap: 3px }
+  .below .copy { flex: 0 0 calc(100% - 28px) }
+  .below .action { margin-left: 28px; max-width: calc(100% - 28px) }
+  .below .action:not(.filled) { padding-inline: 0 }
+  .inspect [data-part] { cursor: crosshair; border-radius: 4px; outline-offset: 2px }
+  .inspect [data-part]:hover { outline: 1px dashed #4059d0 }
+  .inspect [data-part].picked, [data-part]:focus-visible { outline: 2px solid #4059d0; outline-offset: 2px }
+  #reset { color: #304ebe; font-size: 14px; border: 0; padding: 8px; background: transparent }
+  [hidden] { display: none }
+  @media (max-width: 440px) {
+    body { padding: 12px 14px }
+    header { margin-bottom: 12px }
+    .record { padding: 8px 12px; gap: 8px }
+    .message { padding: 9px 10px; column-gap: 8px }
+    .inline { margin: -1px 12px 9px }
+    .action, #reset { min-height: 46px }
+    .action { padding-inline: 8px }
+    .below .action { margin-left: 26px }
+    .message strong, .name { font-size: 15px }
+    .reason { font-size: 14px }
+  }
+</style>
+<header>
+  <span class="mark"><svg viewBox="0 0 24 24"><path d="M4 19V9m6 10V5m6 14v-7m5 7H2"/></svg></span>
+  <h1 data-part="page"></h1>
+  <span class="date">12 月 28 日</span>
+</header>
+<section id="records" aria-label="记录"></section>
+<div class="message">
+  <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7v6m0 4v.1"/></svg>
+  <div class="copy">
+    <strong data-part="headline"></strong>
+    <div data-part="reason" class="reason"></div>
+  </div>
+  <button class="action" data-part="action">
+    <svg viewBox="0 0 24 24"><path d="M4 10a8 8 0 1 1 1 7M4 4v6h6"/></svg>
+    <span></span>
+  </button>
+</div>
+<button hidden id="reset">再试一次</button>
+<template id="row">
+  <div class="record">
+    <svg class="file" viewBox="0 0 24 26"><path d="M6 2h8l6 6v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2Z"/><path d="M14 2v6h6m-12 5h8m-8 4h6"/></svg>
+    <div class="name"><div></div><div class="time"></div></div>
+    <div class="status"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="m8 12 3 3 5-6"/></svg><span>已完成</span></div>
+  </div>
+</template>
+<script type="application/json" id="scene">/*NEXUS_DATA*/</script>
+<script>
+  const $ = selector => document.querySelector(selector)
+  const {sample, design} = JSON.parse($('#scene').textContent)
+  const records = $('#records'), message = $('.message'), action = $('.action'), reset = $('#reset')
+  const inline = design.layout === 'inline'
+  document.title = $('h1').textContent = sample.page
+  sample.records.forEach((name, i) => {
+    const row = $('#row').content.firstElementChild.cloneNode(true)
+    const item = row.querySelector('.name div')
+    item.textContent = name
+    if (!i) item.dataset.part = 'item'
+    row.querySelector('.time').textContent = ['14:32', '13:08', '09:45'][i]
+    records.append(row)
+  })
+  const first = records.firstElementChild, status = first.querySelector('.status')
+  status.setAttribute('aria-live', 'polite')
+  if (inline) {
+    message.classList.add('inline')
+    first.after(message)
+  } else records.before(message)
+  $('strong').textContent = inline ? design.headline : design.headline + ' · ' + sample.records[0]
+  $('.reason').textContent = design.reason
+  $('.action span').textContent = design.action
+  action.classList.toggle('filled', design.filled)
+  message.classList.toggle('large', design.large)
+  message.classList.toggle('below', !design.right)
+  let timer, inspect = false
+  function display(state) {
+    clearTimeout(timer)
+    action.disabled = state === 'pending'
+    message.hidden = state === 'done'
+    status.hidden = inline && state === 'initial'
+    status.classList.toggle('failed', state === 'initial')
+    status.querySelector('svg').style.display = state === 'done' ? '' : 'none'
+    status.querySelector('span').textContent = { initial: '未完成', pending: '处理中…', done: '已完成' }[state]
+    reset.hidden = state !== 'done'
+  }
+  display('initial')
+  action.onclick = () => {
+    if (inspect || action.disabled) return
+    display('pending')
+    timer = setTimeout(() => { display('done'); reset.focus({preventScroll:true}) }, 700)
+  }
+  reset.onclick = () => { display('initial'); action.focus({preventScroll:true}) }
+
+  // Only a containing workbench can enable element picking. A saved copy
+  // works on its own, with no messaging, storage or network dependency.
+  if (parent !== window) {
+    const send = data => parent.postMessage({ source: 'comparison-preview', ...data }, '*')
+    const parts = document.querySelectorAll('[data-part]')
+    action.addEventListener('click', () => { if (!inspect) send({tried: true}) })
+    function pick(event) {
+      if (!inspect || (event.type === 'keydown' && !['Enter', ' '].includes(event.key))) return
+      const part = event.target.closest('[data-part]')?.dataset.part || 'page'
+      event.preventDefault()
+      send({ part })
+    }
+    document.addEventListener('click', pick)
+    document.addEventListener('keydown', pick)
+    window.addEventListener('message', e => {
+      if (e.source !== parent || e.data?.source !== 'comparison-editor') return
+      if (inspect !== e.data.inspect) display('initial')
+      inspect = e.data.inspect
+      send({height:document.body.offsetHeight, width:innerWidth})
+      document.body.classList.toggle('inspect', inspect)
+      for (const el of parts) {
+        el.classList.toggle('picked', inspect && el.dataset.part === e.data.part)
+        if (el !== action) {
+          if (inspect) { el.tabIndex = 0; el.setAttribute('role', 'button') }
+          else { el.removeAttribute('tabindex'); el.removeAttribute('role') }
+        }
+      }
+    })
+    new ResizeObserver(() => send({height:document.body.offsetHeight, width:innerWidth})).observe(document.body)
+    send({ready:true})
+  }
+</script>
+</html>

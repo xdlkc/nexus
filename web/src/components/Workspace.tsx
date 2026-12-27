@@ -781,6 +781,7 @@ export const Workspace: React.FC<WorkspaceProps> = ({
     channel={channel} configuredRepos={configuredRepos} unconfigured={unconfigured} botName={botName}
     composerInput={composerInput} defaultActorId={defaultActorId} harnessCatalogs={harnessCatalogs}
     showEnginePicker={showEnginePicker} setShowEnginePicker={setShowEnginePicker}
+    onCompare={prompt => setTool({ kind: 'compare', prompt })}
     onSplit={overview.plans ? snapshot => setPlans({ source: snapshot.text, origin: { repo: composerRepo, snapshot } }) : undefined}
     onRefresh={onRefresh} onNotify={onNotify} onSent={targetRepo => {
       pages.go(0);
@@ -1263,6 +1264,15 @@ export const Workspace: React.FC<WorkspaceProps> = ({
       </Modal>}
       {tool && <ToolDialog tool={tool} rows={rows} overview={overview} onPlans={setPlans} onAsk={setAsking}
         onTool={setTool} onUse={openTeamDraft} onRefresh={onRefresh}
+        onPrepare={draft => {
+          const slot = tasks.getSnapshot().get(composerRepo);
+          if (slot?.sending) return onNotify('当前任务还在发送，请稍后再试');
+          if (slot?.draft.text && slot.draft.text !== draft && !window.confirm('用交付草稿替换当前未发送的任务内容吗？')) return;
+          tasks.dispatch({ type: 'edit', repo: composerRepo, patch: { text: draft } });
+          setTool(null);
+          if (brief) setNewTask(true);
+          requestAnimationFrame(() => composerInput.current?.focus());
+        }}
         onOpen={id => { setDrawerTab('thread'); setActiveThreadKey(id); }} />}
       {plans && overview && (
         <React.Suspense fallback={<p role="status">正在打开多件托付…</p>}>

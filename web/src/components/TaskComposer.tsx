@@ -19,6 +19,7 @@ interface Props {
   showEnginePicker: boolean;
   setShowEnginePicker: React.Dispatch<React.SetStateAction<boolean>>;
   onSplit?: (snapshot: TaskDraft) => void;
+  onCompare: (prompt: string) => void;
   onSent: (repo: string) => void;
   onRefresh: () => Promise<void>;
   onNotify: (msg: string) => void;
@@ -26,7 +27,7 @@ interface Props {
 
 export function TaskComposer({ tasks, composerRepo, setTaskRepo, channel, configuredRepos, unconfigured,
   botName, composerInput, defaultActorId, harnessCatalogs, showEnginePicker, setShowEnginePicker,
-  onSplit, onSent, onRefresh, onNotify }: Props) {
+  onSplit, onCompare, onSent, onRefresh, onNotify }: Props) {
   const brief = channel.kind === 'briefing';
   const taskDrafts = useSyncExternalStore(tasks.subscribe, tasks.getSnapshot);
   const updateTasks = tasks.dispatch;
@@ -86,6 +87,7 @@ export function TaskComposer({ tasks, composerRepo, setTaskRepo, channel, config
 
   return <div className="composer">
     <div className="task-presets">
+      <button type="button" onClick={() => onCompare(composerText.trim())}>给我两版</button>
       {[
         { label: '排查 Bug 并提 PR', text: '帮我排查并修复这个问题，补齐测试并提交 PR：' },
         { label: '实现新功能', text: '请帮我设计并实现以下新功能：' },
