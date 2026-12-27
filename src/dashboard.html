@@ -693,7 +693,7 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
             </div>
             <div class="form-group">
               <label>飞书独立 CLI Profile (`feishu.profile`)</label>
-              <input type="text" id="cfg-feishu-profile" placeholder="cli_aa62798efef8dcec" />
+              <input type="text" id="cfg-feishu-profile" placeholder="填写已配置的 Profile" />
             </div>
             <div class="form-group">
               <label>Google Workspace 独立账号 (`agent_identity.gws_account`)</label>
@@ -1586,6 +1586,11 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
       try {
         const res = await fetch('/api/identity/status');
         const d = await res.json();
+        if (!res.ok || !d.ok) throw Error(d.error || '无法读取身份状态');
+        const verification = service => {
+          const labels = {unconfigured:'未配置', unprobed:'未探测', verified:'已验证', failed:'探测失败'};
+          return `<span class="badge ${service.verification === 'verified' ? 'badge-green' : 'badge-amber'}">${labels[service.verification] || '未探测'}</span>`;
+        };
         const ghIsoBadge = d.github.isolated
           ? '<span class="badge badge-green">已独立隔离</span>'
           : '<span class="badge badge-amber">共享宿主机 gh (待配置独立账号)</span>';
@@ -1608,7 +1613,7 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
                 <td><code>git</code> (Commit Author)</td>
                 <td><code>${escapeHtml(d.git.host_name || '未设置')} &lt;${escapeHtml(d.git.host_email || '')}&gt;</code></td>
                 <td><code>${escapeHtml(d.git.agent_name)} &lt;${escapeHtml(d.git.agent_email)}&gt;</code><br/><small style="color:var(--text-muted)">GIT_CONFIG_GLOBAL=${escapeHtml(d.workspace.gitconfig_path)}</small></td>
-                <td><span class="badge badge-green">已独立隔离</span></td>
+                <td>${d.git.isolated ? "已独立隔离" : "探测失败"}</td>
               </tr>
               <tr>
                 <td><code>gh</code> / <code>gh-agent</code></td>
@@ -1622,17 +1627,18 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
               <tr>
                 <td><code>lark-cli</code> / <code>lark-bot</code></td>
                 <td>默认 Profile</td>
-                <td><code>--profile ${escapeHtml(d.feishu.profile || 'default')}</code> (${escapeHtml(d.feishu.bot_name)} · <code>${escapeHtml(d.feishu.bot_open_id || '')}</code>)</td>
-                <td><span class="badge badge-green">已独立隔离</span></td>
+                <td>${escapeHtml(d.feishu.profile || '未配置')} · ${escapeHtml(d.feishu.bot_open_id || '未配置')}</td>
+                <td>${verification(d.feishu)}</td>
               </tr>
               <tr>
-                <td><code>gws</code> / <code>dws</code></td>
-                <td>宿主默认目录</td>
-                <td>
-                  <code>GWS_CONFIG_DIR=${escapeHtml(d.workspace.gws_config_dir)}</code> (${escapeHtml(d.gws.account || '未指定账号')})<br/>
-                  <code>DWS_CONFIG_DIR=${escapeHtml(d.workspace.dws_config_dir)}</code> (${escapeHtml(d.dws.profile || '未指定 Profile')})
-                </td>
-                <td><span class="badge badge-green">已独立隔离</span></td>
+                <td>GWS</td><td>—</td>
+                <td>${escapeHtml(d.gws.account || '未配置')}</td>
+                <td>${verification(d.gws)}</td>
+              </tr>
+              <tr>
+                <td>钉钉 DWS</td><td>—</td>
+                <td>${escapeHtml(d.dws.profile || '未配置')} · 群 ID ${escapeHtml(d.dws.chat_ids?.join(', ') || '未配置')}</td>
+                <td>${verification(d.dws)}</td>
               </tr>
             </tbody>
           </table>

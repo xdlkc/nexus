@@ -192,6 +192,7 @@ pub fn provision_agent_workspace_from_config(cfg: &NexusConfig) -> anyhow::Resul
         "set -e".to_owned(),
         CLEAN_PATH_EXPORT.to_owned(),
         format!("export GWS_CONFIG_DIR='{}'", gws_home.display()),
+        "export GOOGLE_WORKSPACE_CLI_CONFIG_DIR=\"$GWS_CONFIG_DIR\"".to_owned(),
     ];
     if let Some(acc) = &cfg.agent_identity.gws_account
         && !acc.trim().is_empty()

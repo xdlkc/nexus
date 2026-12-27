@@ -5,6 +5,7 @@ mod aside;
 mod briefing;
 mod changes;
 mod dependencies;
+mod identity;
 mod lessons;
 mod plans;
 mod retest;
@@ -200,7 +201,7 @@ pub fn build_http_router(state: SharedAppState) -> Router {
         .route("/api/jev/test", post(handle_test_jev))
         .route("/api/signals", get(signals::list))
         .route("/api/signals/{decision_id}/resolve", post(signals::resolve))
-        .route("/api/identity/status", get(handle_identity_status))
+        .route("/api/identity/status", get(identity::status))
         .route(
             "/api/config",
             get(handle_get_config).post(handle_update_config),
@@ -669,166 +670,6 @@ async fn handle_update_config(
         StatusCode::OK,
         Json(serde_json::json!({ "ok": true, "config": &*current })),
     )
-}
-
-async fn handle_identity_status(State(app): State<SharedAppState>) -> Json<serde_json::Value> {
-    let cfg = {
-        let guard = app.config.lock().unwrap();
-        let _ = provision_agent_workspace_from_config(&guard);
-        guard.clone()
-    };
-
-    let abs_state_dir =
-        std::fs::canonicalize(&cfg.state_dir).unwrap_or_else(|_| cfg.state_dir.clone());
-    let worker_bin = abs_state_dir.join("worker-bin");
-    let gitconfig_path = abs_state_dir.join("worker-gitconfig");
-    let agent_home = abs_state_dir.join("agent-home");
-    let gh_home = agent_home.join("gh");
-    let gws_home = agent_home.join("gws");
-    let dws_home = agent_home.join("dws");
-
-    let home = std::env::var("HOME").unwrap_or_default();
-    let clean_path = format!(
-        "{home}/.local/bin:{home}/.cargo/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin"
-    );
-
-    // 1. Probe Host Git vs Nexus Isolated Git
-    let host_git_name = tokio::process::Command::new("git")
-        .env("PATH", &clean_path)
-        .args(["config", "--global", "user.name"])
-        .output()
-        .await
-        .ok()
-        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_owned())
-        .unwrap_or_default();
-    let host_git_email = tokio::process::Command::new("git")
-        .env("PATH", &clean_path)
-        .args(["config", "--global", "user.email"])
-        .output()
-        .await
-        .ok()
-        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_owned())
-        .unwrap_or_default();
-
-    let agent_git_name = tokio::process::Command::new("git")
-        .env("PATH", &clean_path)
-        .env("GIT_CONFIG_GLOBAL", &gitconfig_path)
-        .args(["config", "--global", "user.name"])
-        .output()
-        .await
-        .ok()
-        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_owned())
-        .unwrap_or_default();
-    let agent_git_email = tokio::process::Command::new("git")
-        .env("PATH", &clean_path)
-        .env("GIT_CONFIG_GLOBAL", &gitconfig_path)
-        .args(["config", "--global", "user.email"])
-        .output()
-        .await
-        .ok()
-        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_owned())
-        .unwrap_or_default();
-
-    // 2. Probe Host `gh` vs Nexus `gh-agent`
-    let host_gh_login = match tokio::process::Command::new("gh")
-        .env("PATH", &clean_path)
-        .env_remove("GH_TOKEN")
-        .env_remove("GITHUB_TOKEN")
-        .env_remove("GH_CONFIG_DIR")
-        .args(["api", "user", "--jq", ".login"])
-        .output()
-        .await
-    {
-        Ok(out) if out.status.success() => String::from_utf8_lossy(&out.stdout).trim().to_owned(),
-        _ => "未登录".to_owned(),
-    };
-
-    let gh_agent_bin = worker_bin.join("gh-agent");
-    let (agent_gh_login, agent_gh_ok, agent_gh_note) =
-        match tokio::process::Command::new(&gh_agent_bin)
-            .args(["api", "user", "--jq", ".login"])
-            .output()
-            .await
-        {
-            Ok(out) if out.status.success() => {
-                let login = String::from_utf8_lossy(&out.stdout).trim().to_owned();
-                (login, true, "已认证".to_owned())
-            }
-            Ok(out) => {
-                let err = String::from_utf8_lossy(&out.stderr).trim().to_owned();
-                (
-                    "待登录 / 待配置 Token".to_owned(),
-                    false,
-                    if err.is_empty() {
-                        "独立 GH_CONFIG_DIR 尚未登录".to_owned()
-                    } else {
-                        err.lines().next().unwrap_or("未认证").to_owned()
-                    },
-                )
-            }
-            Err(e) => ("不可用".to_owned(), false, e.to_string()),
-        };
-
-    let has_dedicated_gh_token = cfg
-        .agent_identity
-        .github_agent_token
-        .as_ref()
-        .is_some_and(|s| !s.trim().is_empty());
-    let has_isolated_gh_hosts = gh_home.join("hosts.yml").exists();
-    let gh_is_isolated = !cfg.agent_identity.use_host_gh
-        && (cfg.agent_identity.isolate_gh_config
-            || has_dedicated_gh_token
-            || has_isolated_gh_hosts);
-
-    Json(serde_json::json!({
-        "ok": true,
-        "workspace": {
-            "state_dir": abs_state_dir,
-            "agent_home": agent_home,
-            "worker_bin": worker_bin,
-            "gitconfig_path": gitconfig_path,
-            "gh_config_dir": gh_home,
-            "gws_config_dir": gws_home,
-            "dws_config_dir": dws_home,
-        },
-        "git": {
-            "host_name": host_git_name,
-            "host_email": host_git_email,
-            "agent_name": agent_git_name,
-            "agent_email": agent_git_email,
-            "isolated": true,
-        },
-        "github": {
-            "host_login": host_gh_login,
-            "agent_login": agent_gh_login,
-            "configured_bot_login": cfg.github.bot_login,
-            "agent_authenticated": agent_gh_ok,
-            "agent_note": agent_gh_note,
-            "isolated": gh_is_isolated,
-            "has_dedicated_token": has_dedicated_gh_token,
-            "has_isolated_hosts_yml": has_isolated_gh_hosts,
-            "login_cmd": format!("GH_CONFIG_DIR='{}' gh auth login", gh_home.display()),
-        },
-        "feishu": {
-            "bot_name": cfg.feishu.bot_name,
-            "bot_open_id": cfg.feishu.bot_open_id,
-            "profile": cfg.feishu.profile,
-            "isolated": cfg.feishu.profile.is_some(),
-        },
-        "gws": {
-            "account": cfg.agent_identity.gws_account,
-            "config_dir": gws_home,
-            "isolated": true,
-        },
-        "dws": {
-            "profile": cfg.agent_identity.dws_profile.or(cfg.dingtalk.profile),
-            "robot_code": cfg.dingtalk.robot_code,
-            "bot_open_id": cfg.dingtalk.bot_open_id,
-            "chat_ids": cfg.dingtalk.chat_ids,
-            "config_dir": dws_home,
-            "isolated": true,
-        }
-    }))
 }
 
 async fn handle_get_memory(State(app): State<SharedAppState>) -> Json<serde_json::Value> {

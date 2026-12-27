@@ -59,3 +59,47 @@ test('tool rows distinguish missing, failed, timed out and ready binaries', () =
   assert.match(html,/lark-cli.*?探测超时/);
   assert.equal(html.match(/已就绪/g).length, 1);
 });
+
+const { IdentityMatrix } = load('IdentityMatrix');
+const base = {
+  ok: true, workspace: {}, git: {}, github: {},
+  feishu: { isolated:false, verification:'unconfigured' },
+  dws: { isolated:true, chat_ids:[], verification:'unconfigured' },
+  gws: { isolated:true, verification:'unconfigured' },
+};
+function renderIdentity(status, error = null) {
+  return renderToStaticMarkup(createElement(IdentityMatrix, {status,error,loading:false,onRefresh(){}}));
+}
+const card = (html,name) => html.split(`aria-label="${name}"`)[1].split('</section>')[0];
+
+test('unconfigured identities never fabricate a profile, group, login or isolation', () => {
+  const html = renderIdentity(base);
+  for (const name of ['飞书 CLI','钉钉 DWS','Google Workspace (GWS)']) {
+    assert.match(card(html,name), /未配置/);
+    assert.doesNotMatch(card(html,name), /已隔离|已就绪|已登录|已验证|>ou_|>cid|>dingzt/);
+  }
+  assert.match(renderIdentity(null),/未探测/);
+});
+
+test('partial identity configuration separates an unprobed profile from a failed account', () => {
+  const html = renderIdentity({...base,
+    dws:{ profile:'team', verification:'unprobed' },
+    gws:{ account:'me@example.org', verification:'failed' },
+  });
+  assert.match(card(html,'钉钉 DWS'),/未探测.*team/);
+  assert.match(card(html,'Google Workspace (GWS)'),/探测失败.*me@example.org/);
+  const failed = renderIdentity({...base,feishu:{bot_open_id:'old-id'}}, 'offline');
+  assert.match(failed,/身份探测失败/);
+  assert.doesNotMatch(failed,/old-id/);
+});
+
+test('verified services show only returned identifiers and independent badges', () => {
+  const html = renderIdentity({...base,
+    feishu:{ profile:'app', isolated:true, bot_open_id:'test-bot', verification:'verified' },
+    dws:{ profile:'ops', chat_ids:['test-chat'], verification:'verified' },
+    gws:{ account:'me@example.org', verification:'verified' },
+  });
+  assert.match(card(html,'飞书 CLI'), /已验证.*test-bot/);
+  assert.match(card(html,'钉钉 DWS'), /已验证.*test-chat/);
+  assert.match(card(html,'Google Workspace (GWS)'), /已验证.*me@example.org/);
+});

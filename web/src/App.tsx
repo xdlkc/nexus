@@ -148,16 +148,16 @@ export default function App() {
   // System Config Form
   const [cfgDirty, setCfgDirty] = useState(false);
   const [targetDirty, setTargetDirty] = useState(false);
-  const [feishuProfile, setFeishuProfile] = useState('cli_aa62798efef8dcec');
+  const [feishuProfile, setFeishuProfile] = useState('');
   const [wakeKeywords, setWakeKeywords] = useState('奈克斯, nexus');
   const [chatIds, setChatIds] = useState('');
-  const [dingtalkChatIds, setDingtalkChatIds] = useState('cidrlrbHu3h3bSaJWi6oDzOKA==');
-  const [dingtalkRobotCode, setDingtalkRobotCode] = useState('dingztmnesaskuiyqfup');
-  const [githubRepos, setGithubRepos] = useState('xdlkc/nexus, xdlkc/clipboard-history');
+  const [dingtalkChatIds, setDingtalkChatIds] = useState('');
+  const [dingtalkRobotCode, setDingtalkRobotCode] = useState('');
+  const [githubRepos, setGithubRepos] = useState('');
   const [defaultRepo, setDefaultRepo] = useState('xdlkc/nexus');
   const [gitUserName, setGitUserName] = useState('Nexus Agent (奈克斯)');
-  const [gitUserEmail, setGitUserEmail] = useState('246123951+lkc12138-cloud@users.noreply.github.com');
-  const [githubBotLogin, setGithubBotLogin] = useState('lkc12138-cloud');
+  const [gitUserEmail, setGitUserEmail] = useState('');
+  const [githubBotLogin, setGithubBotLogin] = useState('');
   const [defHarness, setDefHarness] = useState<HarnessKind>('codex');
   const [defProvider, setDefProvider] = useState('openai');
   const [defModel, setDefModel] = useState('gpt-6-astra');
@@ -217,8 +217,8 @@ export default function App() {
 
       const aid = c.agent_identity || ({} as NexusOverview['config']['agent_identity']);
       setGitUserName(aid.git_user_name || 'Nexus Agent (奈克斯)');
-      setGitUserEmail(aid.git_user_email || '246123951+lkc12138-cloud@users.noreply.github.com');
-      setGithubBotLogin(c.github?.bot_login || 'lkc12138-cloud');
+      setGitUserEmail(aid.git_user_email || '');
+      setGithubBotLogin(c.github?.bot_login || '');
 
       const dt = c.proactive_rules?.[0]?.default_target;
       if (dt) {
@@ -245,16 +245,22 @@ export default function App() {
     }
   }, [overview]);
 
+  const identityRequest = useRef(0);
   const loadIdentity = async () => {
+    const id = ++identityRequest.current;
     setIdentityLoading(true);
     try {
       const st = await getIdentityStatus();
+      if (id !== identityRequest.current) return;
+      if (!st.ok) throw new Error('无法初始化身份工作空间');
       setIdentityStatus(st);
       setIdentityError(null);
     } catch (error) {
+      if (id !== identityRequest.current) return;
+      setIdentityStatus(null);
       setIdentityError(error instanceof Error ? error.message : '请检查服务状态');
     } finally {
-      setIdentityLoading(false);
+      if (id === identityRequest.current) setIdentityLoading(false);
     }
   };
 
@@ -361,7 +367,7 @@ export default function App() {
       agent_identity: {
         ...overview.config.agent_identity,
         git_user_name: gitUserName.trim() || 'Nexus Agent (奈克斯)',
-        git_user_email: gitUserEmail.trim() || '246123951+lkc12138-cloud@users.noreply.github.com',
+        git_user_email: gitUserEmail.trim(),
       },
       default_target: targetDirty ? {
         harness: defHarness,
