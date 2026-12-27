@@ -5,6 +5,7 @@ import { example, isCurrent } from '../api/aside';
 import { AskButton } from './Aside';
 import type { TeamTask } from '../api/dependencies';
 import { TeamRehearsal } from './TeamRehearsal';
+import { usePages } from './Pagination';
 import { PageHeading } from './WorkspaceShell';
 import { PlanReminder, Tools, type ToolsProps } from './WorkspaceTools';
 
@@ -40,6 +41,7 @@ export function Briefing({ rows, search, approvals, active, emptyWorkspace, onNa
   const { tabs, current, pendingRead } = briefQueue(rows, search, tab);
   const items = current.items;
   const deliveries = unreadDeliveries(items);
+  const pages = usePages(items, JSON.stringify([current.label, search]), '简报');
   const fresh = emptyWorkspace && !approvals && !search && !overview.plans?.revision;
   const [demoOpen, setDemoOpen] = useState<boolean | null>(null);
   const showDemo = demoOpen ?? fresh;
@@ -75,7 +77,8 @@ export function Briefing({ rows, search, approvals, active, emptyWorkspace, onNa
             <CheckCheck /> 将 {deliveries.length} 项已交付或合并的结果标为已读
           </button>
         </div>}
-        {items.map(row => {
+        {pages.controls}
+        {pages.items.map(row => {
           const planId = row.ticket?.plan_id;
           const prior = row.ticket?.inputs?.slice().reverse().find(i => i.from_person && !i.handed_back_reason
             && i.kind.type === 'router_note' && i.id.startsWith('follow-up:visual:'));

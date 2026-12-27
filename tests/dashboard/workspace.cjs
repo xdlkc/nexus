@@ -123,3 +123,35 @@ test('dirty plan navigation to settings can be cancelled without Navigation API 
   f.visit('#admin/settings');
   assert.deepEqual(f.counts(), [0, 2]);
 });
+
+test('bounded pages cover all filtered results in both feed orders and clamp after shrink', () => {
+  for (const fromEnd of [true, false]) {
+    for (const n of [0, 1, 25, 26, 1999, 2000]) {
+      const items = Array.from({length:n}, (_, i) => i);
+      const {count} = api.pageRange(n, 0, fromEnd);
+      const visited = [];
+      for (let i = 0; i < count; i++) {
+        const {start, end} = api.pageRange(n, i, fromEnd);
+        assert.ok(end - start <= 25);
+        if (i === 0 && fromEnd) assert.equal(end, n);
+        visited[fromEnd ? 'unshift' : 'push'](...items.slice(start, end));
+      }
+      assert.deepEqual(visited, items);
+      assert.equal(api.pageRange(n, 999, fromEnd).index, count - 1);
+    }
+  }
+});
+
+test('the composer alone subscribes to tab-local drafts and late results survive unmount', () => {
+  const store = api.createTaskStore();
+  let renders = 0;
+  const unsubscribe = store.subscribe(() => renders++);
+  store.dispatch(edit(alpha, 'first'));
+  const snapshot = store.getSnapshot().get(alpha).draft;
+  unsubscribe();
+  store.dispatch(edit(alpha, 'second'));
+  store.dispatch({ type: 'finish', repo: alpha, snapshot });
+  assert.equal(renders, 1);
+  assert.equal(store.getSnapshot().get(alpha).draft.text, 'second');
+  assert.equal(api.createTaskStore().getSnapshot().size, 0);
+});

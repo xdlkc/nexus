@@ -57,7 +57,10 @@ def ticket(key, status):
     return data
 
 
-class Workbench:
+class BrowserCase(unittest.TestCase):
+    def prepare(self, directory):
+        pass
+
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
@@ -72,6 +75,7 @@ class Workbench:
                       repositories={}, allowed_actors=[], allowed_bots=[], proactive_rules=[],
                       router_llm=dict(provider="test", model="test", think_effort="medium", max_turns=1))
         (Path(tmp.name) / "config.json").write_text(json.dumps(config))
+        self.prepare(Path(tmp.name))
         proc = subprocess.Popen([NEXUS, "start", "--state-dir", tmp.name], cwd=ROOT,
                                 env={"HOME": tmp.name, "PATH": tmp.name}, stdout=subprocess.DEVNULL)
         self.addCleanup(proc.wait, 5)
@@ -96,13 +100,22 @@ class Workbench:
         self.page = context.new_page()
         self.page.set_default_timeout(5000)
         self.page.on("pageerror", lambda error: self.errors.append(str(error)))
-        self.page.route("**/api/**", self.route)
         self.task = self.page.get_by_label("发送新任务")
         self.repo = self.page.get_by_label("任务仓库")
         self.plans = self.page.locator("dialog[aria-labelledby=plans-title]")
 
     def tearDown(self):
         self.assertEqual(self.errors, [])
+
+    def start(self, route="#workspace"):
+        self.page.goto(self.url + "/" + route)
+        expect(self.page.locator(".toolbar")).to_be_visible()
+
+
+class Workbench:
+    def setUp(self):
+        super().setUp()
+        self.page.route("**/api/**", self.route)
 
     def route(self, route):
         req = route.request
@@ -146,10 +159,6 @@ class Workbench:
                 return route.fulfill(json=dict(**base, base_oid="abcdef00", head_oid="abcdef01",
                                                files=[file], truncated=False, revision=self.revision))
         route.continue_()
-
-    def start(self, route="#workspace"):
-        self.page.goto(self.url + "/" + route)
-        expect(self.page.locator(".toolbar")).to_be_visible()
 
     def rail(self):
         if self.mobile:
@@ -576,11 +585,11 @@ class Workbench:
         self.assertEqual(self.posts, [])
 
 
-class Desktop(Workbench, unittest.TestCase):
+class Desktop(Workbench, BrowserCase):
     size = (1366, 820)
 
 
-class Phone(Workbench, unittest.TestCase):
+class Phone(Workbench, BrowserCase):
     size = (390, 844)
 
     def test_49_landscape(self):

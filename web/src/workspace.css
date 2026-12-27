@@ -224,3 +224,16 @@
   .topic-meta time { margin-left: 0; }
   .channel-header h1 { max-width: 100%; }
 }
+
+.pagination {
+  display: flex; flex-wrap: wrap; gap: 4px 10px; align-items: center; justify-content: center;
+  background: var(--color-canvas); font-size: 13px; color: var(--color-muted);
+}
+.pagination button, .pagination select { padding-inline: 6px; min-height: 44px; color: var(--color-accent); }
+.pagination [aria-disabled=true] { color: var(--color-muted); cursor: default; }
+.stream .pagination { position: sticky; top: -12px; z-index: 1; }
+.stream:has(.pagination) { scroll-padding-top: 52px; }
+@container (width < 390px) {
+  .pagination { gap: 2px; }
+  .pagination span { display: none; }
+}
