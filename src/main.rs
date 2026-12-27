@@ -48,6 +48,9 @@ enum Commands {
         /// Run a single deterministic poll + effect drain cycle and exit.
         #[arg(long)]
         once: bool,
+        /// Separate signup-only listener. Defaults to loopback on the next available port.
+        #[arg(long, env = "NEXUS_SIGNUP_ADDR")]
+        signup_addr: Option<std::net::SocketAddr>,
     },
     /// Query the live status of a running Nexus daemon.
     Status {
@@ -324,7 +327,7 @@ async fn main() -> anyhow::Result<()> {
                 shims.gitconfig_path.display()
             );
         }
-        Commands::Start { state_dir, once } => {
+        Commands::Start { state_dir, once, signup_addr } => {
             let cfg = NexusConfig::load_or_default(&state_dir)?;
             let db_path = cfg.state_dir.join("nexus.db");
             let store = Arc::new(SqliteStore::open(&db_path)?);
@@ -355,9 +358,14 @@ async fn main() -> anyhow::Result<()> {
                 store,
                 config: shared_cfg,
             };
-            let router = build_http_router(app_state)
-                .into_make_service_with_connect_info::<std::net::SocketAddr>();
             let listener = tokio::net::TcpListener::bind(&cfg.http_addr).await?;
+            let mut router = build_http_router(app_state.clone());
+            if !once {
+                router = nexus::http::serve_signups(
+                    router, app_state.store, listener.local_addr()?, signup_addr,
+                ).await?;
+            }
+            let router = router.into_make_service_with_connect_info::<std::net::SocketAddr>();
             println!("Nexus Control Plane listening on http://{}", cfg.http_addr);
 
             if once {

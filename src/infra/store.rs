@@ -4,6 +4,7 @@ mod budgets;
 pub(crate) mod feedback;
 pub(crate) mod plans;
 pub(crate) mod retest;
+pub(crate) mod signup;
 
 use crate::core::engine::EngineState;
 use rusqlite::{Connection, OptionalExtension, params};
@@ -47,6 +48,7 @@ impl SqliteStore {
         feedback::initialize(&conn)?;
         plans::initialize(&conn)?;
         retest::initialize(&conn)?;
+        signup::initialize(&conn)?;
         Ok(Self {
             conn: Mutex::new(conn),
         })
@@ -78,6 +80,7 @@ impl SqliteStore {
         feedback::initialize(&conn)?;
         plans::initialize(&conn)?;
         retest::initialize(&conn)?;
+        signup::initialize(&conn)?;
         Ok(Self {
             conn: Mutex::new(conn),
         })

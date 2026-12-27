@@ -1,5 +1,5 @@
 import { lazy, Suspense } from 'react';
-import { ChevronRight, ClipboardCheck, GitFork, ImagePlus, ListChecks, LockKeyhole, MessagesSquare, X } from 'lucide-react';
+import { CalendarClock, ChevronRight, ClipboardCheck, GitFork, ImagePlus, ListChecks, LockKeyhole, MessagesSquare, X } from 'lucide-react';
 import { type BriefRow, when } from '../api/briefing';
 import { example, passages, type AsideTarget } from '../api/aside';
 import type { TeamTask } from '../api/dependencies';
@@ -9,10 +9,17 @@ import { Modal } from './WorkspaceShell';
 import { TeamRehearsal } from './TeamRehearsal';
 
 const FeedbackDialog = lazy(() => import('./FeedbackDialog'));
+const Signup = lazy(() => import('../signup/Organizer'));
 const VisualReview = lazy(() => import('./VisualReview'));
 const RetestDialog = lazy(() => import('./RetestDrafts'));
 
-export type Tool = { kind: 'feedback'; initial?: BriefRow } | { kind: 'visual'; initial?: BriefRow } | { kind: 'retest'; target?: Target } | { kind: 'rehearsal' } | { kind: 'tools' };
+export type Tool =
+  | { kind: 'feedback'; initial?: BriefRow }
+  | { kind: 'signup' }
+  | { kind: 'visual'; initial?: BriefRow }
+  | { kind: 'retest'; target?: Target }
+  | { kind: 'rehearsal' }
+  | { kind: 'tools' };
 
 export interface ToolsProps {
   overview: NexusOverview;
@@ -44,6 +51,7 @@ export function Tools({ overview, onPlans, onAsk, onTool, compact }: ToolsProps 
       hint: feedback.pending ? feedback.pending + ' 条反馈待跟进' : '跟到对方确认解决',
       open: () => onTool({ kind: 'feedback' }),
     }] : []),
+    { id: 'signup', title: '报名约齐', icon: CalendarClock, tone: 'waiting', hint: '一句话约人排期', open: () => onTool({ kind: 'signup' }) },
     ...(compact ? [{
       id: 'rehearsal', title: '团队派发演练', icon: GitFork, tone: 'sandbox', hint: '模拟合并，不改仓库',
       open: () => onTool({ kind: 'rehearsal' }),
@@ -87,6 +95,7 @@ export function ToolDialog({ tool, rows, onOpen, onRefresh, onUse, ...props }: T
   return <Suspense fallback={<p role="status">正在打开工具…</p>}>
     {tool.kind === 'feedback' && <FeedbackDialog overview={props.overview} initial={tool.initial}
       onClose={close} onRefresh={onRefresh} onThread={key => { close(); onOpen(key); }} />}
+    {tool.kind === 'signup' && <Signup onClose={close} />}
     {tool.kind === 'visual' && <VisualReview initial={tool.initial} rows={rows} onClose={close}
       onRefresh={onRefresh} onThread={key => { close(); onOpen(key); }} />}
     {tool.kind === 'retest' && props.overview.retest && <RetestDialog index={props.overview.retest}
