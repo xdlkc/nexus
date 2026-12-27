@@ -19,7 +19,8 @@ use crate::core::model::{
 };
 use crate::infra::budgets::{Launch, LaunchKind};
 use crate::infra::effects::{
-    mark_outbox_sent, pop_next_effect_at, record_effect_failure, record_launch_failure, retry_github_issue_eval,
+    mark_outbox_sent, pop_next_effect_at, record_effect_failure, record_launch_failure,
+    retry_github_issue_eval,
 };
 use crate::infra::shims::provision_agent_workspace_from_config;
 use crate::infra::store::SqliteStore;
@@ -423,8 +424,11 @@ where
                         match state.tickets.get_mut(ticket_id) {
                             Some(ticket) if can_launch(ticket) => {
                                 let cfg = self.config.lock().unwrap();
-                                let web_repo = state.triggers.get(&ticket.origin_trigger_id)
-                                    .and_then(|trigger| trigger.web_repo()).map(str::to_owned);
+                                let web_repo = state
+                                    .triggers
+                                    .get(&ticket.origin_trigger_id)
+                                    .and_then(|trigger| trigger.web_repo())
+                                    .map(str::to_owned);
                                 if let Some((repo, _)) = ticket.github_issue() {
                                     ticket.repo = Some(repo.to_owned());
                                     if state.accept_mode == Some(AcceptMode::Auto)
@@ -470,7 +474,8 @@ where
                                 // for the two roots that have no dependency edges.
                                 let required_repo = ticket.repo.as_ref().filter(|_| {
                                     github_issue.is_some()
-                                        || (web_repo.is_some() && !eng.state.dependencies.contains_key(ticket_id))
+                                        || (web_repo.is_some()
+                                            && !eng.state.dependencies.contains_key(ticket_id))
                                         || ticket.team_dispatch_id.is_some()
                                         || ticket.plan_id.is_some()
                                         || ticket.approved_spec.is_some()
@@ -706,9 +711,16 @@ where
                         if let Some(repo) = &required_repo {
                             let problem = if valid_worktree {
                                 preflight_error
-                            } else if eng.state.triggers.get(&eng.state.tickets[ticket_id].origin_trigger_id)
-                                .and_then(|trigger| trigger.web_repo()).is_some() {
-                                Some(format!("无法为 {repo} 准备工作树 {branch}。请检查 repositories 本地 Git 映射和已有工作树，修复后回复重试或重新选择仓库。"))
+                            } else if eng
+                                .state
+                                .triggers
+                                .get(&eng.state.tickets[ticket_id].origin_trigger_id)
+                                .and_then(|trigger| trigger.web_repo())
+                                .is_some()
+                            {
+                                Some(format!(
+                                    "无法为 {repo} 准备工作树 {branch}。请检查 repositories 本地 Git 映射和已有工作树，修复后回复重试或重新选择仓库。"
+                                ))
                             } else {
                                 Some(format!(
                                     "Cannot prepare `{branch}` for `{repo}`. Check the configured checkout and preserved worktree before retrying."
@@ -975,11 +987,19 @@ where
                                 let reason = if permanent {
                                     format!("{e:#}")
                                 } else {
-                                    format!("{} 执行异常，请查看执行步骤", assign.target.harness.as_str())
+                                    format!(
+                                        "{} 执行异常，请查看执行步骤",
+                                        assign.target.harness.as_str()
+                                    )
                                 };
                                 record_launch_failure(
-                                    &mut eng, eff, reason, permanent, Some(&prompt_input_ids),
-                                    &done_at, now_ms,
+                                    &mut eng,
+                                    eff,
+                                    reason,
+                                    permanent,
+                                    Some(&prompt_input_ids),
+                                    &done_at,
+                                    now_ms,
                                 );
                             }
                             self.store.save_engine_state(&eng.state, &done_at)?;

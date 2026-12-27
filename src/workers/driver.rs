@@ -1338,8 +1338,11 @@ pub async fn run_cli_harness_worker(
     cmd.env("PATH", &search_path);
 
     let mut child = cmd.spawn().map_err(|error| match error.kind() {
-        std::io::ErrorKind::NotFound | std::io::ErrorKind::PermissionDenied
-        | std::io::ErrorKind::InvalidInput => anyhow::Error::new(UnavailableCli(spec.program.clone())),
+        std::io::ErrorKind::NotFound
+        | std::io::ErrorKind::PermissionDenied
+        | std::io::ErrorKind::InvalidInput => {
+            anyhow::Error::new(UnavailableCli(spec.program.clone()))
+        }
         _ => error.into(),
     })?;
     if let Some(mut stdin) = child.stdin.take() {

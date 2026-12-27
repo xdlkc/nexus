@@ -2,13 +2,13 @@
 //! executable names, arguments, working directories and deadlines stay here.
 
 use super::driver::append_worker_trace_step;
+use crate::infra::process::ProcessGroup;
 use serde::{Deserialize, Serialize};
 use std::path::Path;
 use std::process::Stdio;
 use std::time::Duration;
 use tokio::io::AsyncReadExt;
 use tokio::process::Command;
-use crate::infra::process::ProcessGroup;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "profile", rename_all = "kebab-case", deny_unknown_fields)]
