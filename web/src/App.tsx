@@ -27,6 +27,7 @@ import {
   X,
 } from 'lucide-react';
 import {
+  ActionError,
   dispatchSimulatedChat,
   getIdentityStatus,
   getOverview,
@@ -38,6 +39,7 @@ import {
   testJevTriage,
   updateSystemConfig,
 } from './api/client';
+import { defaultRepositoryFormat, gitEmailFormat, githubRepo, isGitEmail, isLocalRepoAlias, repositoryFormat } from './api/configValidation';
 import type {
   AcceptMode,
   HarnessCatalog,
@@ -80,6 +82,13 @@ const settingsSections = [
   { id: 'budget', label: '执行预算' }, { id: 'identity', label: '身份' },
   { id: 'repos', label: '仓库与群聊' }, { id: 'models', label: '模型与路由' },
 ] as const;
+const configFields = {
+  github_repos: { section: 'repos', name: 'githubRepos' },
+  default_repo: { section: 'repos', name: 'defaultRepo' },
+  'agent_identity.git_user_email': { section: 'identity', name: 'gitUserEmail' },
+} as const;
+type ConfigField = keyof typeof configFields;
+type ConfigErrors = Partial<Record<ConfigField, string>>;
 
 export default function App() {
   const [hash, setHash] = useState(location.hash);
@@ -147,6 +156,8 @@ export default function App() {
 
   // System Config Form
   const [cfgDirty, setCfgDirty] = useState(false);
+  const [configErrors, setConfigErrors] = useState<ConfigErrors>({});
+  const [configFocus, setConfigFocus] = useState<ConfigField | null>(null);
   const [targetDirty, setTargetDirty] = useState(false);
   const [feishuProfile, setFeishuProfile] = useState('cli_aa62798efef8dcec');
   const [wakeKeywords, setWakeKeywords] = useState('奈克斯, nexus');
@@ -180,6 +191,26 @@ export default function App() {
     toastTimer.current = window.setTimeout(() => setToast(null), 4000);
   };
   useEffect(() => () => window.clearTimeout(toastTimer.current), []);
+
+  useEffect(() => {
+    if (!configFocus || pending.has('保存配置')) return;
+    const field = configFields[configFocus];
+    if (settingsSection !== field.section) return;
+    document.querySelector<HTMLInputElement>(`input[name="${field.name}"]`)?.focus();
+    setConfigFocus(null);
+  }, [configFocus, pending, settingsSection]);
+
+  const showConfigErrors = (errors: ConfigErrors, field: ConfigField) => {
+    setConfigErrors(errors);
+    setConfigFocus(field);
+    window.location.hash = '#admin/settings/' + configFields[field].section;
+  };
+
+  const changeConfigField = (field: ConfigField, value: string, setValue: (value: string) => void) => {
+    setValue(value);
+    setConfigErrors(current => ({ ...current, [field]: undefined }));
+    setCfgDirty(true);
+  };
 
   async function runAction(name: string, action: () => Promise<void>, onError = notify) {
     if (pending.has(name)) return;
@@ -348,20 +379,35 @@ export default function App() {
         .split(',')
         .map((x) => x.trim())
         .filter(Boolean);
+    const repos = splitCsv(githubRepos);
+    const defaultValue = defaultRepo.trim();
+    const email = gitUserEmail.trim();
+    const errors: ConfigErrors = {};
+    if (repos.some(repo => !githubRepo(repo))) errors.github_repos = '每个仓库使用 owner/repo 或 GitHub 仓库网址，多个仓库用逗号分隔。';
+    if (defaultValue && !githubRepo(defaultValue) && !isLocalRepoAlias(defaultValue, overview.config.repositories)) {
+      errors.default_repo = defaultRepositoryFormat;
+    }
+    if (!isGitEmail(email)) errors['agent_identity.git_user_email'] = gitEmailFormat;
+    const firstError = (Object.keys(errors) as ConfigField[])[0];
+    if (firstError) {
+      showConfigErrors(errors, firstError);
+      return;
+    }
+
     const jevEnabled = jevMode !== 'heuristic';
-    await updateSystemConfig({
+    const payload = {
       feishu_profile: feishuProfile.trim(),
       github_bot_login: githubBotLogin.trim(),
       wake_keywords: splitCsv(wakeKeywords),
       chat_ids: splitCsv(chatIds),
       dingtalk_chat_ids: splitCsv(dingtalkChatIds),
       dingtalk_robot_code: dingtalkRobotCode.trim(),
-      github_repos: splitCsv(githubRepos),
-      default_repo: defaultRepo.trim(),
+      github_repos: repos,
+      default_repo: defaultValue,
       agent_identity: {
         ...overview.config.agent_identity,
         git_user_name: gitUserName.trim() || 'Nexus Agent (奈克斯)',
-        git_user_email: gitUserEmail.trim() || '246123951+lkc12138-cloud@users.noreply.github.com',
+        git_user_email: email,
       },
       default_target: targetDirty ? {
         harness: defHarness,
@@ -384,7 +430,16 @@ export default function App() {
         think_effort: routerThink,
         max_turns: overview.config.router_llm?.max_turns ?? 4,
       },
-    });
+    };
+    try {
+      await updateSystemConfig(payload);
+    } catch (error) {
+      if (!(error instanceof ActionError) || !error.field || !Object.hasOwn(configFields, error.field)) throw error;
+      const field = error.field as ConfigField;
+      showConfigErrors({ [field]: error.message }, field);
+      return;
+    }
+    setConfigErrors({});
     setCfgDirty(false);
     setTargetDirty(false);
     notify('配置已保存');
@@ -1201,14 +1256,11 @@ export default function App() {
                         className="form-input"
                       />
                     </FormField>
-                    <FormField label="Git 提交邮箱">
+                    <FormField label="Git 提交邮箱" error={configErrors['agent_identity.git_user_email']}>
                       <input
                         type="email" name="gitUserEmail" autoComplete="off" spellCheck={false}
                         value={gitUserEmail}
-                        onChange={(e) => {
-                          setGitUserEmail(e.target.value);
-                          setCfgDirty(true);
-                        }}
+                        onChange={(e) => changeConfigField('agent_identity.git_user_email', e.target.value, setGitUserEmail)}
                         className="form-input"
                       />
                     </FormField>
@@ -1243,25 +1295,19 @@ export default function App() {
                     GitHub 仓库、飞书与钉钉唤醒
                   </h3>
                   <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-                    <FormField label="GitHub 仓库（逗号分隔）">
+                    <FormField label="GitHub 仓库（逗号分隔）" hint={repositoryFormat} error={configErrors.github_repos}>
                       <input
                         type="text" name="githubRepos" autoComplete="off" spellCheck={false}
                         value={githubRepos}
-                        onChange={(e) => {
-                          setGithubRepos(e.target.value);
-                          setCfgDirty(true);
-                        }}
+                        onChange={(e) => changeConfigField('github_repos', e.target.value, setGithubRepos)}
                         className="form-input"
                       />
                     </FormField>
-                    <FormField label="默认仓库">
+                    <FormField label="默认仓库" hint={defaultRepositoryFormat} error={configErrors.default_repo}>
                       <input
                         type="text" name="defaultRepo" autoComplete="off" spellCheck={false}
                         value={defaultRepo}
-                        onChange={(e) => {
-                          setDefaultRepo(e.target.value);
-                          setCfgDirty(true);
-                        }}
+                        onChange={(e) => changeConfigField('default_repo', e.target.value, setDefaultRepo)}
                         className="form-input"
                       />
                     </FormField>
@@ -1814,13 +1860,19 @@ const KpiCard: React.FC<{
   </div>
 );
 
-const FormField: React.FC<{ label: string; children: React.ReactNode }> = ({ label, children }) => {
+const FormField: React.FC<{ label: string; children: React.ReactNode; hint?: string; error?: string }> = ({ label, children, hint, error }) => {
   const id = React.useId();
+  const description = error || hint;
   return <div className="min-w-0 space-y-1.5">
     <label htmlFor={id} className="block text-xs font-medium text-slate-300">{label}</label>
     <div className="[&_.form-input]:w-full [&_.form-input]:px-3 [&_.form-input]:py-2 [&_.form-input]:rounded-xl [&_.form-input]:bg-field [&_.form-input]:border [&_.form-input]:border-slate-800 [&_.form-input]:text-xs [&_.form-input]:text-slate-100 [&_.form-input:focus]:border-indigo-500/60 [&_.form-input:focus]:outline-none">
-      {React.isValidElement<{ id?: string }>(children) ? React.cloneElement(children, { id }) : children}
+      {React.isValidElement<React.HTMLAttributes<HTMLElement>>(children) ? React.cloneElement(children, {
+        id,
+        'aria-invalid': error ? true : undefined,
+        'aria-describedby': description ? `${id}-description` : undefined,
+      }) : children}
     </div>
+    {description && <p id={`${id}-description`} className={`text-xs ${error ? 'text-rose-300' : 'text-slate-400'}`}>{description}</p>}
   </div>;
 };
 

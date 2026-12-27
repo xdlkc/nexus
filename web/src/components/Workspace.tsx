@@ -32,6 +32,7 @@ import { Briefing, AnswerDialog } from './Briefing';
 import { AsideDialog, AskButton, type AsideDraft } from './Aside';
 import { example, type AsideTarget } from '../api/aside';
 import { sendWorkspaceMessage } from '../api/client';
+import { githubRepoLink } from '../api/configValidation';
 import { approvalStatus, getApprovals } from '../api/approvals';
 import { matchesTraceKind, traceStepKey } from '../api/traceStream';
 import { usePolling, useWorkerTrace } from '../api/usePolling';
@@ -131,6 +132,7 @@ export const Workspace: React.FC<WorkspaceProps> = ({
   onToggleAutoRefresh,
 }) => {
   const [channel, selectChannel] = useState<Channel>(() => readChannel(overview));
+  const githubLink = channel.kind === 'repo' ? githubRepoLink(channel.repo, overview.config) : undefined;
   const [tool, setTool] = useState<Tool | null>(null);
   const [draftVersion, setDraftVersion] = useState(0);
   const [newTask, setNewTask] = useState(false);
@@ -1277,7 +1279,7 @@ export const Workspace: React.FC<WorkspaceProps> = ({
         </header>
         {!brief && <div className="channel-header">
           <h1>{name}</h1>
-          {channel.kind === 'repo' && <a className="action" target="_blank" rel="noreferrer" href={'https://github.com/' + channel.repo}>GitHub <ExternalLink /></a>}
+          {githubLink && <a className="action" target="_blank" rel="noreferrer" href={githubLink}>GitHub <ExternalLink /></a>}
           <div className="channel-filters" role="group" aria-label="话题筛选">
             {([{ id: 'all', label: '全部' }, { id: 'running', label: '进行中' }, { id: 'ready', label: '待验收' },
               { id: 'blocked', label: '待拍板' }] as const).map(filter =>

@@ -146,6 +146,8 @@ GH_CONFIG_DIR="$PWD/.nexus/agent-home/gh" gh auth login -h github.com -p https -
 ./target/release/nexus start --state-dir .nexus
 ```
 
+在「设置与治理」中，仓库可填写 `owner/repo` 或 `https://github.com/owner/repo` 这样的 GitHub 仓库网址。网址会以 `owner/repo` 格式保存。默认仓库也支持已配置的本地仓库别名。请在「身份」中填写有效的 Git 提交邮箱。校验失败时，按字段提示修改后重新保存。
+
 常用 CLI 子命令：
 
 - `nexus start --state-dir .nexus --once`：执行单次确定性轮询与副作用排空循环后退出并输出 JSON 摘要。

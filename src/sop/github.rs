@@ -24,18 +24,20 @@ pub struct Github {
     repo: String,
 }
 
+pub(crate) fn valid_repo_component(component: &str) -> bool {
+    !component.is_empty()
+        && !matches!(component, "." | "..")
+        && component
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.'))
+}
+
 impl Github {
     pub fn new(executable: PathBuf, repo: String) -> Result<Self> {
-        let valid_component = |component: &str| {
-            !component.is_empty()
-                && !matches!(component, "." | "..")
-                && component
-                    .bytes()
-                    .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.'))
-        };
         ensure!(
-            repo.split_once('/')
-                .is_some_and(|(owner, name)| valid_component(owner) && valid_component(name)),
+            repo.split_once('/').is_some_and(|(owner, name)| {
+                valid_repo_component(owner) && valid_repo_component(name)
+            }),
             "repository must be a GitHub owner/name"
         );
         Ok(Self { executable, repo })

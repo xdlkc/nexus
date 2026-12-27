@@ -38,6 +38,15 @@ export async function getWorkerModels(): Promise<WorkerModelsResponse> {
 
 type ActionResult = { ok: true; disposition?: string; [key: string]: unknown };
 
+export class ActionError extends Error {
+  readonly field?: string;
+
+  constructor(message: string, field?: string) {
+    super(message);
+    this.field = field;
+  }
+}
+
 export async function postAction(url: string, payload: object): Promise<ActionResult> {
   const response = await fetch(url, {
     method: 'POST',
@@ -46,7 +55,10 @@ export async function postAction(url: string, payload: object): Promise<ActionRe
   });
   const data = await response.json().catch(() => null);
   if (!response.ok || data?.ok !== true) {
-    throw new Error(data?.error || (response.ok ? '服务未确认操作结果' : `HTTP ${response.status}`));
+    throw new ActionError(
+      data?.error || (response.ok ? '服务未确认操作结果' : `HTTP ${response.status}`),
+      typeof data?.field === 'string' ? data.field : undefined,
+    );
   }
   if (data.disposition === 'FilteredOut' || data.disposition === 'Duplicate') {
     throw new Error(data.disposition === 'FilteredOut' ? '当前准入规则未接收消息' : '消息重复，未再次派发');

@@ -147,6 +147,8 @@ GH_CONFIG_DIR="$PWD/.nexus/agent-home/gh" gh auth login -h github.com -p https -
 ./target/release/nexus start --state-dir .nexus
 ```
 
+In Settings, enter `owner/repo` or a GitHub repository URL such as `https://github.com/owner/repo`. Nexus saves URLs as `owner/repo`. The default repository also accepts an existing local checkout alias. Enter a valid Git commit email under Identity. If validation fails, correct the highlighted input and save again.
+
 Useful CLI subcommands:
 
 - `nexus start --state-dir .nexus --once`: Run a single deterministic poll + effect-drain cycle and exit with JSON summary.

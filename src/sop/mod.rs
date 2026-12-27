@@ -5,6 +5,7 @@ use std::future::Future;
 
 pub mod approval;
 mod github;
+pub(crate) use github::valid_repo_component;
 pub use github::{Github, GithubExecutor, Input, evidence, verify_checksums};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ValueEnum)]

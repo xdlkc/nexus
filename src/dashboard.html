@@ -643,12 +643,16 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
               <input type="text" id="cfg-chat-ids" />
             </div>
             <div class="form-group">
-              <label>绑定 GitHub 仓库 (`github.repos`，逗号分隔)</label>
-              <input type="text" id="cfg-github-repos" placeholder="xdlkc/nexus, xdlkc/clipboard-history" />
+              <label for="cfg-github-repos">绑定 GitHub 仓库 (`github.repos`，逗号分隔)</label>
+              <input type="text" id="cfg-github-repos" placeholder="xdlkc/nexus, xdlkc/clipboard-history" aria-describedby="cfg-github-repos-hint cfg-github-repos-error" />
+              <small id="cfg-github-repos-hint">使用 owner/repo 或 GitHub 仓库网址。</small>
+              <small id="cfg-github-repos-error" role="alert" style="color:var(--danger)"></small>
             </div>
             <div class="form-group">
-              <label>默认迭代仓库 (`default_repo`)</label>
-              <input type="text" id="cfg-default-repo" placeholder="xdlkc/nexus" />
+              <label for="cfg-default-repo">默认迭代仓库 (`default_repo`)</label>
+              <input type="text" id="cfg-default-repo" placeholder="xdlkc/nexus" aria-describedby="cfg-default-repo-hint cfg-default-repo-error" />
+              <small id="cfg-default-repo-hint">使用 owner/repo、GitHub 仓库网址或已配置的本地仓库别名。</small>
+              <small id="cfg-default-repo-error" role="alert" style="color:var(--danger)"></small>
             </div>
             <div class="form-group">
               <label>允许的飞书用户 Open ID 白名单 (`allowed_actors`，逗号分隔)</label>
@@ -673,8 +677,9 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
               <input type="text" id="cfg-git-user-name" placeholder="Nexus Agent (奈克斯)" />
             </div>
             <div class="form-group">
-              <label>奈克斯 Git 提交邮箱 (`agent_identity.git_user_email`)</label>
-              <input type="text" id="cfg-git-user-email" placeholder="nexus-agent@users.noreply.github.com" />
+              <label for="cfg-git-user-email">奈克斯 Git 提交邮箱 (`agent_identity.git_user_email`)</label>
+              <input type="email" id="cfg-git-user-email" placeholder="nexus-agent@users.noreply.github.com" aria-describedby="cfg-git-user-email-error" required />
+              <small id="cfg-git-user-email-error" role="alert" style="color:var(--danger)"></small>
             </div>
             <div class="form-group">
               <label>奈克斯独立 GitHub 账号名 (`github.bot_login`)</label>
@@ -1497,7 +1502,7 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
       </tr>`).join('');
     }
 
-    async function postAction(url, payload) {
+    async function postAction(url, payload, fieldErrors) {
       try {
         const response = await fetch(url, {
           method: 'POST',
@@ -1506,6 +1511,14 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
         });
         const data = await response.json().catch(() => null);
         if (!response.ok || data?.ok !== true) {
+          if (fieldErrors && Object.hasOwn(fieldErrors, data?.field)) {
+            const id = fieldErrors[data.field];
+            document.getElementById(id + '-error').textContent = data.error;
+            const input = document.getElementById(id);
+            input.setAttribute('aria-invalid', 'true');
+            input.focus();
+            return null;
+          }
           throw new Error(data?.error || (response.ok ? '服务未确认操作结果' : 'HTTP ' + response.status));
         }
         if (['FilteredOut', 'Duplicate'].includes(data.disposition)) {
@@ -1630,6 +1643,15 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
 
     async function saveConfig() {
       if (!latestOverview?.config) return showToast('请先加载当前配置');
+      const fieldErrors = {
+        github_repos: 'cfg-github-repos',
+        default_repo: 'cfg-default-repo',
+        'agent_identity.git_user_email': 'cfg-git-user-email',
+      };
+      for (const id of Object.values(fieldErrors)) {
+        document.getElementById(id + '-error').textContent = '';
+        document.getElementById(id).removeAttribute('aria-invalid');
+      }
       const splitCsv = (s) => s.split(',').map(x => x.trim()).filter(Boolean);
       const jevMode = document.getElementById('cfg-jev-mode').value;
       const jevEnabled = jevMode !== 'heuristic';
@@ -1647,7 +1669,7 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
         agent_identity: {
           ...latestOverview?.config?.agent_identity,
           git_user_name: document.getElementById('cfg-git-user-name').value.trim() || 'Nexus Agent (奈克斯)',
-          git_user_email: document.getElementById('cfg-git-user-email').value.trim() || 'nexus-agent@users.noreply.github.com',
+          git_user_email: document.getElementById('cfg-git-user-email').value.trim(),
           github_agent_token: document.getElementById('cfg-github-agent-token').value.trim() || null,
           isolate_gh_config: document.getElementById('cfg-isolate-gh-config').value === 'true',
           gws_account: document.getElementById('cfg-gws-account').value.trim() || null,
@@ -1674,7 +1696,7 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
           max_turns: latestOverview?.config?.router_llm?.max_turns ?? 4
         }
       };
-      if (await postAction('/api/config', payload)) {
+      if (await postAction('/api/config', payload, fieldErrors)) {
         targetDirty = false;
         configDirty = false;
         showToast('配置已保存并热更新生效！');

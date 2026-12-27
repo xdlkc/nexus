@@ -4,6 +4,7 @@ mod approvals;
 mod aside;
 mod briefing;
 mod changes;
+mod config_validation;
 mod dependencies;
 mod lessons;
 mod plans;
@@ -533,12 +534,49 @@ async fn handle_get_config(State(app): State<SharedAppState>) -> Json<serde_json
     Json(serde_json::to_value(&*cfg).unwrap_or_default())
 }
 
+fn invalid_config_field(field: &str, error: &str) -> (StatusCode, Json<serde_json::Value>) {
+    (
+        StatusCode::BAD_REQUEST,
+        Json(serde_json::json!({ "ok": false, "field": field, "error": error })),
+    )
+}
+
 async fn handle_update_config(
     State(app): State<SharedAppState>,
     Json(payload): Json<UpdateConfigPayload>,
 ) -> (StatusCode, Json<serde_json::Value>) {
     let mut current = app.config.lock().unwrap();
     let mut cfg = current.clone();
+    let update_repo_bindings = payload.github_repos.is_some();
+    if let Some(repos) = payload.github_repos {
+        let Some(repos) = repos
+            .iter()
+            .map(|repo| config_validation::github_repo(repo).map(str::to_owned))
+            .collect::<Option<Vec<_>>>()
+        else {
+            return invalid_config_field(
+                "github_repos",
+                "每个仓库使用 owner/repo 或 GitHub 仓库网址，多个仓库用逗号分隔。",
+            );
+        };
+        cfg.github.repos = repos;
+    }
+    if let Some(repo) = payload.default_repo {
+        let repo = repo.trim();
+        cfg.default_repo = if repo.is_empty() {
+            None
+        } else {
+            let alias = config_validation::valid_repo_component(repo)
+                && current.repositories.contains_key(repo);
+            let Some(repo) = config_validation::github_repo(repo).or(alias.then_some(repo)) else {
+                return invalid_config_field(
+                    "default_repo",
+                    "使用 owner/repo、GitHub 仓库网址或已配置的本地仓库别名。",
+                );
+            };
+            Some(repo.to_owned())
+        };
+    }
     if let Some(name) = payload.bot_name
         && !name.is_empty()
     {
@@ -583,10 +621,6 @@ async fn handle_update_config(
             Some(dt_robot.trim().to_owned())
         };
     }
-    if let Some(repos) = payload.github_repos {
-        cfg.github.repos = repos;
-        cfg.sync_local_repositories();
-    }
     if let Some(profiles) = payload.workspace_profiles {
         // Patch only the selected repositories so concurrent saves cannot
         // overwrite another repository's profile from a stale overview.
@@ -599,13 +633,6 @@ async fn handle_update_config(
                 ),
             );
         }
-    }
-    if let Some(def_repo) = payload.default_repo {
-        cfg.default_repo = if def_repo.trim().is_empty() {
-            None
-        } else {
-            Some(def_repo.trim().to_owned())
-        };
     }
     if let Some(actors) = payload.allowed_actors {
         cfg.allowed_actors = actors.into_iter().collect();
@@ -630,6 +657,14 @@ async fn handle_update_config(
         cfg.router_llm = rllm;
     }
     if let Some(mut aid) = payload.agent_identity {
+        let email = aid.git_user_email.trim();
+        if !config_validation::valid_email(email) {
+            return invalid_config_field(
+                "agent_identity.git_user_email",
+                "请输入有效的 Git 提交邮箱，例如 name@example.com。",
+            );
+        }
+        aid.git_user_email = email.to_owned();
         // If UI passes empty/masked token "***", preserve existing token unless explicitly cleared
         if aid.github_agent_token.as_deref() == Some("***") {
             aid.github_agent_token = cfg.agent_identity.github_agent_token.clone();
@@ -641,6 +676,9 @@ async fn handle_update_config(
             aid.github_agent_token = None;
         }
         cfg.agent_identity = aid;
+    }
+    if update_repo_bindings {
+        cfg.sync_local_repositories();
     }
     if let Err(err) = cfg.save() {
         return write_failure("无法保存配置", err);
