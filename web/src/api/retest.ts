@@ -96,6 +96,14 @@ export function repositories(index: RetestIndex) {
     Number(index.repos[b].enabled) - Number(index.repos[a].enabled) || a.localeCompare(b));
 }
 
+// Both tabs can hold edits at the same time. Compare with the last confirmed
+// versions, even when the corresponding tab is hidden.
+export function retestEdits(repo: string, format: Format | null, pattern: string, draft: Draft | undefined, body: string) {
+  const changed = pattern !== (format?.pattern ?? initialPattern);
+  const edited = !!draft && draft.body !== body;
+  return { changed, edited, dirty: !!repo && (changed || edited) };
+}
+
 function requireRepo(repo: string) {
   if (!fullName(repo) || repo.length > 256 || repo !== repo.toLowerCase()) throw new Error('请选择真实仓库');
 }

@@ -1,8 +1,23 @@
-import { cleanReview, markers, validSize, type Review } from '../api/visualReview.ts';
+import { cleanReview, markers, validSize, type Review, type Size } from '../api/visualReview.ts';
 
 export interface Picture {
   source: 'sample' | 'local';
   canvas: HTMLCanvasElement;
+}
+
+// The image scales with width, while the scrollport is capped by viewport
+// height. Only image measurements belong in the marker coordinate system.
+export function observeBoard(canvas: HTMLCanvasElement, viewport: HTMLElement,
+  resize: (size: Size) => void, reveal: () => void) {
+  const observer = new ResizeObserver(entries => {
+    for (const entry of entries) {
+      if (entry.target === canvas) resize(entry.contentRect);
+      else if (entry.target === viewport) reveal();
+    }
+  });
+  observer.observe(canvas);
+  observer.observe(viewport);
+  return () => observer.disconnect();
 }
 
 function context(width: number, height: number) {

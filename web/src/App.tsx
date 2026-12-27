@@ -56,7 +56,7 @@ import { RepoLessons } from './components/RepoLessons';
 import { WorkspaceProfiles } from './components/WorkspaceProfiles';
 import { SearchableSelect } from './components/SearchableSelect';
 import { SignalInbox } from './components/SignalInbox';
-import { Workspace } from './components/Workspace';
+import { Workspace, createTicketEditors } from './components/Workspace';
 import { usePages } from './components/Pagination';
 import { createTaskStore } from './workspaceState';
 import { Brand, Breadcrumb, Modal, NavItem, PageHeading } from './components/WorkspaceShell';
@@ -97,8 +97,9 @@ export default function App() {
   const [identityLoading, setIdentityLoading] = useState(false);
   const [identityError, setIdentityError] = useState<string | null>(null);
   const [autoRefresh, setAutoRefresh] = useState(true);
-  // Keep unsent tasks in this tab across workspace/admin unmounts.
+  // Keep unsent drafts in this tab across workspace/admin unmounts.
   const [tasks] = useState(createTaskStore);
+  const [editors] = useState(createTicketEditors);
   const [taskRepo, setTaskRepo] = useState<string>();
   const [toast, setToast] = useState<string | null>(null);
   const toastTimer = useRef<number | undefined>(undefined);
@@ -536,6 +537,7 @@ export default function App() {
       ) : viewMode === 'workspace' ? (
         <Workspace
           overview={overview}
+          editors={editors}
           tasks={tasks} taskRepo={taskRepo} setTaskRepo={setTaskRepo}
           harnessCatalogs={harnessCatalogs}
           onRefresh={loadOverview}

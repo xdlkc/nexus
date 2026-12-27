@@ -155,3 +155,27 @@ test('the composer alone subscribes to tab-local drafts and late results survive
   assert.equal(store.getSnapshot().get(alpha).draft.text, 'second');
   assert.equal(api.createTaskStore().getSnapshot().size, 0);
 });
+
+test('ticket editors survive workspace unmount and clear only the addressed draft', () => {
+  const reviews = api.createTicketStore({ draft: null, sending: false });
+  const children = api.createTicketStore({ brief: '', selected: [], pending: false });
+  const draft = { anchor: { path: 'chart.ts', new_line: 6, revision: 'rev-1' }, comment: '调整图例' };
+  let updates = 0;
+  const unsubscribe = reviews.subscribe(() => updates++);
+  reviews.update('tkt-1', { draft });
+  children.update('tkt-1', { brief: '核对颜色', selected: ['tkt-2'] });
+  unsubscribe();
+  assert.equal(reviews.get('tkt-2').draft, null);
+  assert.equal(children.get('tkt-2').brief, '');
+  reviews.update('tkt-2', { sending: true });
+  assert.equal(updates, 1);
+  assert.equal(reviews.get('tkt-1').draft, draft);
+  children.update('tkt-1', { pending: true });
+  assert.deepEqual(children.get('tkt-1'), { brief: '核对颜色', selected: ['tkt-2'], pending: true });
+  children.update('tkt-1', null);
+  assert.equal(children.get('tkt-1').brief, '');
+  assert.equal(reviews.get('tkt-1').draft, draft);
+  reviews.update('tkt-1', null);
+  assert.equal(reviews.get('tkt-1').draft, null);
+  assert.equal(reviews.get('tkt-2').sending, true);
+});

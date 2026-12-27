@@ -111,6 +111,20 @@ test('large hunks page without losing a line or changing the anchor', async () =
   assert.doesNotMatch(html, /添加修改意见 · src\/view.ts:1200/);
 });
 
+test('remounting a review opens the selected page only for a current addition', async () => {
+  const { selectAddition } = await changes;
+  const lines = Array.from({ length: 600 }, (_, i) => ({ old_line: null, new_line: i + 1, text: 'line' }));
+  const large = { ...diff, files: [{ ...file, hunks: [{ header: '@@ -0,0 +1,600 @@', lines }] }] };
+  const draft = selectAddition(large, file.path, 580, null);
+  const restored = await render(large, {}, draft);
+  assert.match(restored, /aria-pressed="true" title="添加修改意见 · src\/view.ts:580"/);
+  assert.doesNotMatch(restored, /添加修改意见 · src\/view.ts:1"/);
+  const stale = await render({ ...large, revision: 'r2' }, {}, draft);
+  assert.match(stale, /原位置已失效/);
+  assert.match(stale, /添加修改意见 · src\/view.ts:1"/);
+  assert.doesNotMatch(stale, /aria-pressed="true"/);
+});
+
 test('a 409 preserves the draft but requires a fresh selection and request ID', async t => {
   const { selectAddition, sendForRework, isCurrentAddition } = await changes;
   const draft = selectAddition(diff, file.path, 19, null);

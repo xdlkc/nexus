@@ -1,7 +1,7 @@
 import { memo, useCallback, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { ChevronLeft, ChevronRight, GitBranch, RefreshCw, Send, X } from 'lucide-react';
 import {
-  diffPages, getDiff, isCurrentAddition, selectAddition, sendForRework,
+  containsAddition, diffPages, getDiff, isCurrentAddition, selectAddition, sendForRework,
   type DiffFile, type DiffLine, type ReviewDraft,
 } from '../api/changes';
 import { getCheckpoints, type CheckpointView } from '../api/checkpoints';
@@ -36,9 +36,8 @@ export function WorktreeReview({ editor: state, update, ticket, autoRefresh, onR
   const preview = view ? comparison : diff;
   const loading = view ? !preview && !history.error : diffLoading;
   const { draft, sending, sendError } = state;
-  const [page, setPage] = useState(0);
+  const [page, setPage] = useState<number | null>(null);
   const pages = useMemo(() => diffPages(preview?.files ?? []), [preview]);
-  const index = Math.min(page, pages.length - 1);
   const editor = useRef<HTMLTextAreaElement>(null);
   const assignment = ticket.assignments.at(-1);
   const ownedPrs = ticket.follows?.filter(f => f.own && f.thread_key.startsWith('github:pr:'));
@@ -54,6 +53,12 @@ export function WorktreeReview({ editor: state, update, ticket, autoRefresh, onR
     : '';
   const current = !!draft && !wrongAssignment && isCurrentAddition(diff, draft.anchor);
   const canSend = current && !!draft?.comment.trim() && !readOnly && !error && !sending;
+  const selected = !view && current ? draft.anchor : null;
+  // Restore a valid anchor when the diff arrives, until the reader explicitly pages away.
+  const index = useMemo(() => {
+    if (page !== null) return Math.min(page, pages.length - 1);
+    return selected ? Math.max(0, pages.findIndex(files => containsAddition(files, selected))) : 0;
+  }, [page, pages, selected]);
 
   // Keep the memoized patch independent of each keystroke.
   const latestDraft = useRef(draft);
@@ -106,7 +111,7 @@ export function WorktreeReview({ editor: state, update, ticket, autoRefresh, onR
             </button>
           </div>
           {isIssue && <CheckpointBar ticket={ticket} history={history.data} error={history.error}
-            view={view} onView={next => { setView(next); setPage(0); }} disabled={sending}
+            view={view} onView={next => { setView(next); setPage(null); }} disabled={sending}
             refresh={history.refresh} onNotify={onNotify} />}
           {diff && !view && (
             <p className="text-[11px] text-slate-400">
@@ -179,7 +184,7 @@ export function WorktreeReview({ editor: state, update, ticket, autoRefresh, onR
         {preview && !preview.files.length && !preview.truncated && (
           <p className="py-8 text-center text-slate-400">{view === 'staged' ? '暂无暂存变更' : view ? '提交内容相同' : '工作区暂无变更'}</p>
         )}
-        {preview && <DiffFiles files={pages[index]} truncated={preview.truncated} selected={!view && current ? draft.anchor : null}
+        {preview && <DiffFiles files={pages[index]} truncated={preview.truncated} selected={selected}
           onSelect={view || readOnly || error || sending ? null : select} />}
       </div>
     </section>
@@ -198,6 +203,25 @@ const DiffFiles = memo(function DiffFiles({ files, truncated, selected, onSelect
   selected: ReviewDraft['anchor'];
   onSelect: ((path: string, line: number) => void) | null;
 }) {
+  const selectedRow = useRef<HTMLButtonElement>(null);
+  useLayoutEffect(() => {
+    const row = selectedRow.current;
+    const patch = row?.closest<HTMLElement>('.review-patch');
+    if (!row || !patch) return;
+    // Limit scrolling to the patch. scrollIntoView can move the whole drawer
+    // when the editor takes focus or a short viewport changes layout.
+    const center = () => {
+      const line = row.getBoundingClientRect();
+      const frame = patch.getBoundingClientRect();
+      patch.scrollTop += line.top - frame.top + (line.height - frame.height) / 2;
+    };
+    center();
+    const observer = new ResizeObserver(center);
+    observer.observe(patch);
+    observer.observe(row);
+    return () => observer.disconnect();
+  }, [selected, !!onSelect]);
+
   return files.map(file => (
     <details key={`${file.untracked}:${file.path}`} open className="group rounded-lg border border-slate-800 overflow-hidden">
       <summary className="flex items-center gap-1.5 bg-slate-900 px-2.5 py-2 cursor-pointer">
@@ -238,13 +262,9 @@ const DiffFiles = memo(function DiffFiles({ files, truncated, selected, onSelect
                   if (prefix === '+' && line.new_line !== null && onSelect) {
                     const number = line.new_line;
                     return (
-                      <button key={j} type="button" aria-pressed={active}
+                      <button key={j} type="button" aria-pressed={active} ref={active ? selectedRow : null}
                         title={`添加修改意见 · ${file.path}:${number}`}
-                        onClick={event => {
-                          const row = event.currentTarget;
-                          onSelect(file.path, number);
-                          requestAnimationFrame(() => row.scrollIntoView({ block: 'center', inline: 'nearest' }));
-                        }}
+                        onClick={() => onSelect(file.path, number)}
                         className={`${row} cursor-pointer hover:bg-emerald-500/25 aria-pressed:bg-sky-500/25`}>
                         {content}
                       </button>

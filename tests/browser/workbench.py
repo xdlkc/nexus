@@ -451,6 +451,186 @@ class Workbench:
         self.assertTrue(attempts[0]["idempotency_key"])
         self.assertEqual(attempts[0], attempts[1])
 
+    def test_79_ticket_drafts_survive_settings(self):
+        self.tickets = {key: ticket(key, "ready") for key in ["tkt-1", "tkt-2"]}
+        self.diff_lines = 12
+        p = self.page
+        if not self.mobile:
+            p.set_viewport_size(dict(width=1280, height=768))
+        children = []
+
+        def create(route):
+            children.append(route.request.post_data_json)
+            route.fulfill(json={"ok": True, "child_id": "tkt-3"})
+
+        p.route("**/api/tickets/tkt-1/children", create)
+        self.start()
+        thread = p.locator('aside[aria-label="话题详情"]')
+        first = p.get_by_role("article", name="任务 tkt-1")
+        second = p.get_by_role("article", name="任务 tkt-2")
+        review = thread.get_by_label("逐行修改意见")
+        row = thread.get_by_title("添加修改意见 · chart.ts:6")
+        discuss = thread.get_by_role("button", name=re.compile("讨论"))
+        child = thread.get_by_label("子工单任务")
+        choice = thread.get_by_role("checkbox")
+        close = button(thread, "关闭话题")
+        button(first, "查看变更").click()
+        row.click()
+        review.fill("调整图例")
+        discuss.click()
+        button(thread, "新建子工单").click()
+        child.fill("检查图例")
+        choice.check()
+        close.click()
+        self.settings()
+        p.go_back()
+        button(second, "查看变更").click()
+        expect(row).to_have_attribute("aria-pressed", "false")
+        expect(review).to_have_count(0)
+        discuss.click()
+        button(thread, "新建子工单").click()
+        expect(child).to_have_value("")
+        expect(choice).not_to_be_checked()
+        close.click()
+        button(first, "查看变更").click()
+        expect(row).to_have_attribute("aria-pressed", "true")
+        expect(review).to_have_value("调整图例")
+        review.fill("调整图例颜色")
+        discuss.click()
+        expect(child).to_have_value("检查图例")
+        expect(choice).to_be_checked()
+        child.fill("检查图例对比度")
+        close.click()
+        self.settings()
+        self.revision = "rev-2"
+        p.go_back()
+        button(first, "查看变更").click()
+        expect(thread.get_by_text(re.compile("原位置已失效"))).to_be_visible()
+        expect(review).to_have_value("调整图例颜色")
+        expect(button(thread, "发回修改")).to_be_disabled()
+        self.assertEqual((self.posts, children), ([], []))
+        row.click()
+        button(thread, "发回修改").click()
+        expect(review).to_have_count(0)
+        self.assertEqual(len(self.posts), 1)
+        self.assertEqual(self.posts[0][1]["revision"], "rev-2")
+        discuss.click()
+        expect(child).to_have_value("检查图例对比度")
+        button(thread, "创建子工单").click()
+        expect(button(thread, "新建子工单")).to_be_visible()
+        self.assertEqual(len(children), 1)
+        self.assertEqual(children[0]["prerequisite_ids"], ["tkt-2"])
+        close.click()
+        self.settings()
+        p.go_back()
+        button(first, "查看变更").click()
+        expect(row).to_be_visible()
+        expect(review).to_have_count(0)
+        discuss.click()
+        button(thread, "新建子工单").click()
+        expect(child).to_have_value("")
+        expect(choice).not_to_be_checked()
+
+    def test_79_discard_one_ticket_editor_at_a_time(self):
+        self.tickets = {"tkt-1": ticket("tkt-1", "ready")}
+        self.start()
+        p = self.page
+        thread = p.locator('aside[aria-label="话题详情"]')
+        child = thread.get_by_label("子工单任务")
+        review = thread.get_by_label("逐行修改意见")
+        button(p, "查看话题").click()
+        button(thread, "新建子工单").click()
+        child.fill("保留到明确放弃")
+        button(thread, "收起").click()
+        button(thread, "变更").click()
+        thread.get_by_title("添加修改意见 · chart.ts:5").click()
+        review.fill("先放弃这条意见")
+        button(thread, "取消修改意见").click()
+        button(thread, "关闭话题").click()
+        self.settings()
+        p.go_back()
+        button(p, "查看变更").click()
+        expect(thread.get_by_title("添加修改意见 · chart.ts:5")).to_be_visible()
+        expect(review).to_have_count(0)
+        thread.get_by_role("button", name=re.compile("讨论")).click()
+        button(thread, "新建子工单").click()
+        expect(child).to_have_value("保留到明确放弃")
+        discard = button(thread, "放弃子工单草稿")
+        p.once("dialog", lambda dialog: dialog.dismiss())
+        discard.click()
+        expect(child).to_have_value("保留到明确放弃")
+        p.once("dialog", lambda dialog: dialog.accept())
+        discard.click()
+        button(thread, "新建子工单").click()
+        expect(child).to_have_value("")
+        self.assertEqual(self.posts, [])
+
+    def test_80_retest_history_and_close(self):
+        p = self.page
+        # Use the real local retest book and format receipts for both repositories.
+        self.assertTrue(p.request.post(self.url + "/api/config", data={"github_repos": [ALPHA, BETA]}).ok)
+
+        def save(route):
+            self.posts.append(("/api/retest/format", route.request.post_data_json))
+            route.continue_()
+
+        p.route("**/api/retest/format", save)
+        self.start("#workspace/general")
+        self.nav("交接简报")
+        self.settings()
+        p.go_back()
+        self.tool("试写复测稿")
+        repo = p.get_by_label("适用仓库")
+        pattern = p.get_by_label("复测稿格式")
+        close = button(p, "关闭复测草稿")
+        saved = "写给核验同事 {{任务}} 的更新"
+        changed = "未保存新样稿 {{任务}} 的更新"
+        repo.select_option(BETA)
+        pattern.fill(saved)
+        button(p, "只记格式").click()
+        expect(p.get_by_text(re.compile("已记住格式 v1"))).to_be_visible()
+        pattern.fill(changed)
+        prompts = []
+
+        def cancel(dialog):
+            prompts.append(dialog.message)
+            dialog.dismiss()
+
+        p.once("dialog", cancel)
+        close.click()
+        self.assertEqual(len(prompts), 1)
+        self.assertIn("未保存的修改", prompts[0])
+        expect(pattern).to_have_value(changed)
+        for direction in ("back", "forward"):
+            self.traverse(direction, False, prompts[0])
+            expect(repo).to_have_value(BETA)
+            expect(pattern).to_have_value(changed)
+            changed += "！"
+            pattern.fill(changed)
+        self.traverse("back", True, prompts[0])
+        expect(p).to_have_url(self.url + "/#workspace/general")
+        expect(close).to_have_count(0)
+        p.on("dialog", cancel)
+        p.go_forward()
+        self.tool("复测草稿")
+        repo.select_option(BETA)
+        expect(pattern).to_have_value(saved)
+        pattern.fill(changed)
+        button(p, "只记格式").click()
+        expect(p.get_by_text(re.compile("已记住格式 v2"))).to_be_visible()
+        p.go_forward()
+        expect(p.locator(".workspace.admin")).to_be_visible()
+        p.go_back()
+        self.tool("复测草稿")
+        repo.select_option(BETA)
+        expect(pattern).to_have_value(changed)
+        close.click()
+        expect(close).to_have_count(0)
+        self.assertEqual(len(prompts), 1)
+        self.assertEqual(self.posts, [("/api/retest/format", {
+            "repo": BETA, "format": {"pattern": text, "enabled": False, "version": version},
+        }) for version, text in enumerate([saved, changed])])
+
     def test_50_aside_replace_and_resume(self):
         self.start()
         self.tool("只问一下")
@@ -590,7 +770,7 @@ class Workbench:
         expect(self.plans.locator('[aria-invalid="true"]')).to_have_count(2)
         self.assertEqual(self.posts, [])
 
-    def test_54_crosshair_tracks_long_image_and_zoom(self):
+    def keyboard_review(self):
         self.start()
         self.tool("看图提改")
         self.load_screenshot()
@@ -624,6 +804,11 @@ class Workbench:
         p.get_by_label("页面名称").press("Shift+Tab")
         expect(board).to_be_focused()
         center()
+        return board, center, mark
+
+    def test_54_crosshair_tracks_long_image_and_zoom(self):
+        p = self.page
+        board, center, mark = self.keyboard_review()
         p.keyboard.press("ArrowRight")
         mark(1, "205, 422")
         p.keyboard.press("Shift+Tab")
@@ -809,6 +994,25 @@ class Workbench:
 class Desktop(Workbench, BrowserCase):
     size = (1366, 820)
 
+    def test_82_crosshair_survives_height_only_resize(self):
+        p = self.page
+        board, center, mark = self.keyboard_review()
+        p.keyboard.press("ArrowRight")
+        center()
+        canvas = board.locator("canvas")
+        size = canvas.evaluate("c => [c.clientWidth, c.clientHeight]")
+        position = p.locator('button[aria-label^="截图画布"] + svg.lucide').get_attribute("style")
+        for height in (465, 820, 390):
+            p.set_viewport_size(dict(width=1366, height=height))
+            expect(board).to_be_focused()
+            center()
+            self.assertEqual(canvas.evaluate("c => [c.clientWidth, c.clientHeight]"), size)
+            expect(p.locator('button[aria-label^="截图画布"] + svg.lucide')).to_have_attribute("style", position)
+            expect(p.get_by_text("0 / 8 处")).to_be_visible()
+        mark(1, "205, 422")
+        expect(p.get_by_text("1 / 8 处")).to_be_visible()
+        self.assertEqual(self.posts, [])
+
     def test_57_sync_switch_across_sidebar_breakpoint(self):
         self.start("#admin/settings")
         p = self.page
@@ -833,6 +1037,45 @@ class Desktop(Workbench, BrowserCase):
 
 class Phone(Workbench, BrowserCase):
     size = (390, 844)
+
+    def test_81_review_context_across_resize_and_remount(self):
+        self.tickets = {"tkt-1": ticket("tkt-1", "ready")}
+        self.diff_lines = 12
+        p = self.page
+        self.start()
+        thread = p.locator('aside[aria-label="话题详情"]')
+        patch = thread.locator(".review-patch")
+        comment = thread.get_by_label("逐行修改意见")
+        discuss = thread.get_by_role("button", name=re.compile("讨论"))
+        changes = button(thread, "变更")
+        close = button(thread, "关闭话题")
+        rows = [thread.get_by_title(f"添加修改意见 · chart.ts:{n}", exact=True) for n in (9, 10, 11)]
+
+        def check_context():
+            expect(comment).to_have_value("核对第十行")
+            expect(rows[1]).to_have_attribute("aria-pressed", "true")
+            for part in [close, discuss, button(thread, "执行步骤"), changes, comment,
+                         button(thread, "发回修改"), *rows]:
+                expect(part).to_be_in_viewport(ratio=.98)
+            self.assertGreaterEqual(patch.bounding_box()["height"], 3 * rows[1].bounding_box()["height"])
+            self.assertEqual(thread.evaluate("el => [el.scrollTop, el.parentElement.scrollTop]"), [0, 0])
+
+        p.set_viewport_size(dict(width=568, height=540))
+        button(p, "查看变更").click()
+        rows[1].click()
+        comment.fill("核对第十行")
+        for width, height in [(568, 540), (568, 541), (568, 539), (600, 559), (600, 560),
+                              (600, 561), (320, 568), (390, 640), (568, 320), (480, 320),
+                              (568, 567), (568, 568), (568, 569), (639, 560), (640, 560),
+                              (844, 719), (844, 720), (844, 721), (667, 375), (844, 390)]:
+            with self.subTest(viewport=(width, height)):
+                p.set_viewport_size(dict(width=width, height=height))
+                check_context()
+                discuss.click()
+                changes.click()
+                check_context()
+        close.click()
+        self.assertEqual(self.posts, [])
 
     def test_55_landscape_thread_and_rework(self):
         self.tickets = {"tkt-1": ticket("tkt-1", "ready"), "tkt-2": ticket("tkt-2", "waiting")}
