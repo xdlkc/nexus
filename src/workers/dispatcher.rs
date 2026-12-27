@@ -182,9 +182,9 @@ pub fn build_worker_prompt_with_memory(
     ));
 
     // MEMORY.md automatically includes other workers' briefs and report text.
-    // Keep the three threads isolated and pass only confirmed PRs across the join.
+    // Keep independent items and team threads isolated from this shared history.
     let abs_memory_path = state_dir
-        .filter(|_| ticket.team_dispatch_id.is_none())
+        .filter(|_| ticket.team_dispatch_id.is_none() && ticket.plan_id.is_none())
         .map(|d| {
             let base = std::fs::canonicalize(d).unwrap_or_else(|_| d.to_path_buf());
             base.join("MEMORY.md")

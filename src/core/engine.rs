@@ -535,6 +535,7 @@ impl Engine {
             title: title.into(),
             repo,
             team_dispatch_id: None,
+            plan_id: None,
             origin_trigger_id: trigger.id.clone(),
             origin_thread_key: thread_key.clone(),
             mandate,

@@ -32,6 +32,15 @@ pub(super) fn team_presets(cfg: &NexusConfig) -> BTreeMap<&'static str, Executio
     presets
 }
 
+pub(super) fn dispatch_repo(cfg: &NexusConfig, repo: &str) -> bool {
+    cfg.github.repos.iter().any(|r| r == repo)
+        && cfg
+            .repositories
+            .get(repo)
+            .is_some_and(|p| !p.as_os_str().is_empty())
+        && crate::sop::Github::new(cfg.github.gh_bin.clone(), repo.to_owned()).is_ok()
+}
+
 pub(super) async fn dispatch(
     State(app): State<SharedAppState>,
     payload: Result<Json<TeamDispatchRequest>, axum::extract::rejection::JsonRejection>,
@@ -63,13 +72,7 @@ pub(super) async fn dispatch(
     // of changes to watched repositories and configured worker targets.
     let (configured, presets) = {
         let cfg = app.config.lock().unwrap();
-        let configured = cfg.github.repos.contains(&request.repo)
-            && cfg
-                .repositories
-                .get(&request.repo)
-                .is_some_and(|p| !p.as_os_str().is_empty())
-            && crate::sop::Github::new(cfg.github.gh_bin.clone(), request.repo.clone()).is_ok();
-        (configured, team_presets(&cfg))
+        (dispatch_repo(&cfg, &request.repo), team_presets(&cfg))
     };
     let mut engine = app.engine.lock().unwrap();
     if let Some(team) = engine.state.team_dispatches.get(&key) {

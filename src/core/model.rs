@@ -611,6 +611,9 @@ pub struct Ticket {
     /// Direct lookup for the merge gate and launch prompt, including after a restart.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub team_dispatch_id: Option<String>,
+    /// Independent, explicitly dispatched work. Plan text stays in the console store.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plan_id: Option<String>,
     pub origin_trigger_id: String,
     pub origin_thread_key: String,
     pub mandate: Mandate,

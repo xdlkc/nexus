@@ -85,6 +85,7 @@ export interface Thread {
 
 export interface Ticket {
   id: string;
+  plan_id?: string | null;
   short_name: string;
   title: string;
   repo?: string | null;
@@ -242,6 +243,7 @@ export interface TeamTickets {
 }
 
 export interface NexusOverview {
+  plans?: import('../api/plans').PlanDigest | null;
   retest?: import('../api/retest').RetestIndex | null;
   briefing?: Record<string, import('../api/briefing').BriefItem>;
   team_dispatch_presets?: Record<string, ExecutionTarget>;

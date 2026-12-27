@@ -1,6 +1,6 @@
 import { lazy, Suspense, useEffect, useRef, useState } from 'react';
-import { ArrowRight, CheckCheck, CircleAlert, ClipboardCheck, Crosshair, FileDiff, GitBranch, GitMerge, GitPullRequest, GitPullRequestClosed, Inbox, Mail, MessageCircleQuestion, MessageSquare, PackageCheck, Send, X } from 'lucide-react';
-import { answerQuestion, followUp, fillOption, filterBrief, needsAction, questionOptions, unreadDeliveries, type BriefRow } from '../api/briefing';
+import { ArrowRight, CheckCheck, CircleAlert, ClipboardCheck, Crosshair, FileDiff, GitBranch, GitMerge, GitPullRequest, GitPullRequestClosed, Inbox, ListChecks, Mail, MessageCircleQuestion, MessageSquare, PackageCheck, Send, X } from 'lucide-react';
+import { when, answerQuestion, followUp, fillOption, filterBrief, needsAction, questionOptions, unreadDeliveries, type BriefRow } from '../api/briefing';
 import { example, isCurrent, passages, type AsideTarget } from '../api/aside';
 import { AskButton } from './Aside';
 import type { TeamTask } from '../api/dependencies';
@@ -33,6 +33,7 @@ interface Props {
   emptyWorkspace: boolean;
   onNavigate: (kind: 'inbox' | 'active' | 'general') => void;
   onOpen: (id: string, tab: 'thread' | 'changes') => void;
+  onPlans: (target: { source?: string; id?: string }) => void;
   onRead: (rows: BriefRow[], read: boolean) => void;
   onAnswer: (row: BriefRow) => void;
   onAsk: (target: AsideTarget) => void;
@@ -40,7 +41,8 @@ interface Props {
   onUse: (repo: string, tasks: TeamTask[]) => void;
 }
 
-export function Briefing({ overview, rows, search, approvals, active, emptyWorkspace, onNavigate, onOpen, onRead, onAnswer, onAsk, onUse, onRefresh }: Props) {
+export function Briefing({ overview, rows, search, approvals, active, emptyWorkspace, onNavigate, onOpen, onRead, onAnswer, onAsk, onUse, onRefresh, onPlans }: Props) {
+  const plans = overview.plans;
   const [visual, setVisual] = useState<{ initial?: BriefRow } | null>(null);
   const [retest, setRetest] = useState<{ target?: Target } | null>(null);
   const formats = Object.values(overview.retest?.repos ?? {});
@@ -98,6 +100,20 @@ export function Briefing({ overview, rows, search, approvals, active, emptyWorks
           </button>
         </div>
       </div>
+      {plans && <div className="flex items-center gap-2 rounded-xl border border-cyan-300/20 bg-cyan-400/5 px-3 py-2.5 sm:px-4">
+        <ListChecks className="mr-1 hidden size-5 text-cyan-300 sm:block" />
+        <div className="mr-auto min-w-0">
+          <h2 className="text-sm font-semibold text-cyan-50">{plans.revision ? '多件托付' : '一句话托付多件事'}</h2>
+          <p className="mt-0.5 text-pretty text-xs leading-5 text-slate-300">{plans.revision
+            ? (plans.remaining ? plans.remaining + ' 件待跟进' + (plans.next_on ? ' · ' + when(plans.next_on) : '') : '全部完成，可回看或重新跟进')
+            : '分开记进展，下周接着做'}</p>
+        </div>
+        {plans.revision > 0 && <button type="button" className={action + ' shrink-0 max-sm:hidden'} onClick={() => onPlans({ source: '' })}>新建</button>}
+        <button type="button" className="inline-flex min-h-10 shrink-0 items-center gap-1.5 rounded-lg bg-cyan-200 px-3 text-xs font-semibold text-slate-950 hover:bg-cyan-100"
+          onClick={() => onPlans(plans.revision ? {} : { source: '' })}>
+          {plans.revision ? '打开托付' : '拆开跟进'} <ArrowRight className="size-4" />
+        </button>
+      </div>}
       {/* Keep an edited draft mounted when collapsed or when the first live ticket arrives. */}
       <div hidden={!showDemo} onFocus={() => setDemoOpen(true)} onChange={() => setDemoOpen(true)}>
         {(showDemo || demoOpen !== null) && <TeamRehearsal overview={overview} onUse={onUse} />}
@@ -115,6 +131,7 @@ export function Briefing({ overview, rows, search, approvals, active, emptyWorks
         </div>
       )}
       {items.map(row => {
+        const planId = row.ticket?.plan_id;
         const prior = row.ticket?.inputs?.slice().reverse().find(i => i.from_person && !i.handed_back_reason
           && i.kind.type === 'router_note' && i.id.startsWith('follow-up:visual:'));
         const target = overview.retest?.targets[row.key];
@@ -139,6 +156,8 @@ export function Briefing({ overview, rows, search, approvals, active, emptyWorks
               <p className="mt-2 whitespace-pre-wrap break-words rounded-lg bg-slate-800/60 p-3 leading-6 text-slate-200">{prior.kind.text}</p>
             </details>}
             <div className="mt-3 flex flex-wrap items-center gap-1">
+              {planId && <button type="button" className={action + ' text-cyan-200'}
+                onClick={() => onPlans({ id: planId })}><ListChecks className="size-4" />查看托付</button>}
               <AskButton row={row} onAsk={onAsk} />
               {row.can_annotate && <button type="button" className={action + ' text-rose-200 hover:bg-rose-400/10'}
                 onClick={() => setVisual({ initial: row })}><Crosshair className="size-4" />看图提改</button>}

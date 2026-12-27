@@ -466,6 +466,7 @@ where
                                 let required_repo = ticket.repo.as_ref().filter(|_| {
                                     github_issue.is_some()
                                         || ticket.team_dispatch_id.is_some()
+                                        || ticket.plan_id.is_some()
                                         || ticket.approved_spec.is_some()
                                         || profile.enabled()
                                 });
@@ -1190,6 +1191,10 @@ pub fn consolidate_memory_file(cfg: &NexusConfig, state: &crate::core::engine::E
     tickets.sort_by(|a, b| a.created_at.cmp(&b.created_at));
 
     for t in tickets {
+        // A plan's deliveries belong to the individual items, not to global chat history.
+        if t.plan_id.is_some() {
+            continue;
+        }
         let marker = format!("**[{}]**", t.id);
         if updated.contains(&marker) {
             continue;
