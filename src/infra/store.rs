@@ -1,6 +1,7 @@
 //! SQLite persistence (`SqliteStore` in WAL mode) for `EngineState`, source cursors, and runtime settings.
 
 mod budgets;
+pub(crate) mod feedback;
 pub(crate) mod plans;
 pub(crate) mod retest;
 
@@ -43,6 +44,7 @@ impl SqliteStore {
             );",
         )?;
         budgets::initialize(&conn)?;
+        feedback::initialize(&conn)?;
         plans::initialize(&conn)?;
         retest::initialize(&conn)?;
         Ok(Self {
@@ -73,6 +75,7 @@ impl SqliteStore {
             );",
         )?;
         budgets::initialize(&conn)?;
+        feedback::initialize(&conn)?;
         plans::initialize(&conn)?;
         retest::initialize(&conn)?;
         Ok(Self {

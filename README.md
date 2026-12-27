@@ -20,6 +20,7 @@ Start Nexus from the repository root and open the [workspace](http://127.0.0.1:3
 - **看图提改** opens a sample image. Choose **用我的截图**, pin your changes and select **预览清单** to copy the notes or download an annotated PNG. To request changes on a delivery, select it and confirm. Only the page name, dimensions, coordinates and instructions go to the ticket. The image stays in the browser. Compare the next report with **对照上次批注**. [Screenshot feedback](docs/009-visual-review.md)
 - **试写复测稿** offers two examples. If you have repositories, choose **示例演练 · 不保存** under **适用仓库** first. Select **模拟下次合并** to try the next PR. After you save a repository format, the tool becomes **复测草稿**. You can enable drafts for newly detected merges, then review, edit and copy each note. Drafts are never sent automatically. [Retest drafts](docs/008-retest-drafts.md)
 - **只问一下** in the tools opens a demo. For a real question or report, select a passage and choose **只问一下** on its card. On a phone, use **换一句** to pick the passage. Check the original request or last decision locally. **问模型** sends limited excerpts, your question and the last model exchange to the router model. Closing the panel discards the discussion. **带回这一句** opens an editable draft. Confirmation resumes the ticket and results may reach its original channel. [Side questions](docs/007-briefing.md#只问一下)
+- **反馈回访** tracks each report until the person who raised it confirms the fix. Try the two examples, or open a delivery card to record a real report. Verify the available version, copy the message and record the reply. A recurring problem can go back to the ticket after confirmation. [Feedback follow-up](docs/011-feedback.md)
 - **团队派发演练** needs no repository or model. Simulate merging or closing each developer’s PR to see when integration can start. **带到仓库编辑** copies the tasks into a configured repository’s draft. Preview the targets and confirm before dispatch. [Briefing and rehearsal](docs/007-briefing.md)
 
 ## Core Design Principles
@@ -188,6 +189,7 @@ NEXUS_E2E_BIN=target/release/nexus python3 tests/browser/performance.py -v
 - [008 Retest drafts (Chinese)](docs/008-retest-drafts.md)
 - [009 Screenshot feedback (Chinese)](docs/009-visual-review.md)
 - [010 Work plans (Chinese)](docs/010-work-plans.md)
+- [011 Feedback follow-up (Chinese)](docs/011-feedback.md)
 
 ---
 

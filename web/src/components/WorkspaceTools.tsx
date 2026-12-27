@@ -1,5 +1,5 @@
 import { lazy, Suspense } from 'react';
-import { ChevronRight, ClipboardCheck, GitFork, ImagePlus, ListChecks, LockKeyhole, X } from 'lucide-react';
+import { ChevronRight, ClipboardCheck, GitFork, ImagePlus, ListChecks, LockKeyhole, MessagesSquare, X } from 'lucide-react';
 import { type BriefRow, when } from '../api/briefing';
 import { example, passages, type AsideTarget } from '../api/aside';
 import type { TeamTask } from '../api/dependencies';
@@ -8,10 +8,11 @@ import type { Target } from '../api/retest';
 import { Modal } from './WorkspaceShell';
 import { TeamRehearsal } from './TeamRehearsal';
 
+const FeedbackDialog = lazy(() => import('./FeedbackDialog'));
 const VisualReview = lazy(() => import('./VisualReview'));
 const RetestDialog = lazy(() => import('./RetestDrafts'));
 
-export type Tool = { kind: 'visual'; initial?: BriefRow } | { kind: 'retest'; target?: Target } | { kind: 'rehearsal' } | { kind: 'tools' };
+export type Tool = { kind: 'feedback'; initial?: BriefRow } | { kind: 'visual'; initial?: BriefRow } | { kind: 'retest'; target?: Target } | { kind: 'rehearsal' } | { kind: 'tools' };
 
 export interface ToolsProps {
   overview: NexusOverview;
@@ -21,7 +22,7 @@ export interface ToolsProps {
 }
 
 export function Tools({ overview, onPlans, onAsk, onTool, compact }: ToolsProps & { compact?: boolean }) {
-  const { plans, retest } = overview;
+  const { plans, retest, feedback } = overview;
   const formats = Object.values(retest?.repos ?? {});
   const pending = formats.reduce((sum, f) => sum + f.pending, 0);
   const items = [
@@ -33,11 +34,16 @@ export function Tools({ overview, onPlans, onAsk, onTool, compact }: ToolsProps 
     { id: 'visual', title: '看图提改', icon: ImagePlus, tone: 'review', hint: '在截图上标出修改点', open: () => onTool({ kind: 'visual' }) },
     ...(retest ? [{
       id: 'retest', title: formats.some(f => f.version) ? '复测草稿' : '试写复测稿', icon: ClipboardCheck, tone: 'ready',
-      hint: pending > 0 ? pending + ' 待核对' : '为合并的 PR 准备复测稿',
+      hint: pending > 0 ? pending + ' 待核对' : '为合并的 PR 备稿',
       open: () => onTool({ kind: 'retest' }),
     }] : []),
     { id: 'ask', title: '只问一下', icon: LockKeyhole, tone: 'private', hint: '试试旁问，保留原话题',
       open: () => onAsk({ row: example, passage: passages(example)[0] }) },
+    ...(feedback ? [{
+      id: 'feedback', title: '反馈回访', icon: MessagesSquare, tone: 'waiting',
+      hint: feedback.pending ? feedback.pending + ' 条反馈待跟进' : '跟到对方确认解决',
+      open: () => onTool({ kind: 'feedback' }),
+    }] : []),
     ...(compact ? [{
       id: 'rehearsal', title: '团队派发演练', icon: GitFork, tone: 'sandbox', hint: '模拟合并，不改仓库',
       open: () => onTool({ kind: 'rehearsal' }),
@@ -79,6 +85,8 @@ export function ToolDialog({ tool, rows, onOpen, onRefresh, onUse, ...props }: T
     <TeamRehearsal overview={props.overview} onUse={onUse} onClose={close} />
   </Modal>;
   return <Suspense fallback={<p role="status">正在打开工具…</p>}>
+    {tool.kind === 'feedback' && <FeedbackDialog overview={props.overview} initial={tool.initial}
+      onClose={close} onRefresh={onRefresh} onThread={key => { close(); onOpen(key); }} />}
     {tool.kind === 'visual' && <VisualReview initial={tool.initial} rows={rows} onClose={close}
       onRefresh={onRefresh} onThread={key => { close(); onOpen(key); }} />}
     {tool.kind === 'retest' && props.overview.retest && <RetestDialog index={props.overview.retest}

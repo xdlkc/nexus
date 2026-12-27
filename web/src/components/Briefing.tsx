@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { ArrowRight, CalendarDays, CheckCheck, ChevronRight, CircleAlert, CircleCheck, ClipboardCheck, FileDiff, GitMerge, GitPullRequest, GitPullRequestClosed, ImagePlus, Inbox, ListChecks, Mail, MessageCircleQuestion, MessageSquare, PackageCheck, Send, X } from 'lucide-react';
+import { ArrowRight, CalendarDays, CheckCheck, ChevronRight, CircleAlert, CircleCheck, ClipboardCheck, FileDiff, GitMerge, GitPullRequest, GitPullRequestClosed, ImagePlus, Inbox, ListChecks, Mail, MessageCircleQuestion, MessageSquare, MessagesSquare, PackageCheck, Send, X } from 'lucide-react';
 import { answerQuestion, asideOption, briefQueue, followUp, fillOption, questionOptions, unreadDeliveries, type BriefRow } from '../api/briefing';
 import { example, isCurrent } from '../api/aside';
 import { AskButton } from './Aside';
@@ -42,7 +42,8 @@ export function Briefing({ rows, search, approvals, active, emptyWorkspace, onNa
   const items = current.items;
   const deliveries = unreadDeliveries(items);
   const pages = usePages(items, JSON.stringify([current.label, search]), '简报');
-  const fresh = emptyWorkspace && !approvals && !search && !overview.plans?.revision;
+  const pendingFeedback = overview.feedback?.pending ?? 0;
+  const fresh = emptyWorkspace && !pendingFeedback && !approvals && !search && !overview.plans?.revision;
   const [demoOpen, setDemoOpen] = useState<boolean | null>(null);
   const showDemo = demoOpen ?? fresh;
   const date = new Intl.DateTimeFormat('zh-CN', { month: 'long', day: 'numeric', weekday: 'long' }).format(new Date());
@@ -62,6 +63,9 @@ export function Briefing({ rows, search, approvals, active, emptyWorkspace, onNa
           <Inbox className="size-4" /> 有 {approvals} 项发布审批待处理，前往待办与审批 <ArrowRight className="ml-auto size-4" />
         </button>}
         <PlanReminder {...tools} />
+        {pendingFeedback > 0 && <button type="button" className="feedback-reminder" onClick={() => onTool({ kind: 'feedback' })}>
+          <MessagesSquare size={17} />{pendingFeedback} 条反馈待跟进<ChevronRight size={15} />
+        </button>}
         <div className="queue-tabs" role="group" aria-label="简报筛选">
           {tabs.map(t => <button key={t.label} type="button" aria-pressed={current === t} onClick={() => setTab(t.label)}>
             {t.label} {t.label !== '全部' && <span>{t.items.length}</span>}
@@ -117,6 +121,10 @@ export function Briefing({ rows, search, approvals, active, emptyWorkspace, onNa
                   onClick={() => onTool({ kind: 'retest', target })}><ClipboardCheck /><span className="pr-number">复测稿 · #{target.number}</span></button>}
                 {row.can_follow_up && !row.can_answer && row.kind !== 'review' && <button type="button" className={row.kind === 'blocked' ? primary : action}
                   onClick={() => onAnswer(row)}><MessageSquare />补充续办</button>}
+                {overview.feedback && ['review', 'merged', 'completed'].includes(row.kind) &&
+                  <button type="button" className={action} onClick={() => onTool({ kind: 'feedback', initial: row })}>
+                    <MessagesSquare />反馈回访
+                  </button>}
                 <AskButton row={row} onAsk={onAsk} />
                 {row.can_annotate && <button type="button" className={action}
                   onClick={() => onTool({ kind: 'visual', initial: row })}><ImagePlus />看图提改</button>}
