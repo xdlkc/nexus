@@ -10,17 +10,17 @@ Nexus unifies messaging channels (Feishu, DingTalk, Telegram, Slack, WeChat), co
 
 ## Start with the handoff briefing
 
-Start the daemon from the repository root and open the [workspace](http://127.0.0.1:3082/). **交接简报** brings questions, blockers, pending reviews and recent results together. Choose **直接回答** to edit a proposed answer or write your own, then confirm to resume only that ticket. **只标已读** updates this browser's reading history without starting work.
+Start Nexus from the repository root and open the [workspace](http://127.0.0.1:3082/#workspace). The default **交接简报** puts questions, blockers and pending reviews first. Choose **直接回答**, edit your answer and select **确认答复并继续** to resume that ticket. **只标已读** updates this browser’s reading history.
 
-Use **拆开跟进** to split one request into 2–8 items. Set follow-up dates, record results, and reopen the plan next week with **打开托付**. No repository or model is required to keep a plan. With a configured repository, preview and dispatch selected items as independent tickets, then answer or resume just one. [Work plans and API (Chinese)](docs/010-work-plans.md)
+**Send your first task** with **新建任务** at the top right of the briefing. Select a repository in the dialog, type a request, then press Enter or choose **发送**. You can also use the composer at the bottom of **全部话题** or a repository channel. On a phone, tap **频道** at the bottom for all topics or **打开频道** at the top left to choose a repository. Check **正在执行** for progress and **待办与审批** for decisions, reviews and release approvals.
 
-Select a passage in a question or report and choose **只问一下**. On a phone, tap **换一句** to pick the passage. Check the original request or the last confirmed reply locally. **问模型** sends limited report excerpts and your question to the configured router model, including the last model exchange on follow-up. Closing the panel discards the discussion in Nexus. **带回这一句** opens an editable draft. Only confirmation resumes the ticket, including a completed one, and subsequent results may reach its original channel. An empty briefing offers **试试「只问一下」** without a model or repository.
+**快捷工具** appears below **暂无待处理事项** on an empty briefing, followed by the expanded **团队派发演练**. Once tickets exist, the tools, including the rehearsal, appear beside the queue or below it in a narrower window. On a phone, tap **工具** in the bottom bar.
 
-Choose **看图提改** to pin changes on a sample or your own screenshot. Download a numbered PNG or copy the notes without configuring a repository or model. To request changes on a delivery, select it and confirm the text preview. Only the page name, image dimensions, numbered positions and instructions go to that ticket. The image stays in the browser. Compare the next report with **对照上次批注**. [Screenshot feedback and API (Chinese)](docs/009-visual-review.md)
-
-Choose **试写复测稿** to edit a retest note and preview how it changes with another PR. Save the format for one repository or opt in to automatic drafts for newly detected merges of PRs owned by its tickets. Open **复测草稿** to review, edit and copy each note. Drafts stay in the local console and are never posted automatically. Try both examples without a model or repository. [Retest drafts and API (Chinese)](docs/008-retest-drafts.md)
-
-Try **团队派发演练** on a fresh installation. Simulate merging or closing each developer's PR to see when integration can start. The rehearsal needs no repository or model. **带到仓库编辑** copies the three task descriptions into a configured repository's draft. Preview the targets and explicitly confirm before dispatch. [Workflow and API notes (Chinese)](docs/007-briefing.md)
+- **拆开跟进** splits a request into 2–8 items. If you have already typed a task, choose **拆成多件** in the composer. Save dates and progress without a repository or model. Reopen with **打开托付** or **多件托付** in the channel menu. With a configured repository, preview and confirm dispatch to create separate tickets for selected items. [Work plans](docs/010-work-plans.md)
+- **看图提改** opens a sample image. Choose **用我的截图**, pin your changes and select **预览清单** to copy the notes or download an annotated PNG. To request changes on a delivery, select it and confirm. Only the page name, dimensions, coordinates and instructions go to the ticket. The image stays in the browser. Compare the next report with **对照上次批注**. [Screenshot feedback](docs/009-visual-review.md)
+- **试写复测稿** offers two examples. If you have repositories, choose **示例演练 · 不保存** under **适用仓库** first. Select **模拟下次合并** to try the next PR. After you save a repository format, the tool becomes **复测草稿**. You can enable drafts for newly detected merges, then review, edit and copy each note. Drafts are never sent automatically. [Retest drafts](docs/008-retest-drafts.md)
+- **只问一下** in the tools opens a demo. For a real question or report, select a passage and choose **只问一下** on its card. On a phone, use **换一句** to pick the passage. Check the original request or last decision locally. **问模型** sends limited excerpts, your question and the last model exchange to the router model. Closing the panel discards the discussion. **带回这一句** opens an editable draft. Confirmation resumes the ticket and results may reach its original channel. [Side questions](docs/007-briefing.md#只问一下)
+- **团队派发演练** needs no repository or model. Simulate merging or closing each developer’s PR to see when integration can start. **带到仓库编辑** copies the tasks into a configured repository’s draft. Preview the targets and confirm before dispatch. [Briefing and rehearsal](docs/007-briefing.md)
 
 ## Core Design Principles
 
@@ -41,7 +41,7 @@ flowchart TD
     IM["IM Channels: Feishu / DingTalk / Slack / Telegram / WeChat"]
     GH["Code Collaboration: GitHub Issues / PRs / Reviews / CI"]
     GWS["Workspace Suite: Google Workspace Gmail / Calendar / Drive"]
-    WEB["Web Workspace: Slack-style Console #workspace"]
+    WEB["Handoff briefing and channels #workspace"]
   end
 
   subgraph Intake["Three-Tier Event Intake"]
@@ -109,8 +109,8 @@ flowchart TD
 
 4. **Dual-Mode Web Console (`127.0.0.1:3082`)**
    - Built with **React 19 + TypeScript + Vite + Tailwind CSS v4** (`web/`):
-     - **Collaborative Workspace (`#workspace`, default)**: Slack-style channel view (`Inbox`, `General`, `Active`, per-repository `#repo` channels, per-source channels), status filters, inline engine/model/think picker (`POST /api/triggers`), and a slide-over Thread + Worker Trace Drawer.
-     - **Control Plane Admin (`#admin`)**: Ticket dashboard with mid-flight hot-switching, live Worker Trace studio (`.nexus/traces/*.jsonl`), conversation stream, Dual-Engine Router & Jev tester, `MEMORY.md` editor, identity isolation matrix, and toolchain configuration.
+     - **工作台** (`#workspace`) opens the briefing. The sidebar groups workspace views, collaboration channels and message sources. Choose an engine, model and reasoning effort in the task composer (`POST /api/triggers`). Open a topic for discussion, execution steps and changes.
+     - **工单与轨迹** (`#admin`) opens ticket management with model switching, execution traces (`.nexus/traces/*.jsonl`), message history and routing signals. Open **设置与治理** for budgets, identity, repositories and models. Admin also includes memory, repository lessons and toolchain checks.
 
 ---
 
@@ -165,7 +165,13 @@ cargo test
 node --test tests/dashboard/*.cjs
 
 # Verify frontend TypeScript types and production bundle
-cd web && npm run build
+(cd web && npm run build)
+
+# Browser tests require Python Playwright and Chrome or Chromium
+cargo build
+python3 tests/browser/workbench.py -v
+cargo build --release
+NEXUS_E2E_BIN=target/release/nexus python3 tests/browser/performance.py -v
 ```
 
 ---
@@ -177,6 +183,11 @@ cd web && npm run build
 - [003 — Polymorphic Worker Pool & Harnesses](docs/003-worker-harnesses.md)
 - [004 — Persistence, Credential Shims & Watchdog](docs/004-persistence-and-shims.md)
 - [005 — Peripheral Adapters Matrix](docs/005-adapters-matrix.md)
+- [006 Nexus-managed SOPs](docs/006-sop.md)
+- [007 Handoff briefing and team rehearsal (Chinese)](docs/007-briefing.md)
+- [008 Retest drafts (Chinese)](docs/008-retest-drafts.md)
+- [009 Screenshot feedback (Chinese)](docs/009-visual-review.md)
+- [010 Work plans (Chinese)](docs/010-work-plans.md)
 
 ---
 

@@ -59,7 +59,7 @@ export function Briefing({ rows, search, approvals, active, emptyWorkspace, onNa
       <section className="min-w-0" aria-label="交接队列">
         {approvals > 0 && <button type="button" onClick={() => onNavigate('inbox')}
           className="mb-3 flex w-full items-center gap-2 rounded-xl border border-amber-400/30 bg-amber-500/10 p-3 text-left text-sm text-amber-200">
-          <Inbox className="size-4" /> 有 {approvals} 项发布审批待处理，前往收件箱 <ArrowRight className="ml-auto size-4" />
+          <Inbox className="size-4" /> 有 {approvals} 项发布审批待处理，前往待办与审批 <ArrowRight className="ml-auto size-4" />
         </button>}
         <PlanReminder {...tools} />
         <div className="queue-tabs" role="group" aria-label="简报筛选">

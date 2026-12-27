@@ -755,6 +755,56 @@ class Workbench:
         expect(provider).to_contain_text("test-custom")
         self.assertEqual(self.posts, [])
 
+    def test_61_first_task_and_tool_walkthroughs(self):
+        self.start()
+        p = self.page
+        expect(p.get_by_role("heading", name="交接简报")).to_be_visible()
+        expect(p.get_by_role("heading", name="快捷工具")).to_be_visible()
+        expect(p.get_by_role("heading", name="团队派发演练")).to_be_visible()
+        expect(self.task).to_have_count(0)
+        button(p, "模拟合并 A").click()
+        button(p, "模拟合并 B").click()
+        expect(p.get_by_text("两份都已合并，可以开始验收")).to_be_visible()
+        button(p, "新建任务").click()
+        self.repo.select_option(ALPHA)
+        self.task.fill("请检查导出按钮")
+        button(p, "发送给奈克斯").click()
+        expect(p).to_have_url(self.url + "/#workspace/general")
+        expect(self.task).to_have_value("")
+        self.assertEqual(self.posts[0][1]["text"], "请检查导出按钮")
+        self.task.fill("修复导出，写演示稿")
+        button(p, "拆成多件").click()
+        expect(button(self.plans, "保存这 2 件")).to_be_visible()
+        button(self.plans, "关闭多件托付").click()
+        self.tickets = {"tkt-1": ticket("tkt-1", "ready")}
+        button(p, "立即同步").click()
+        expect(p.locator(".conversation")).to_have_count(1)
+        self.nav("交接简报")
+        expect(p.get_by_role("region", name="交接队列")).to_be_visible()
+        expect(self.task).to_have_count(0)
+        if self.mobile:
+            expect(p.locator(".tool-rail")).to_be_hidden()
+        else:
+            expect(p.locator(".tool-rail")).to_be_visible()
+        self.tool("团队派发演练")
+        button(p, "关闭演练").click()
+        self.tool("试写复测稿")
+        repos = p.get_by_label("适用仓库")
+        if repos.count():
+            repos.select_option(label="示例演练 · 不保存")
+        button(p, "模拟下次合并").click()
+        expect(p.get_by_label("这份复测稿")).not_to_have_value("")
+        button(p, "模拟核对完成").click()
+        expect(p.get_by_text(re.compile("演练完成。只改了这份示例"))).to_be_visible()
+        button(p, "关闭复测草稿").click()
+        self.tool("看图提改")
+        button(p, "标记「重试」").click()
+        button(p, "填入示例改法").click()
+        button(p, "预览清单").click()
+        button(p, "模拟交回").click()
+        expect(p.get_by_text(re.compile("已模拟交回 1 处批注"))).to_be_visible()
+        self.assertEqual(len(self.posts), 1)
+
 
 class Desktop(Workbench, BrowserCase):
     size = (1366, 820)
